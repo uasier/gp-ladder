@@ -393,7 +393,7 @@ export function WatchlistPage({
             onClick={() => setQuery((prev) => ({ ...prev, onlyAlerts: !prev.onlyAlerts }))}
             title="点击筛选已触发价格提醒的自选"
           >
-            🎯 达目标 {alerts.target}
+            达目标 {alerts.target}
           </button>
         ) : null}
         {alerts.stop > 0 ? (
@@ -403,7 +403,7 @@ export function WatchlistPage({
             onClick={() => setQuery((prev) => ({ ...prev, onlyAlerts: !prev.onlyAlerts }))}
             title="点击筛选已触发价格提醒的自选"
           >
-            ⚠ 触止损 {alerts.stop}
+            触止损 {alerts.stop}
           </button>
         ) : null}
         {quoteError ? <span className="warn">{quoteError}</span> : null}
@@ -450,7 +450,7 @@ export function WatchlistPage({
               className={`watch-group-pill is-alert${query.onlyAlerts ? " on" : ""}`}
               onClick={() => setQuery((prev) => ({ ...prev, onlyAlerts: !prev.onlyAlerts }))}
             >
-              🔔 仅看触发提醒 ({alerts.total})
+              仅看触发提醒 ({alerts.total})
             </button>
           ) : null}
         </div>

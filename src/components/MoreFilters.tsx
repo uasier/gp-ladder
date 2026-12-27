@@ -263,7 +263,7 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
           </section>
 
           <div className="more-filters-section-title" style={{ marginTop: 20 }}>
-            ⭐️ 精选规则
+            精选规则
           </div>
           <section className="highlight-rule-box">
             <div className="rule-box-header">

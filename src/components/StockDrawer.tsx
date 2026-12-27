@@ -21,9 +21,9 @@ import {
   formatVolumeRatio,
   getAvgPct,
   getAvgTurnover,
+  getBodyPct,
   getPrice,
   getRetailIndex,
-  getBodyPct,
   getTodayPct,
   normalizeNumber,
   parseMetricNumber,
@@ -34,6 +34,7 @@ import {
 type Props = {
   item: StockRow | null
   rule: HighlightRule
+  inline?: boolean
   onClose: () => void
   onAnalyze?: (item: StockRow) => void
   analyzeLabel?: string
@@ -47,9 +48,10 @@ type Props = {
 export function StockDrawer({
   item,
   rule,
+  inline = false,
   onClose,
   onAnalyze,
-  analyzeLabel = "AI 短线复盘",
+  analyzeLabel = "AI 短线分析",
   watchEntry = null,
   onWatch,
   onRemoveWatch,
@@ -61,13 +63,14 @@ export function StockDrawer({
   const panelRef = useRef<HTMLElement>(null)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
   const itemCode = item?.["股票代码"]
-  const { copied, copy } = useCopyFeedback(1800, itemCode ?? null)
+  const { copied, copy } = useCopyFeedback(1600, itemCode ?? null)
 
   useEffect(() => {
     setConfirmRemove(false)
   }, [itemCode, watchEntry?.code])
 
-  useDialogFocus(Boolean(itemCode), panelRef, closeBtnRef)
+  // 仅在浮层抽屉模式下捕获对话框焦点；宽屏内嵌分屏模式允许自由点选左侧榜单与方向键切股
+  useDialogFocus(Boolean(itemCode) && !inline, panelRef, closeBtnRef)
 
   if (!item) return null
   const hasStreak = Boolean(item["连板天数"] || item["连涨天数"])
@@ -86,15 +89,17 @@ export function StockDrawer({
   const code = item["股票代码"]
   const livePrice = getPrice(item)
   const watchAlert = watchEntry
-    ? watchAlertStatus(watchEntry, livePrice != null ? { code, name: watchEntry.name, price: livePrice, changePct: todayPct, quoteAt: "" } : null)
+    ? watchAlertStatus(
+        watchEntry,
+        livePrice != null ? { code, name: watchEntry.name, price: livePrice, changePct: todayPct, quoteAt: "" } : null,
+      )
     : null
   const watchAlertText = watchEntry
-    ? formatAlertSummary(watchEntry, livePrice != null ? { code, name: watchEntry.name, price: livePrice, changePct: todayPct, quoteAt: "" } : null)
+    ? formatAlertSummary(
+        watchEntry,
+        livePrice != null ? { code, name: watchEntry.name, price: livePrice, changePct: todayPct, quoteAt: "" } : null,
+      )
     : ""
-
-  function copyCode() {
-    void copy(code)
-  }
 
   async function openQuote() {
     const url = buildDetailUrl(code)
@@ -113,52 +118,92 @@ export function StockDrawer({
 
   return (
     <>
-      <div className="mask open" onClick={onClose} />
+      {!inline ? <div className="mask open" onClick={onClose} /> : null}
       <aside
         ref={panelRef}
-        className="drawer open modern-drawer"
-        role="dialog"
-        aria-modal="true"
+        className={inline ? "inspector-pane" : "drawer open modern-drawer"}
+        role={inline ? "complementary" : "dialog"}
+        aria-modal={inline ? undefined : "true"}
         aria-label={`${item["股票简称"] || code} 标的详情`}
-        aria-hidden="false"
         tabIndex={-1}
       >
-        <div className="drawer-handle" />
+        {!inline ? <div className="drawer-handle" /> : null}
 
-        {/* 抽屉头部 */}
-        <div className="drawer-header modern-drawer-header">
-          <div className="drawer-title-group">
-            <div className="drawer-code-pill">
-              <span className="font-mono">{code}</span>
+        {/* 顶部标头 */}
+        <div className="inspector-head">
+          <div className="inspector-title-col">
+            <div className="inspector-name-line">
+              <h2>{item["股票简称"]}</h2>
+              <button
+                type="button"
+                className="inspector-code-btn font-mono"
+                onClick={() => void copy(code)}
+                title="点击复制股票代码"
+              >
+                {copied ? "已复制" : code}
+              </button>
             </div>
-            <h2>{item["股票简称"]}</h2>
             <div className="drawer-tag-row">
-              <span className="modern-tag industry">{item["所属行业"] || "行业未知"}</span>
+              <span className="modern-tag">{item["所属行业"] || "行业未知"}</span>
               {hasStreak ? (
                 <span className="modern-tag stage">
-                  {item["连板天数"] || item["连涨天数"]} {item["连板天数"] ? "连板" : "连涨天"}
+                  {item["连板天数"] || item["连涨天数"]}
+                  {item["连板天数"] ? "连板" : "连涨天"}
                 </span>
               ) : null}
-              {hl ? <span className="gold-pill-star">⭐️ 精选标的</span> : null}
+              {hl ? <span className="gold-pill-star">精选</span> : null}
               {lastAiRecord ? (
                 <button
                   type="button"
                   className="drawer-ai-badge"
                   onClick={() => onOpenAiHistory?.(code)}
-                  title="查看该股票的历史 AI 复盘档案与多股对比"
+                  title="查看该股票的历史 AI 复盘档案与对比"
                 >
-                  AI 评分 {lastAiRecord.score ?? "--"}
-                  {lastAiRecord.scoreLabel ? ` · ${lastAiRecord.scoreLabel}` : ""}
+                  AI {lastAiRecord.score ?? "--"}分
                 </button>
               ) : null}
             </div>
           </div>
-          <button ref={closeBtnRef} type="button" className="drawer-close-btn" onClick={onClose} title="关闭 (Esc)" aria-label="关闭详情">
+
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="drawer-close-btn"
+            onClick={onClose}
+            title="关闭详情 (Esc)"
+            aria-label="关闭详情"
+          >
             ✕
           </button>
         </div>
 
+        {/* 滚动主体 */}
         <div className="drawer-body-scroll">
+          {/* TradingView 风格实时报价带 */}
+          <div className="inspector-quote-hero">
+            <div className="inspector-quote-main">
+              <span className={`inspector-price font-mono ${pctClass(todayPct ?? 0)}`}>
+                {item["现价"] || "--"}
+              </span>
+              <div className="inspector-quote-deltas font-mono">
+                <span className={pctClass(todayPct ?? 0)}>今日 {item["今日涨跌幅"] || "--"}</span>
+                <span className={pctClass(bodyPct ?? 0)}>实体 {item["实体涨幅"] || "--"}</span>
+              </div>
+            </div>
+            <div className="inspector-ohlc font-mono">
+              <span>开 {item["今开"] || "--"}</span>
+              <span>高 {item["今高"] || "--"}</span>
+              <span>低 {item["今低"] || "--"}</span>
+              <span>换 {item["今日换手率"] || "--"}</span>
+              <span>量比 {formatVolumeRatio(item)}</span>
+              <span>额 {item["成交额"] || "--"}</span>
+            </div>
+          </div>
+
+          {/* 45 日 SVG K 线迷你图置顶展示 */}
+          <StockKlineCard code={code} />
+
+          {/* 自选记录卡 */}
           {watchEntry ? (
             <div className="drawer-card-group watch-drawer-card">
               <div className="drawer-group-title">
@@ -176,7 +221,7 @@ export function StockDrawer({
                 </div>
                 {watchEntry.group?.trim() ? (
                   <div className="kv-box">
-                    <span className="kv-k">自选分组</span>
+                    <span className="kv-k">分组</span>
                     <span className="kv-v">{watchEntry.group.trim()}</span>
                   </div>
                 ) : null}
@@ -208,60 +253,14 @@ export function StockDrawer({
               </div>
             </div>
           ) : null}
-          {/* 行情看板 */}
-          <div className="drawer-card-group">
-            <div className="drawer-group-title">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
-                <polyline points="16 7 22 7 22 13" />
-              </svg>
-              <span>实时行情指标</span>
-            </div>
-            <div className="modern-kv-grid">
-              <div className="kv-box">
-                <span className="kv-k">最新现价</span>
-                <span className="kv-v price font-mono">{item["现价"] || "--"} 元</span>
-              </div>
-              <div className="kv-box">
-                <span className="kv-k">今日涨跌幅</span>
-                <span className={`kv-v font-mono ${pctClass(todayPct ?? 0)}`}>{item["今日涨跌幅"] || "--"}</span>
-              </div>
-              <div className="kv-box">
-                <span className="kv-k">K线实体涨幅</span>
-                <span className={`kv-v font-mono ${pctClass(bodyPct ?? 0)}`}>{item["实体涨幅"] || "--"}</span>
-              </div>
-              <div className="kv-box">
-                <span className="kv-k">今日换手率</span>
-                <span className="kv-v font-mono">{item["今日换手率"] || "--"}</span>
-              </div>
-              <div className="kv-box">
-                <span className="kv-k">实时量比</span>
-                <span className="kv-v font-mono highlight-vol">{formatVolumeRatio(item)}</span>
-              </div>
-              <div className="kv-box">
-                <span className="kv-k">今日成交额</span>
-                <span className="kv-v font-mono">{item["成交额"] || "--"}</span>
-              </div>
-              <div className="kv-box full-col">
-                <span className="kv-k">今开 / 最高 / 最低</span>
-                <span className="kv-v font-mono">
-                  {item["今开"] || "--"} / {item["今高"] || "--"} / {item["今低"] || "--"}
-                </span>
-              </div>
-            </div>
-          </div>
 
-          <StockKlineCard code={code} />
           <HolderCountCard code={code} />
           <StockCharacterCard code={code} />
 
           {/* 连板/连涨梯队数据 */}
           <div className="drawer-card-group">
             <div className="drawer-group-title">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-              </svg>
-              <span>{item["连板天数"] ? "连板游资数据" : "连涨动能数据"}</span>
+              <span>{item["连板天数"] ? "连板接力数据" : "连涨动能数据"}</span>
             </div>
             <div className="modern-kv-grid">
               <div className="kv-box">
@@ -288,23 +287,23 @@ export function StockDrawer({
               </div>
               {item["涨停统计"] && !item["首次封板"] ? (
                 <div className="kv-box full-col">
-                  <span className="kv-k">涨停特征统计</span>
+                  <span className="kv-k">涨停统计</span>
                   <span className="kv-v">{item["涨停统计"]}</span>
                 </div>
               ) : null}
               {item["首次封板"] ? (
                 <>
                   <div className="kv-box">
-                    <span className="kv-k">首次封板时刻</span>
+                    <span className="kv-k">首次封板</span>
                     <span className="kv-v gold font-mono">{item["首次封板"]}</span>
                   </div>
                   <div className="kv-box">
-                    <span className="kv-k">最后封板时刻</span>
+                    <span className="kv-k">最后封板</span>
                     <span className="kv-v font-mono">{item["最后封板"] || "--"}</span>
                   </div>
                   <div className="kv-box">
-                    <span className="kv-k">盘中炸板次数</span>
-                    <span className={`kv-v font-mono ${item["炸板次数"] && item["炸板次数"] !== "0" ? "warn" : ""}`}>
+                    <span className="kv-k">盘中炸板</span>
+                    <span className={`kv-v font-mono ${item["炸板次数"] && item["炸板次数"] !== "0" ? "up" : ""}`}>
                       {item["炸板次数"] || "0"} 次
                     </span>
                   </div>
@@ -313,7 +312,7 @@ export function StockDrawer({
                     <span className="kv-v font-mono">{item["封板资金"] || "--"}</span>
                   </div>
                   <div className="kv-box full-col">
-                    <span className="kv-k">涨停特征统计</span>
+                    <span className="kv-k">涨停统计</span>
                     <span className="kv-v">{item["涨停统计"] || "--"}</span>
                   </div>
                 </>
@@ -321,11 +320,11 @@ export function StockDrawer({
               {item["今开涨幅"] || item["昨日封板"] ? (
                 <>
                   <div className="kv-box">
-                    <span className="kv-k">今开盘涨幅</span>
+                    <span className="kv-k">今开涨幅</span>
                     <span className="kv-v gold font-mono">{item["今开涨幅"] || "--"}</span>
                   </div>
                   <div className="kv-box">
-                    <span className="kv-k">昨日封板时刻</span>
+                    <span className="kv-k">昨日封板</span>
                     <span className="kv-v font-mono">{item["昨日封板"] || "--"}</span>
                   </div>
                 </>
@@ -333,20 +332,14 @@ export function StockDrawer({
             </div>
           </div>
 
-          {/* 筹码与散户博弈 */}
+          {/* 资金与筹码 */}
           <div className="drawer-card-group">
             <div className="drawer-group-title">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <line x1="19" y1="8" x2="19" y2="14" />
-                <line x1="22" y1="11" x2="16" y2="11" />
-              </svg>
-              <span>资金流向与筹码分布</span>
+              <span>资金流向与估值</span>
             </div>
             <div className="modern-kv-grid">
               <div className="kv-box">
-                <span className="kv-k">散户指数 (小单)</span>
+                <span className="kv-k">散户指数</span>
                 <span className={`kv-v font-mono ${pctClass(retail ?? 0)}`}>{item["散户指数"] || "--"}</span>
               </div>
               <div className="kv-box">
@@ -358,85 +351,48 @@ export function StockDrawer({
                 <span className="kv-v font-mono">{item["市盈率"] || "--"}</span>
               </div>
               <div className="kv-box">
-                <span className="kv-k">行情撮合时间</span>
+                <span className="kv-k">撮合时间</span>
                 <span className="kv-v font-mono">{item["行情时间"] || "--"}</span>
               </div>
               {retailTrend ? (
                 <div className="kv-box full-col">
-                  <span className="kv-k">筹码倾向判定</span>
-                  <span className="kv-v subtle-trend">{retailTrend}</span>
+                  <span className="kv-k">筹码倾向</span>
+                  <span className="kv-v">{retailTrend}</span>
                 </div>
               ) : null}
             </div>
           </div>
         </div>
 
-        {/* 底部功能栏 */}
-        <div className="drawer-actions modern-drawer-actions">
+        {/* 底部精简动作条 */}
+        <div className="modern-drawer-actions">
           {!watchEntry && onWatch ? (
-            <button type="button" className="btn primary" onClick={onWatch}>
-              加入自选
+            <button type="button" className="btn" onClick={onWatch}>
+              + 自选
             </button>
           ) : null}
-          <button
-            type="button"
-            className="btn primary glow-btn"
-            onClick={() => void openQuote()}
-            title="在东财网页查看该标的分时K线行情"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-              <polyline points="15 3 21 3 21 9" />
-              <line x1="10" y1="14" x2="21" y2="3" />
-            </svg>
-            <span>打开东财分时</span>
-          </button>
-
-          {isMobile ? (
-            <TonghuashunButton code={code} name={item["股票简称"]} label="打开同花顺" className="btn" />
-          ) : null}
-
           {onAnalyze ? (
             <button
               type="button"
-              className="btn ai-analyze-btn"
+              className="btn primary"
+              style={{ flex: 1 }}
               onClick={() => onAnalyze(item)}
-              title="DeepSeek AI 专属模型短线复盘推演"
+              title="DeepSeek AI 短线复盘"
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-              </svg>
-              <span>{analyzeLabel}</span>
+              {analyzeLabel}
             </button>
           ) : null}
-
           <button
             type="button"
-            className="btn icon-text-btn"
-            onClick={() => void copyCode()}
-            title="复制股票代码到剪贴板"
+            className="btn"
+            onClick={() => void openQuote()}
+            title="在东方财富打开分时与K线"
           >
-            {copied ? (
-              <>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-                <span>已复制</span>
-              </>
-            ) : (
-              <>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-                <span>复制代码</span>
-              </>
-            )}
+            东财行情
           </button>
-        </div>
-
-        <div className="drawer-footer-hint">
-          {isMobile ? "点击遮罩或右上角关闭" : "按 Esc 键或点击遮罩关闭"}
+          {isMobile ? (
+            <TonghuashunButton code={code} name={item["股票简称"]} label="同花顺" className="btn" />
+          ) : null}
         </div>
       </aside>
     </>

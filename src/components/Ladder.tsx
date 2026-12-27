@@ -150,7 +150,7 @@ export const Ladder = memo(function Ladder({
       if (seq === copySeqRef.current) {
         setCopiedCode((cur) => (cur === code ? null : cur))
       }
-    }, 1400)
+    }, 1200)
   }, [])
 
   const groups = useMemo(
@@ -206,22 +206,16 @@ export const Ladder = memo(function Ladder({
   if (!rows.length) {
     return (
       <div className="empty-state-modern">
-        <div className="empty-glow-orb" />
         <div className="empty-icon-wrap">
-          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-            <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <path d="M3 3v18h18" />
+            <path d="m7 15 4-4 3 3 6-6" />
           </svg>
         </div>
-        <h3>暂无行情数据</h3>
-        <p>系统尚未抓取到最新交易日天梯数据，点击下方一键开始同步</p>
-        <button type="button" className="btn primary pulse-btn" onClick={onRefresh} disabled={refreshing}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-            <path d="M3 3v5h5" />
-            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-            <path d="M16 16h5v5" />
-          </svg>
-          {refreshing ? "正在极速抓取…" : "立即抓取行情"}
+        <h3>暂无行情快照</h3>
+        <p>本地尚未拉取最新交易日天梯数据，点击下方立即同步。</p>
+        <button type="button" className="btn primary" onClick={onRefresh} disabled={refreshing}>
+          {refreshing ? "正在同步…" : "立即同步行情"}
         </button>
       </div>
     )
@@ -230,19 +224,15 @@ export const Ladder = memo(function Ladder({
   if (!filtered.length) {
     return (
       <div className="empty-state-modern">
-        <div className="empty-icon-wrap subtle">
-          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <div className="empty-icon-wrap">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
             <circle cx="11" cy="11" r="8" />
             <line x1="21" y1="21" x2="16.65" y2="16.65" />
           </svg>
         </div>
-        <h3>未找到符合条件的标的</h3>
-        <p>当前高级筛选或搜索关键词过滤了所有股票，您可以一键重置筛选条件</p>
+        <h3>无匹配标的</h3>
+        <p>当前筛选条件或关键词过滤了所有股票，可一键恢复默认视图。</p>
         <button type="button" className="btn" onClick={onReset}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-            <path d="M3 3v5h5" />
-          </svg>
           重置筛选条件
         </button>
       </div>
@@ -268,16 +258,16 @@ export const Ladder = memo(function Ladder({
           </colgroup>
           <thead>
             <tr>
-              <th>股票标的</th>
-              <th className="num">{board === "lxsz" ? "连涨天数" : "连板身位"}</th>
-              <th className="num">{board === "jjzt" ? "今开涨幅" : board === "zt" ? "连板累计" : "连涨累计"}</th>
+              <th>标的</th>
+              <th className="num">{board === "lxsz" ? "连涨" : "连板"}</th>
+              <th className="num">{board === "jjzt" ? "今开" : "累计"}</th>
               <th className="num">现价</th>
-              <th className="num">今日涨跌</th>
-              <th className="num">实体涨幅</th>
-              <th className="num">散户指数</th>
-              <th className="num">换手率</th>
+              <th className="num">今日</th>
+              <th className="num">实体</th>
+              <th className="num">散户</th>
+              <th className="num">换手</th>
               <th className="num">量比</th>
-              <th>所属板块</th>
+              <th>行业</th>
               <th className="col-action">操作</th>
             </tr>
           </thead>
@@ -311,7 +301,7 @@ export const Ladder = memo(function Ladder({
         {hasMore ? (
           <div ref={sentinelRef} className="ladder-load-more">
             <button type="button" className="btn" onClick={loadMore}>
-              继续加载（还有 {remainingCount} 只标的）
+              继续加载（剩余 {remainingCount} 只）
             </button>
           </div>
         ) : null}
@@ -351,7 +341,7 @@ export const Ladder = memo(function Ladder({
       {hasMore ? (
         <div ref={sentinelRef} className="ladder-load-more">
           <button type="button" className="btn" onClick={loadMore}>
-            继续加载（还有 {remainingCount} 只标的）
+            继续加载（剩余 {remainingCount} 只）
           </button>
         </div>
       ) : null}
@@ -393,26 +383,22 @@ const LadderGroup = memo(function LadderGroup({
   onWatch?: (item: StockRow) => void
 }) {
   const isTopTier = day >= 4
+  const unit = board === "lxsz" ? "天" : "板"
   return (
     <section className={`group ${isTopTier ? "top-stage" : ""}`}>
       <div className="group-h modern-stage-header">
         <div className="stage-left">
           <span className={`stage-badge ${isTopTier ? "top-badge" : ""}`}>
-            {isTopTier ? <span className="stage-fire" aria-hidden="true">🔥</span> : null}
-            {day}
+            {day} {unit}
           </span>
-          <div className="stage-info">
-            <span className="stage-title">
-              {board === "lxsz"
-                ? `${day} 天连续上涨`
-                : board === "jjzt"
-                  ? `昨日 ${day} 连板梯队`
-                  : `${day} 连板空间板`}
-            </span>
-            <span className="stage-count">
-              共 <b>{totalCount}</b> 只标的
-            </span>
-          </div>
+          <span className="stage-title">
+            {board === "lxsz"
+              ? "连续上涨"
+              : board === "jjzt"
+                ? "昨日连板"
+                : "连板高度"}
+          </span>
+          <span className="stage-count">{totalCount} 只</span>
         </div>
       </div>
 
@@ -504,12 +490,12 @@ const StockTableRow = memo(function StockTableRow({
       }}
     >
       <td>
-        <div className="table-stock-name">
-          <span className="name-text">{item["股票简称"]}</span>
-          {hl ? <span className="highlight-star" title="满足精选规则">⭐️</span> : null}
+        <div className="table-stock-cell">
+          {hl ? <span className="hl-dot" title="满足精选规则" /> : null}
+          <span className="table-stock-name">{item["股票简称"]}</span>
+          <span className="table-stock-code">{code}</span>
           {isMobile ? <TonghuashunButton code={code} name={item["股票简称"]} /> : null}
         </div>
-        <span className="table-stock-code">{code}</span>
       </td>
       <td className="num">
         <span className="tier-number-highlight">{item["连涨天数"] || "--"}</span>
@@ -527,15 +513,13 @@ const StockTableRow = memo(function StockTableRow({
       <td className={`num col-semi ${pctClass(bodyPct ?? 0)}`}>
         {item["实体涨幅"] || "--"}
       </td>
-      <td className={`num ${retailColor}`}>
-        {item["散户指数"] ? `${item["散户指数"]}` : "--"}
+      <td className={`num font-mono ${retailColor}`}>
+        {item["散户指数"] || "--"}
       </td>
-      <td className="num">{item["今日换手率"] || "--"}</td>
-      <td className="num font-mono">{formatVolumeRatio(item)}</td>
+      <td className="num font-mono muted">{item["今日换手率"] || "--"}</td>
+      <td className="num font-mono muted">{formatVolumeRatio(item)}</td>
       <td>
-        <span className="modern-tag industry">
-          {item["所属行业"] || "其他"}
-        </span>
+        <span className="muted">{item["所属行业"] || "--"}</span>
       </td>
       <td className="col-action">
         <div className="row-actions">
@@ -543,7 +527,7 @@ const StockTableRow = memo(function StockTableRow({
           <button
             type="button"
             className="row-ai-btn"
-            title="更多操作与 AI 分析"
+            title="更多操作与 AI 复盘"
             aria-label={`更多操作 ${item["股票简称"]}`}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
@@ -552,8 +536,10 @@ const StockTableRow = memo(function StockTableRow({
               onContextStock(item, rect.left, rect.bottom + 4)
             }}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <circle cx="12" cy="12" r="1" />
+              <circle cx="19" cy="12" r="1" />
+              <circle cx="5" cy="12" r="1" />
             </svg>
           </button>
         </div>
@@ -592,12 +578,24 @@ const StockCard = memo(function StockCard({
   const pctValue = normalizeNumber(item["连续涨跌幅"])
   const todayPct = getTodayPct(item)
   const openGainPct = getOpenGainPct(item)
-  const bodyPct = getBodyPct(item)
   const retail = getRetailIndex(item)
   const hl = shouldHighlight(item, rule)
-  const retailClass = retail === null ? "flat" : retail > 0 ? "in" : "out"
-  const retailIcon = retail === null ? "" : retail > 0 ? "▲" : "▼"
+  const retailTone = retail === null ? "" : retail > 0 ? "up" : "down"
   const code = item["股票代码"]
+
+  const heroValue =
+    board === "zt"
+      ? `${item["连涨天数"] || "--"}板`
+      : board === "jjzt"
+        ? item["今开涨幅"] || item["今日涨跌幅"] || "--"
+        : item["连续涨跌幅"] || "--"
+
+  const heroClass =
+    board === "lxsz"
+      ? pctClass(pctValue)
+      : board === "jjzt"
+        ? pctClass(openGainPct ?? todayPct ?? 0)
+        : "up"
 
   return (
     <article
@@ -626,15 +624,14 @@ const StockCard = memo(function StockCard({
         onContextStock(item, e.clientX, e.clientY)
       }}
     >
-      <div className="card-header-modern">
-        <div className="card-brand">
-          <div className="card-name-row">
-            <span className="card-stock-name">{item["股票简称"]}</span>
-            {hl ? <span className="gold-pill-star" title="满足精选规则">⭐️ 精选</span> : null}
-          </div>
+      {/* Row 1: 简称 + 精选点 + 代码 + 快捷操作 */}
+      <div className="card-row-top">
+        <div className="card-ident">
+          {hl ? <span className="hl-dot" title="满足精选规则" /> : null}
+          <span className="card-stock-name">{item["股票简称"]}</span>
           <button
             type="button"
-            className="code-capsule-btn"
+            className={`code-copy-inline${copied ? " copied" : ""}`}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation()
@@ -642,15 +639,7 @@ const StockCard = memo(function StockCard({
             }}
             title="点击复制股票代码"
           >
-            <span>{code}</span>
-            {copied ? (
-              <span className="copied-text">已复制</span>
-            ) : (
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-              </svg>
-            )}
+            {copied ? "已复制" : code}
           </button>
         </div>
 
@@ -659,8 +648,8 @@ const StockCard = memo(function StockCard({
           {isMobile ? <TonghuashunButton code={code} name={item["股票简称"]} /> : null}
           <button
             type="button"
-            className="card-quick-ai-btn"
-            title="更多操作与 AI 分析"
+            className="card-more-btn"
+            title="AI 复盘与更多操作"
             aria-label={`更多操作 ${item["股票简称"]}`}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
@@ -669,87 +658,50 @@ const StockCard = memo(function StockCard({
               onContextStock(item, rect.left, rect.bottom + 4)
             }}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
-              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <circle cx="12" cy="12" r="1" />
+              <circle cx="19" cy="12" r="1" />
+              <circle cx="5" cy="12" r="1" />
             </svg>
-            <span>AI</span>
           </button>
         </div>
       </div>
 
-      <div className="card-hero-metric">
-        <div className="hero-metric-content">
-          <span className="hero-metric-label">
-            {board === "jjzt" ? "今开涨幅" : board === "zt" ? "连板高度" : "连涨累计"}
+      {/* Row 2: 核心涨幅/板数 + 现价 & 今日涨跌 */}
+      <div className="card-row-mid">
+        <span className={`card-hero-val ${heroClass}`}>{heroValue}</span>
+        <div className="card-mid-right">
+          <span className="card-price-num">{item["现价"] || "--"}</span>
+          <span className={`card-today-num ${pctClass(todayPct ?? 0)}`}>
+            {item["今日涨跌幅"] || "--"}
           </span>
-          <span
-            className={`hero-metric-val ${
-              board === "lxsz"
-                ? pctClass(pctValue)
-                : board === "jjzt"
-                  ? pctClass(openGainPct ?? todayPct ?? 0)
-                  : "up"
-            }`}
-          >
-            {board === "zt"
-              ? `${item["连涨天数"] || "--"} 板`
-              : board === "jjzt"
-                ? item["今开涨幅"] || item["今日涨跌幅"] || "--"
-                : item["连续涨跌幅"] || "--"}
-          </span>
-        </div>
-
-        <div className="hero-sub-stats">
-          <div className={`sub-stat-pill ${pctClass(todayPct ?? 0)}`}>
-            <span className="sub-stat-tag">今日</span>
-            <span>{item["今日涨跌幅"] || "--"}</span>
-          </div>
-          <div className={`sub-stat-pill ${pctClass(bodyPct ?? 0)}`}>
-            <span className="sub-stat-tag">实体</span>
-            <span>{item["实体涨幅"] || "--"}</span>
-          </div>
         </div>
       </div>
 
-      <div className="card-metrics-grid">
-        <div className="metric-cell">
-          <span className="m-label">现价</span>
-          <span className="m-val price font-mono">{item["现价"] || "--"}</span>
+      {/* 涨停专属封板信息行（有数据时显示） */}
+      {board === "zt" && (item["首次封板"] || (item["炸板次数"] && item["炸板次数"] !== "0")) ? (
+        <div className="card-seal-strip">
+          {item["首次封板"] ? (
+            <span className="card-seal-tag">
+              首封 {item["首次封板"].length > 5 ? item["首次封板"].slice(0, 5) : item["首次封板"]}
+            </span>
+          ) : null}
+          {item["炸板次数"] && item["炸板次数"] !== "0" ? (
+            <span className="card-seal-tag is-warn">炸 {item["炸板次数"]}</span>
+          ) : null}
         </div>
-        <div className="metric-cell">
-          <span className="m-label">换手</span>
-          <span className="m-val font-mono">{item["今日换手率"] || "--"}</span>
-        </div>
-        <div className="metric-cell">
-          <span className="m-label">量比</span>
-          <span className="m-val font-mono highlight-vol">{formatVolumeRatio(item)}</span>
-        </div>
-      </div>
+      ) : null}
 
-      <div className="card-tags-cloud">
-        <span className="modern-tag industry">{item["所属行业"] || "板块未知"}</span>
-
-        <span className={`modern-tag retail ${retailClass}`}>
-          散户 {retailIcon} {item["散户指数"] || "--"}
+      {/* Row 3: 极细分割线下方遥测微指标 + 行业 */}
+      <div className="card-row-foot">
+        <div className="card-foot-metrics">
+          <span>换 {item["今日换手率"] || "--"}</span>
+          <span>量 {formatVolumeRatio(item).replace(/\s*倍$/, "")}</span>
+          <span className={retailTone}>散 {item["散户指数"] || "--"}</span>
+        </div>
+        <span className="card-foot-ind" title={item["所属行业"] || ""}>
+          {item["所属行业"] || "--"}
         </span>
-
-        {board === "zt" && item["首次封板"] ? (
-          <span className="modern-tag seal-time" title={`首次封板时刻: ${item["首次封板"]}`}>
-            首封 {item["首次封板"].length > 5 ? item["首次封板"].slice(0, 5) : item["首次封板"]}
-          </span>
-        ) : null}
-
-        {board === "zt" && item["炸板次数"] && item["炸板次数"] !== "0" ? (
-          <span className="modern-tag broken-times" title={`盘中炸板 ${item["炸板次数"]} 次`}>
-            炸 {item["炸板次数"]} 次
-          </span>
-        ) : null}
-
-        {board === "jjzt" && item["今开涨幅"] ? (
-          <span className="modern-tag open-gain">
-            开盘 {item["今开涨幅"]}
-          </span>
-        ) : null}
       </div>
     </article>
   )
@@ -777,7 +729,7 @@ const WatchStar = memo(function WatchStar({
         onWatch(item)
       }}
     >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill={watched ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill={watched ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2">
         <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
       </svg>
     </button>

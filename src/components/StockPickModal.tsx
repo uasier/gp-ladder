@@ -32,7 +32,7 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
     closeButton.current?.focus()
     return () => {
       if (previous?.isConnected) previous.focus()
-      else document.querySelector<HTMLButtonElement>(".toolbox-fab")?.focus()
+      else document.querySelector<HTMLButtonElement>(".nav-tool-btn.is-ai")?.focus()
     }
   }, [open])
 

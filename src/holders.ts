@@ -47,7 +47,7 @@ export function presentHolder(
       kind: "empty",
       title: "股东人数",
       value: "暂无披露",
-      note: count.message.trim() || "暂无披露的股东人数",
+      note: (count.message || "").trim() || "暂无披露的股东人数",
     }
   }
   return {

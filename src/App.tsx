@@ -57,18 +57,14 @@ import {
   saveAutoRefreshSec,
   type AutoRefreshInterval,
 } from "./tradingClock"
-import { DayPills } from "./components/DayPills"
 import { FeatureErrorBoundary } from "./components/FeatureErrorBoundary"
-import { FilterBar } from "./components/FilterBar"
-import { FloatingToolbox } from "./components/FloatingToolbox"
-import { IndustryPills } from "./components/IndustryPills"
-import { KpiGrid } from "./components/KpiGrid"
 import { Ladder } from "./components/Ladder"
 import { LogPanel } from "./components/LogPanel"
-import { QuickChips } from "./components/QuickChips"
 import { RefreshBanner } from "./components/RefreshBanner"
 import { Toolbar } from "./components/Toolbar"
 import { UpdateBanner } from "./components/UpdateBanner"
+import { WorkspaceSidebar } from "./components/WorkspaceSidebar"
+import { useIsMobile } from "./hooks/useIsMobile"
 import { isMobileApp } from "./platform"
 import type { PromptEditorScene } from "./prompt"
 import { applyDocumentSeo } from "./seo"
@@ -95,10 +91,12 @@ import {
   type BoardKind,
   type SettingsView,
   type Snapshot,
+  type SortKey,
   type StockRow,
   type StockPickRequest,
   type StockPickResult,
   type UpdateCheck,
+  type ViewMode,
 } from "./types"
 import { countWatchAlerts, newestQuoteAt, watchEntryToRow } from "./watchRow"
 import type { WatchDraft, WatchEntry, WatchInput, WatchQuote } from "./watchlist"
@@ -108,9 +106,6 @@ const AiHistoryModal = lazy(() =>
 )
 const AnalyzeFloat = lazy(() =>
   import("./components/AnalyzeFloat").then((m) => ({ default: m.AnalyzeFloat })),
-)
-const FilterPresetsBar = lazy(() =>
-  import("./components/FilterPresetsBar").then((m) => ({ default: m.FilterPresetsBar })),
 )
 const HistoryBar = lazy(() =>
   import("./components/HistoryBar").then((m) => ({ default: m.HistoryBar })),
@@ -147,11 +142,12 @@ type BannerState = {
 }
 
 const THEME_KEY = "gp_theme_pref"
+const SIDEBAR_KEY = "gp_sidebar_open"
 const SKIP_VERSION_KEY = "gp_skip_version"
 const UPDATE_CHECKED_KEY = "gp_update_checked_at"
 const UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000
 const WATCH_QUOTE_COOLDOWN_MS = 15_000
-const zhCollator = new Intl.Collator("zh-CN")
+const WIDE_SPLIT_MIN_WIDTH = 1180
 
 function preferredTheme(): "dark" | "light" {
   const saved = readStorage(THEME_KEY)
@@ -196,13 +192,15 @@ export default function App() {
   const setFilters =
     board === "zt" ? setZtFilters : board === "jjzt" ? setJjztFilters : setLxszFilters
   const [rule, setRule] = useState<HighlightRule>(DEFAULT_HIGHLIGHT)
-  const [showKpi, setShowKpi] = useState<boolean>(() => {
-    const saved = readStorage("gp_show_kpi")
-    return saved !== null ? saved === "true" : false
-  })
-  const [showAllFilters, setShowAllFilters] = useState<boolean>(() => {
-    const saved = readStorage("gp_show_all_filters")
-    return saved !== null ? saved === "true" : false
+  const isMobile = useIsMobile()
+  const [isWideSplit, setIsWideSplit] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth >= WIDE_SPLIT_MIN_WIDTH : true,
+  )
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 960) return false
+    const saved = readStorage(SIDEBAR_KEY)
+    if (saved !== null) return saved === "true"
+    return true
   })
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false)
   const [sectorHeatOpen, setSectorHeatOpen] = useState(false)
@@ -228,19 +226,36 @@ export default function App() {
   autoRefreshAnytimeRef.current = autoRefreshAnytime
 
   useEffect(() => {
-    writeStorage("gp_show_kpi", String(showKpi))
-  }, [showKpi])
-
-  useEffect(() => {
-    writeStorage("gp_show_all_filters", String(showAllFilters))
-  }, [showAllFilters])
-
-  const handleToggleKpi = useCallback(() => {
-    setShowKpi((prev) => !prev)
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
+    const mq = window.matchMedia(`(min-width: ${WIDE_SPLIT_MIN_WIDTH}px)`)
+    const sync = () => setIsWideSplit(mq.matches)
+    sync()
+    mq.addEventListener("change", sync)
+    return () => mq.removeEventListener("change", sync)
   }, [])
 
-  const handleToggleAllFilters = useCallback(() => {
-    setShowAllFilters((prev) => !prev)
+  useEffect(() => {
+    if (typeof window === "undefined" || window.innerWidth >= 960) {
+      writeStorage(SIDEBAR_KEY, String(sidebarOpen))
+    }
+  }, [sidebarOpen])
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
+    const mq = window.matchMedia("(max-width: 960px)")
+    const onNarrow = () => {
+      if (mq.matches) setSidebarOpen(false)
+    }
+    mq.addEventListener("change", onNarrow)
+    return () => mq.removeEventListener("change", onNarrow)
+  }, [])
+
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarOpen((prev) => !prev)
+  }, [])
+
+  const handleCloseSidebarMobile = useCallback(() => {
+    setSidebarOpen(false)
   }, [])
 
   const activeMoreCount = useMemo(() => countMoreFilters(filters), [filters])
@@ -279,7 +294,6 @@ export default function App() {
   const [pickSource, setPickSource] = useState<StockPickRequest | null>(null)
   const pickBusy = useRef(false)
   const keywordRef = useRef<HTMLInputElement>(null)
-  const pageScrollRef = useRef<HTMLDivElement>(null)
   const activeSession = useRef(0)
   const refreshingBoardRef = useRef<BoardKind>("lxsz")
   const unmountedRef = useRef(false)
@@ -393,28 +407,21 @@ export default function App() {
   )
 
   const faceted = useMemo(
-    () => filterAndCountFacets(activeSnapshot.rows, filterCriteriaKey, rule, showAllFilters),
-    [activeSnapshot.rows, filterCriteriaKey, rule, showAllFilters],
+    () => filterAndCountFacets(activeSnapshot.rows, filterCriteriaKey, rule, sidebarOpen),
+    [activeSnapshot.rows, filterCriteriaKey, rule, sidebarOpen],
   )
   const filtered = useMemo(
     () => sortRows(faceted.filtered, filters.sort),
     [faceted.filtered, filters.sort],
   )
   const days = useMemo(
-    () => (showAllFilters ? daysFromCounts(faceted.dayCounts, filters.exactDay) : []),
-    [showAllFilters, faceted.dayCounts, filters.exactDay],
+    () => (sidebarOpen ? daysFromCounts(faceted.dayCounts, filters.exactDay) : []),
+    [sidebarOpen, faceted.dayCounts, filters.exactDay],
   )
   const industries = useMemo(
-    () => (showAllFilters ? topIndustriesFromCounts(faceted.industryCounts, 12, filters.industry) : []),
-    [showAllFilters, faceted.industryCounts, filters.industry],
+    () => (sidebarOpen ? topIndustriesFromCounts(faceted.industryCounts, 12, filters.industry) : []),
+    [sidebarOpen, faceted.industryCounts, filters.industry],
   )
-  const industryOptions = useMemo(() => {
-    const names = [...faceted.industryCounts.keys()].sort((a, b) => zhCollator.compare(a, b))
-    if (filters.industry !== "all" && !faceted.industryCounts.has(filters.industry)) {
-      return [filters.industry, ...names]
-    }
-    return names
-  }, [faceted.industryCounts, filters.industry])
   const rowByCode = useMemo(() => {
     const map = new Map<string, StockRow>()
     for (let i = 0; i < activeSnapshot.rows.length; i += 1) {
@@ -860,6 +867,7 @@ export default function App() {
     analyzeOpen,
     selectedCode,
     watchSelectedCode,
+    filtered,
     setFilters,
     handleRefresh,
   })
@@ -877,6 +885,7 @@ export default function App() {
     analyzeOpen,
     selectedCode,
     watchSelectedCode,
+    filtered,
     setFilters,
     handleRefresh,
   }
@@ -928,6 +937,34 @@ export default function App() {
         e.preventDefault()
         keywordRef.current?.focus()
         keywordRef.current?.select()
+      } else if (s.page !== "watch" && e.key === "[") {
+        e.preventDefault()
+        setSidebarOpen((cur) => !cur)
+      } else if (
+        s.page !== "watch" &&
+        (e.key === "ArrowDown" || e.key === "j" || e.key === "ArrowUp" || e.key === "k") &&
+        s.filtered.length > 0
+      ) {
+        e.preventDefault()
+        const step = e.key === "ArrowDown" || e.key === "j" ? 1 : -1
+        const idx = s.selectedCode
+          ? s.filtered.findIndex((row) => row["股票代码"] === s.selectedCode)
+          : -1
+        const nextIdx =
+          idx < 0
+            ? step > 0
+              ? 0
+              : s.filtered.length - 1
+            : Math.max(0, Math.min(s.filtered.length - 1, idx + step))
+        const nextCode = s.filtered[nextIdx]?.["股票代码"]
+        if (nextCode) {
+          setSelectedCode(nextCode)
+          window.requestAnimationFrame(() => {
+            document
+              .querySelector<HTMLElement>(`[data-stock-code="${nextCode}"]`)
+              ?.scrollIntoView({ block: "nearest" })
+          })
+        }
       } else if (s.page !== "watch" && e.key === "1") {
         s.setFilters((cur) => ({ ...cur, viewMode: "cards" }))
       } else if (s.page !== "watch" && e.key === "2") {
@@ -1377,10 +1414,6 @@ export default function App() {
     void loadWatchlist()
   }, [loadWatchlist])
 
-  const handleViewPick = useCallback(() => {
-    setPickOpen(true)
-  }, [])
-
   const handleCloseDrawer = useCallback(() => {
     setSelectedCode(null)
     setWatchSelectedCode(null)
@@ -1541,8 +1574,8 @@ export default function App() {
     [setFilters],
   )
 
-  const handleSelectDay = useCallback(
-    (day: number | null) => setFilters((cur) => ({ ...cur, exactDay: day })),
+  const handleKeywordChange = useCallback(
+    (value: string) => setFilters((cur) => ({ ...cur, keyword: value })),
     [setFilters],
   )
 
@@ -1585,70 +1618,290 @@ export default function App() {
     latestHandlersRef.current.dismissUpdate()
   }, [])
 
+  const useInlineInspector = isWideSplit && !isMobile
+  const aiHistoryTotal = analyzeHistory.length + pickHistory.length
+
+  const inspectorNode = drawerItem ? (
+    <FeatureErrorBoundary label="标的详情" onReset={handleCloseDrawer}>
+      <Suspense fallback={null}>
+        <StockDrawer
+          item={drawerItem}
+          rule={rule}
+          inline={useInlineInspector}
+          onClose={handleCloseDrawer}
+          onAnalyze={(stock) => void handleAnalyze(stock)}
+          analyzeLabel={page !== "watch" && board === "jjzt" ? "昨涨今红分析" : "AI 短线复盘"}
+          watchEntry={drawerWatch}
+          lastAiRecord={drawerCode ? latestAiByCode.get(drawerCode) ?? null : null}
+          onOpenAiHistory={(code) => handleOpenAiHistory(code)}
+          onWatch={() => {
+            if (drawerItem) openWatchFromStock(drawerItem)
+            else if (drawerWatch) handleEditWatch(drawerWatch)
+          }}
+          onRemoveWatch={
+            drawerWatch
+              ? () => {
+                  void removeWatch(drawerWatch.code).catch(() => undefined)
+                }
+              : undefined
+          }
+        />
+      </Suspense>
+    </FeatureErrorBoundary>
+  ) : null
+
   return (
     <div className="shell">
-      <div className="page-scroll" ref={pageScrollRef}>
-        <div className="app">
-          <Toolbar
-            settings={settings}
-            page={page}
-            watchCount={watchlist.length}
-            watchAlertCount={watchAlertCount}
-            autoRefreshBadge={autoRefreshState.badge}
-            autoRefreshActive={autoRefreshState.active}
-            onPageChange={openPage}
-            updatedAt={page === "watch" ? quoteUpdatedAt : activeSnapshot.updatedAt}
-            refreshing={page === "watch" ? quoteRefreshing : refreshing}
-            refreshLabel="刷新行情"
-            cancelable={page !== "watch"}
-            onRefresh={handleLadderRefresh}
-            onCancel={handleCancel}
-            onOpenSettings={openCrawlSettings}
-            onOpenDeepseekSettings={openDeepseekSettings}
-            onOpenAbout={openAbout}
-            theme={theme}
-            onToggleTheme={handleToggleTheme}
-            update={updateNotice ? update : null}
-          />
-          {bootError ? <div className="refresh-banner is-visible is-error">{bootError}</div> : null}
-          {updateNotice ? (
-            <UpdateBanner
-              info={update}
-              installing={updateInstalling}
-              onView={openAbout}
-              onInstall={handleInstallUpdateStable}
-              onLater={dismissUpdateStable}
+      <Toolbar
+        settings={settings}
+        page={page}
+        watchCount={watchlist.length}
+        watchAlertCount={watchAlertCount}
+        keyword={filters.keyword}
+        onKeywordChange={handleKeywordChange}
+        keywordRef={keywordRef}
+        pickCandidateCount={snapshotBoard === board ? filtered.length : 0}
+        pickLoading={pickLoading}
+        onPickStocks={handlePickStable}
+        onOpenSectorHeat={handleOpenSectorHeat}
+        canHistory={board !== "jjzt"}
+        historyDate={historyDate}
+        onToggleHistory={handleToggleHistory}
+        aiHistoryCount={aiHistoryTotal}
+        onOpenAiHistory={handleOpenAiHistoryBlank}
+        autoRefreshBadge={autoRefreshState.badge}
+        autoRefreshActive={autoRefreshState.active}
+        onPageChange={openPage}
+        updatedAt={page === "watch" ? quoteUpdatedAt : activeSnapshot.updatedAt}
+        refreshing={page === "watch" ? quoteRefreshing : refreshing}
+        refreshLabel="刷新"
+        cancelable={page !== "watch"}
+        onRefresh={handleLadderRefresh}
+        onCancel={handleCancel}
+        onOpenSettings={openCrawlSettings}
+        onOpenDeepseekSettings={openDeepseekSettings}
+        onOpenAbout={openAbout}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        update={updateNotice ? update : null}
+      />
+
+      {bootError ? <div className="refresh-banner is-visible is-error">{bootError}</div> : null}
+      {updateNotice ? (
+        <UpdateBanner
+          info={update}
+          installing={updateInstalling}
+          onView={openAbout}
+          onInstall={handleInstallUpdateStable}
+          onLater={dismissUpdateStable}
+        />
+      ) : null}
+      <RefreshBanner text={banner.text} tone={banner.tone} />
+
+      <div className="workspace-body">
+        {page === "watch" ? (
+          <main className="workspace-watch-scroll">
+            <FeatureErrorBoundary label="自选池" onReset={() => openPage("lxsz")}>
+              <Suspense fallback={<div className="empty-state-modern"><h3>正在加载自选池…</h3></div>}>
+                <WatchlistPage
+                  items={watchlist}
+                  quotes={watchQuotes}
+                  loaded={watchLoaded}
+                  error={watchError}
+                  refreshing={quoteRefreshing}
+                  quoteError={quoteError}
+                  searchRef={keywordRef}
+                  onAdd={handleAddWatch}
+                  onEdit={handleEditWatch}
+                  onRemove={removeWatch}
+                  onBatchAdd={handleBatchAddWatch}
+                  onBatchRemove={handleBatchRemoveWatch}
+                  onBatchGroup={handleBatchGroupWatch}
+                  onOpen={handleOpenWatch}
+                  onRefresh={handleRefreshWatch}
+                  onRetry={handleRetryWatch}
+                  onOpenPage={openPage}
+                />
+              </Suspense>
+            </FeatureErrorBoundary>
+          </main>
+        ) : (
+          <>
+            <WorkspaceSidebar
+              open={sidebarOpen}
+              board={board}
+              snapshot={activeSnapshot}
+              filters={filters}
+              rule={rule}
+              customPresets={customPresets}
+              days={days}
+              dayCounts={faceted.dayCounts}
+              dayTotal={faceted.dayTotal}
+              industries={industries}
+              activeMoreCount={activeMoreCount}
+              hasActiveFilters={filtersActive}
+              autoRefreshSec={autoRefreshSec}
+              autoRefreshAnytime={autoRefreshAnytime}
+              autoRefreshStatus={autoRefreshState.status}
+              showLogBar={logOpen}
+              onChangeFilters={handleChangeFilters}
+              onResetFilters={handleResetFilters}
+              onApplyPreset={handleApplyPreset}
+              onSavePreset={handleSavePreset}
+              onDeletePreset={handleDeletePreset}
+              onOpenMoreFilters={openMoreFilters}
+              onOpenSectorHeat={handleOpenSectorHeat}
+              onChangeAutoRefreshSec={handleChangeAutoRefreshSec}
+              onToggleAutoRefreshAnytime={handleToggleAutoRefreshAnytime}
+              onExport={handleExportStable}
+              onToggleLogBar={handleToggleLogBar}
+              onCloseMobile={handleCloseSidebarMobile}
             />
-          ) : null}
-          <RefreshBanner text={banner.text} tone={banner.tone} />
-          {page === "watch" ? (
-            <main>
-              <FeatureErrorBoundary label="自选池" onReset={() => openPage("lxsz")}>
-                <Suspense fallback={<div className="empty-state-modern"><h3>正在加载自选池…</h3></div>}>
-                  <WatchlistPage
-                    items={watchlist}
-                    quotes={watchQuotes}
-                    loaded={watchLoaded}
-                    error={watchError}
-                    refreshing={quoteRefreshing}
-                    quoteError={quoteError}
-                    searchRef={keywordRef}
-                    onAdd={handleAddWatch}
-                    onEdit={handleEditWatch}
-                    onRemove={removeWatch}
-                    onBatchAdd={handleBatchAddWatch}
-                    onBatchRemove={handleBatchRemoveWatch}
-                    onBatchGroup={handleBatchGroupWatch}
-                    onOpen={handleOpenWatch}
-                    onRefresh={handleRefreshWatch}
-                    onRetry={handleRetryWatch}
-                    onOpenPage={openPage}
-                  />
-                </Suspense>
-              </FeatureErrorBoundary>
-            </main>
-          ) : (
-            <>
+
+            <div className="workspace-main">
+              <div className="stage-subbar">
+                <div className="stage-subbar-left">
+                  <button
+                    type="button"
+                    className={`sidebar-toggle-btn${sidebarOpen ? " on" : ""}`}
+                    onClick={handleToggleSidebar}
+                    aria-expanded={sidebarOpen}
+                    title="显示/隐藏左侧筛选栏 ([)"
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <rect x="3" y="3" width="18" height="18" rx="2" />
+                      <line x1="9" y1="3" x2="9" y2="21" />
+                    </svg>
+                    <span>筛选</span>
+                  </button>
+
+                  <span className="result-counter">
+                    <b>{filtered.length}</b> / {activeSnapshot.count} 只
+                  </span>
+
+                  <div className="active-filter-pills">
+                    {filters.onlyHighlight ? (
+                      <button
+                        type="button"
+                        className="active-pill is-gold"
+                        onClick={() => handleChangeFilters({ onlyHighlight: false })}
+                      >
+                        仅精选 ✕
+                      </button>
+                    ) : null}
+                    {filters.industry !== "all" ? (
+                      <button
+                        type="button"
+                        className="active-pill"
+                        onClick={() => handleChangeFilters({ industry: "all" })}
+                      >
+                        {filters.industry} ✕
+                      </button>
+                    ) : null}
+                    {filters.exactDay !== null ? (
+                      <button
+                        type="button"
+                        className="active-pill"
+                        onClick={() => handleChangeFilters({ exactDay: null })}
+                      >
+                        {filters.exactDay}{board === "lxsz" ? "天" : "板"} ✕
+                      </button>
+                    ) : null}
+                    {filters.todayPctMin === 0 ? (
+                      <button
+                        type="button"
+                        className="active-pill"
+                        onClick={() => handleChangeFilters({ todayPctMin: null })}
+                      >
+                        今日红盘 ✕
+                      </button>
+                    ) : null}
+                    {filters.retailRange === "out" ? (
+                      <button
+                        type="button"
+                        className="active-pill"
+                        onClick={() => handleChangeFilters({ retailRange: "all" })}
+                      >
+                        散户净流出 ✕
+                      </button>
+                    ) : null}
+                    {filters.nearDayHigh ? (
+                      <button
+                        type="button"
+                        className="active-pill"
+                        onClick={() => handleChangeFilters({ nearDayHigh: false })}
+                      >
+                        现价近最高 ✕
+                      </button>
+                    ) : null}
+                    {filters.priceRange !== "all" ? (
+                      <button
+                        type="button"
+                        className="active-pill"
+                        onClick={() => handleChangeFilters({ priceRange: "all" })}
+                      >
+                        {filters.priceRange}元 ✕
+                      </button>
+                    ) : null}
+                    {activeMoreCount > 0 ? (
+                      <button
+                        type="button"
+                        className="active-pill"
+                        onClick={openMoreFilters}
+                      >
+                        高级量化 ({activeMoreCount})
+                      </button>
+                    ) : null}
+                    {filtersActive ? (
+                      <button type="button" className="reset-link-btn" onClick={handleResetFilters}>
+                        重置
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="stage-subbar-right">
+                  <span className="kbd-nav-hint" title="使用方向键上下快速切换标的详情">
+                    ↑↓ 切股
+                  </span>
+
+                  <select
+                    className="terminal-select"
+                    aria-label="选择排序方式"
+                    value={filters.sort}
+                    onChange={(e) => handleChangeFilters({ sort: e.target.value as SortKey })}
+                  >
+                    <option value="days">按梯队天数</option>
+                    <option value="pct">按累计涨幅</option>
+                    <option value="todayPct">按今日涨幅</option>
+                    <option value="avgPct">按日均涨幅</option>
+                    <option value="avgTurnover">按日均换手</option>
+                    <option value="retail">按散户指数</option>
+                    <option value="price">按现价</option>
+                    <option value="close">按收盘价</option>
+                  </select>
+
+                  <div className="view-mode-toggle" role="group" aria-label="视图模式">
+                    <button
+                      type="button"
+                      className={filters.viewMode === "cards" ? "on" : ""}
+                      onClick={() => handleChangeFilters({ viewMode: "cards" as ViewMode })}
+                      title="阶梯卡片视图 (1)"
+                    >
+                      卡片
+                    </button>
+                    <button
+                      type="button"
+                      className={filters.viewMode === "list" ? "on" : ""}
+                      onClick={() => handleChangeFilters({ viewMode: "list" as ViewMode })}
+                      title="高密度表格视图 (2)"
+                    >
+                      表格
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               {board !== "jjzt" && historyDate ? (
                 <Suspense fallback={null}>
                   <HistoryBar
@@ -1660,79 +1913,8 @@ export default function App() {
                   />
                 </Suspense>
               ) : null}
-              {showKpi ? <KpiGrid snapshot={activeSnapshot} board={board} /> : null}
-              <FilterBar
-                filters={filters}
-                industries={industryOptions}
-                visible={filtered.length}
-                total={activeSnapshot.count}
-                showReset={filtersActive}
-                onChange={handleChangeFilters}
-                onReset={handleResetFilters}
-                keywordRef={keywordRef}
-                onOpenMoreFilters={openMoreFilters}
-                activeMoreCount={activeMoreCount}
-                onOpenSectorHeat={handleOpenSectorHeat}
-                canHistory={board !== "jjzt"}
-                historyDate={historyDate}
-                onToggleHistory={handleToggleHistory}
-                showAllFilters={showAllFilters}
-                onToggleAllFilters={handleToggleAllFilters}
-              />
-              {showAllFilters ? (
-                <>
-                  <Suspense fallback={null}>
-                    <FilterPresetsBar
-                      customPresets={customPresets}
-                      filters={filters}
-                      rule={rule}
-                      onApply={handleApplyPreset}
-                      onSaveCurrent={handleSavePreset}
-                      onDeleteCustom={handleDeletePreset}
-                    />
-                  </Suspense>
-                  <QuickChips
-                    excludeSt={filters.excludeSt}
-                    onlyHighlight={filters.onlyHighlight}
-                    todayPctMin={filters.todayPctMin}
-                    retailRange={filters.retailRange}
-                    nearDayHigh={filters.nearDayHigh}
-                    priceRange={filters.priceRange}
-                    onChange={handleChangeFilters}
-                  />
-                  <div className="days-section">
-                    <DayPills
-                      days={days}
-                      counts={faceted.dayCounts}
-                      total={faceted.dayTotal}
-                      exactDay={filters.exactDay}
-                      unit={board === "lxsz" ? "天" : "板"}
-                      allLabel={board === "lxsz" ? "全部阶梯" : "全部连板"}
-                      onSelect={handleSelectDay}
-                    />
-                    <IndustryPills
-                      items={industries}
-                      current={filters.industry}
-                      onSelect={handleSelectIndustry}
-                    />
-                  </div>
-                </>
-              ) : null}
-              {moreFiltersOpen ? (
-                <FeatureErrorBoundary label="高级筛选" onReset={() => setMoreFiltersOpen(false)}>
-                  <Suspense fallback={null}>
-                    <MoreFilters
-                      open={moreFiltersOpen}
-                      onClose={() => setMoreFiltersOpen(false)}
-                      filters={filters}
-                      rule={rule}
-                      onChange={handleChangeFilters}
-                      onRuleChange={(patch) => setRule((cur) => ({ ...cur, ...patch }))}
-                    />
-                  </Suspense>
-                </FeatureErrorBoundary>
-              ) : null}
-              <main>
+
+              <main className="stage-scroll">
                 <Ladder
                   rows={activeSnapshot.rows}
                   filtered={filtered}
@@ -1749,50 +1931,30 @@ export default function App() {
                   onWatch={openWatchFromStock}
                 />
               </main>
-            </>
-          )}
-        </div>
+            </div>
+          </>
+        )}
+
+        {useInlineInspector ? inspectorNode : null}
       </div>
-      <FloatingToolbox
-        page={page}
-        showAllFilters={showAllFilters}
-        onToggleAllFilters={handleToggleAllFilters}
-        showKpi={showKpi}
-        onToggleKpi={handleToggleKpi}
-        showLogBar={logOpen}
-        onToggleLogBar={handleToggleLogBar}
-        filters={filters}
-        onChangeFilters={handleChangeFilters}
-        industries={industryOptions}
-        onResetFilters={handleResetFilters}
-        hasActiveFilters={filtersActive}
-        onOpenMoreFilters={openMoreFilters}
-        activeMoreCount={activeMoreCount}
-        onOpenSectorHeat={handleOpenSectorHeat}
-        canHistory={board !== "jjzt"}
-        historyDate={historyDate}
-        onToggleHistory={handleToggleHistory}
-        aiHistoryCount={analyzeHistory.length + pickHistory.length}
-        onOpenAiHistory={handleOpenAiHistoryBlank}
-        autoRefreshSec={autoRefreshSec}
-        autoRefreshAnytime={autoRefreshAnytime}
-        autoRefreshStatus={autoRefreshState.status}
-        onChangeAutoRefreshSec={handleChangeAutoRefreshSec}
-        onToggleAutoRefreshAnytime={handleToggleAutoRefreshAnytime}
-        onExport={handleExportStable}
-        pickCandidateCount={snapshotBoard === board ? filtered.length : 0}
-        pickLoading={pickLoading}
-        onPickStocks={handlePickStable}
-        hasPickHistory={Boolean(pickResult || pickError)}
-        onViewPick={handleViewPick}
-        onOpenSettings={openCrawlSettings}
-        update={update}
-        onOpenAbout={openAbout}
-        settings={settings}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-        scrollContainerRef={pageScrollRef}
-      />
+
+      {!useInlineInspector ? inspectorNode : null}
+
+      {moreFiltersOpen ? (
+        <FeatureErrorBoundary label="高级筛选" onReset={() => setMoreFiltersOpen(false)}>
+          <Suspense fallback={null}>
+            <MoreFilters
+              open={moreFiltersOpen}
+              onClose={() => setMoreFiltersOpen(false)}
+              filters={filters}
+              rule={rule}
+              onChange={handleChangeFilters}
+              onRuleChange={(patch) => setRule((cur) => ({ ...cur, ...patch }))}
+            />
+          </Suspense>
+        </FeatureErrorBoundary>
+      ) : null}
+
       {sectorHeatOpen && page !== "watch" ? (
         <FeatureErrorBoundary label="板块热度透视" onReset={() => setSectorHeatOpen(false)}>
           <Suspense fallback={null}>
@@ -1824,29 +1986,6 @@ export default function App() {
               onDeletePick={(id) => setPickHistory(deletePickHistory(id))}
               onClearPick={() => setPickHistory(clearPickHistory())}
               onClose={() => setAiHistoryOpen(false)}
-            />
-          </Suspense>
-        </FeatureErrorBoundary>
-      ) : null}
-      {drawerItem ? (
-        <FeatureErrorBoundary label="标的详情" onReset={handleCloseDrawer}>
-          <Suspense fallback={null}>
-            <StockDrawer
-              item={drawerItem}
-              rule={rule}
-              onClose={handleCloseDrawer}
-              onAnalyze={(stock) => void handleAnalyze(stock)}
-              analyzeLabel={page !== "watch" && board === "jjzt" ? "昨涨今红分析" : "AI 短线分析"}
-              watchEntry={drawerWatch}
-              lastAiRecord={drawerCode ? latestAiByCode.get(drawerCode) ?? null : null}
-              onOpenAiHistory={(code) => handleOpenAiHistory(code)}
-              onWatch={() => {
-                if (drawerItem) openWatchFromStock(drawerItem)
-                else if (drawerWatch) handleEditWatch(drawerWatch)
-              }}
-              onRemoveWatch={drawerWatch ? () => {
-                void removeWatch(drawerWatch.code).catch(() => undefined)
-              } : undefined}
             />
           </Suspense>
         </FeatureErrorBoundary>

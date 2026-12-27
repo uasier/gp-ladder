@@ -1,0 +1,429 @@
+.ws-sidebar-mask {
+  display: none;
+}
+
+.ws-sidebar {
+  flex: 0 0 var(--sidebar-w, 248px);
+  width: var(--sidebar-w, 248px);
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  contain: layout style;
+}
+
+.ws-section {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-section-foot {
+  border-bottom: 0;
+  margin-top: auto;
+  padding-bottom: 16px;
+}
+
+.ws-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.ws-sec-meta {
+  font-weight: 600;
+  color: var(--muted-dark);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.ws-sec-link {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--accent-light);
+  padding: 0;
+}
+
+.ws-sec-link:hover {
+  text-decoration: underline;
+}
+
+.ws-sec-link.is-danger {
+  color: var(--up);
+}
+
+/* 2x2 紧致盘面指标 */
+.ws-kpi-mini {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--border-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.ws-kpi-cell {
+  background: var(--surface-card);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ws-kpi-k {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.ws-kpi-v {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.15;
+}
+
+.ws-kpi-v em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+  margin-left: 2px;
+  color: var(--muted);
+}
+
+.ws-kpi-v.is-gold {
+  color: var(--gold);
+}
+
+.ws-kpi-s {
+  font-size: 11px;
+  color: var(--text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 策略方案 */
+.ws-preset-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ws-preset-form input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--accent);
+  background: var(--surface-input);
+  color: var(--text);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.ws-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ws-preset-item {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface-input);
+  color: var(--text-sub);
+  font-size: 11.5px;
+  overflow: hidden;
+}
+
+.ws-preset-item:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.ws-preset-item.on {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-light);
+}
+
+.ws-preset-btn {
+  padding: 3px 7px;
+  font-size: 11.5px;
+  font-weight: 550;
+}
+
+.ws-preset-del {
+  padding: 3px 5px 3px 2px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.ws-preset-del:hover {
+  color: var(--up);
+}
+
+/* 快捷筛选 */
+.ws-toggle-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ws-toggle-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface-input);
+  color: var(--text-sub);
+  font-size: 11.5px;
+  font-weight: 550;
+}
+
+.ws-toggle-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.ws-toggle-chip.on {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-light);
+  font-weight: 600;
+}
+
+.ws-toggle-chip.is-gold.on {
+  border-color: var(--gold-border);
+  background: var(--gold-bg);
+  color: var(--gold);
+}
+
+.ws-toggle-chip.is-up.on {
+  border-color: var(--up-border);
+  background: var(--up-bg);
+  color: var(--up);
+}
+
+.ws-price-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ws-price-row button {
+  height: 22px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface-input);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 550;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+
+.ws-price-row button:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.ws-price-row button.on {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-light);
+  font-weight: 650;
+}
+
+/* 梯队与行业导航列表 */
+.ws-rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ws-rail-row {
+  position: relative;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-sub);
+  font-size: 12px;
+  overflow: hidden;
+  text-align: left;
+}
+
+.ws-rail-bar {
+  position: absolute;
+  left: 0;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 3px;
+  background: var(--surface-subtle-hover);
+  pointer-events: none;
+}
+
+.ws-rail-row:hover {
+  background: var(--surface-subtle-hover);
+  color: var(--text);
+}
+
+.ws-rail-row.on {
+  background: var(--accent-bg);
+  color: var(--accent-light);
+  font-weight: 650;
+}
+
+.ws-rail-row.is-high:not(.on) .ws-rail-label {
+  color: var(--up);
+  font-weight: 600;
+}
+
+.ws-rail-label,
+.ws-rail-count {
+  position: relative;
+  z-index: 1;
+}
+
+.ws-rail-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-rail-count {
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.ws-rail-row.on .ws-rail-count {
+  color: var(--accent-light);
+}
+
+/* 定时刷新与导出 */
+.ws-seg-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-input);
+  border: 1px solid var(--border);
+}
+
+.ws-seg-4 button {
+  height: 22px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.ws-seg-4 button:hover {
+  color: var(--text);
+}
+
+.ws-seg-4 button.on {
+  background: var(--surface-card-hover);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+html[data-theme="light"] .ws-seg-4 button.on {
+  background: #ffffff;
+}
+
+.ws-check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-sub);
+  cursor: pointer;
+}
+
+.ws-foot-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.ws-export-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.ws-export-row button,
+.ws-log-btn {
+  height: 26px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface-input);
+  color: var(--text-sub);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ws-export-row button {
+  font-family: var(--font-mono);
+}
+
+.ws-export-row button:hover,
+.ws-log-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+  background: var(--surface-card-hover);
+}
+
+.ws-log-btn.on {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-light);
+}
+
+/* 窄屏下侧栏退化为左抽屉 */
+@media (max-width: 960px) {
+  .ws-sidebar-mask {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.48);
+    z-index: 54;
+  }
+  .ws-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(280px, 84vw);
+    z-index: 55;
+    box-shadow: var(--shadow-lg);
+  }
+}

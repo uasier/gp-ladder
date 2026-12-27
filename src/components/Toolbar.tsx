@@ -1,4 +1,4 @@
-import { memo } from "react"
+import { memo, type RefObject } from "react"
 import { isDeepseekConfigured } from "../api"
 import type { AppPage, SettingsView, UpdateCheck } from "../types"
 import { RelativeTime } from "./RelativeTime"
@@ -8,6 +8,18 @@ type Props = {
   page: AppPage
   watchCount: number
   watchAlertCount?: number
+  keyword?: string
+  onKeywordChange?: (value: string) => void
+  keywordRef?: RefObject<HTMLInputElement | null>
+  pickCandidateCount?: number
+  pickLoading?: boolean
+  onPickStocks?: () => void
+  onOpenSectorHeat?: () => void
+  canHistory?: boolean
+  historyDate?: string | null
+  onToggleHistory?: () => void
+  aiHistoryCount?: number
+  onOpenAiHistory?: () => void
   autoRefreshBadge?: string | null
   autoRefreshActive?: boolean
   onPageChange: (page: AppPage) => void
@@ -30,12 +42,24 @@ export const Toolbar = memo(function Toolbar({
   page,
   watchCount,
   watchAlertCount = 0,
+  keyword = "",
+  onKeywordChange,
+  keywordRef,
+  pickCandidateCount = 0,
+  pickLoading = false,
+  onPickStocks,
+  onOpenSectorHeat,
+  canHistory = false,
+  historyDate = null,
+  onToggleHistory,
+  aiHistoryCount = 0,
+  onOpenAiHistory,
   autoRefreshBadge = null,
   autoRefreshActive = false,
   onPageChange,
   updatedAt,
   refreshing,
-  refreshLabel = "刷新行情",
+  refreshLabel = "刷新",
   cancelable = true,
   onRefresh,
   onCancel,
@@ -46,36 +70,26 @@ export const Toolbar = memo(function Toolbar({
   onToggleTheme,
   update,
 }: Props) {
-  const boardSubtitle =
-    page === "watch"
-      ? "本机记录 · 自选日期、价格与原因"
-      : page === "zt"
-        ? "本机行情库 · 连板接力"
-        : page === "jjzt"
-          ? "昨日涨停 · 今开2%–8% 弱转强"
-          : "本机行情库 · 动能多头"
-
   const deepseekReady = isDeepseekConfigured(settings)
+  const isWatch = page === "watch"
 
   return (
     <header className="top-nav">
       <div className="brand-section">
-        <div className="brand-badge" title="短线天梯工作台">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M3 3v18h18" />
-            <path d="m7 15 4-4 4 4 6-6" />
-            <path d="M17 9h4v4" />
-          </svg>
-        </div>
-        <div className="brand-title-wrap">
-          <div className="brand-header-row">
-            <h1>{page === "watch" ? "自选池" : page === "zt" ? "涨停天梯" : page === "jjzt" ? "昨日涨停" : "连涨天梯"}</h1>
-            {settings?.version ? <span className="version-pill">v{settings.version}</span> : null}
-          </div>
-          <div className="brand-desc">{boardSubtitle}</div>
+        <div className="brand-mark" title="连涨天梯 · 短线行情终端">
+          <span className="brand-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 18V6" />
+              <path d="m7 15 4-4 3 3 6-6" />
+              <path d="M16 8h4v4" />
+            </svg>
+          </span>
+          <h1 className="brand-name">连涨天梯</h1>
+          {settings?.version ? <span className="version-pill">{settings.version}</span> : null}
         </div>
 
-        {/* 现代分段选择器 (Segmented Control) */}
+        <span className="nav-sep" aria-hidden="true" />
+
         <nav className="board-tabs" aria-label="行情榜单切换">
           <button
             type="button"
@@ -83,8 +97,7 @@ export const Toolbar = memo(function Toolbar({
             className={page === "lxsz" ? "on" : ""}
             onClick={() => onPageChange("lxsz")}
           >
-            <span className="tab-dot" aria-hidden="true" />
-            <span>连涨天梯</span>
+            连涨
           </button>
           <button
             type="button"
@@ -92,8 +105,7 @@ export const Toolbar = memo(function Toolbar({
             className={page === "zt" ? "on" : ""}
             onClick={() => onPageChange("zt")}
           >
-            <span className="tab-dot" aria-hidden="true" />
-            <span>涨停连板</span>
+            涨停
           </button>
           <button
             type="button"
@@ -101,8 +113,7 @@ export const Toolbar = memo(function Toolbar({
             className={page === "jjzt" ? "on" : ""}
             onClick={() => onPageChange("jjzt")}
           >
-            <span className="tab-dot" aria-hidden="true" />
-            <span>昨日涨停</span>
+            昨涨今红
           </button>
           <button
             type="button"
@@ -110,7 +121,6 @@ export const Toolbar = memo(function Toolbar({
             className={page === "watch" ? "on" : ""}
             onClick={() => onPageChange("watch")}
           >
-            <span className="tab-dot" aria-hidden="true" />
             <span>自选池</span>
             {watchCount > 0 ? <em className="tab-count">{watchCount > 99 ? "99+" : watchCount}</em> : null}
             {watchAlertCount > 0 ? (
@@ -125,42 +135,122 @@ export const Toolbar = memo(function Toolbar({
         </nav>
       </div>
 
-      <div className="nav-actions">
-        {/* DeepSeek 智能模型状态微胶囊 */}
-        <button
-          type="button"
-          className={`provider-chip ${deepseekReady ? "ok" : "warn"}`}
-          onClick={onOpenDeepseekSettings ?? onOpenSettings}
-          title={
-            deepseekReady
-              ? `AI 已就绪（模型: ${settings?.deepseekModel || "deepseek-chat"}）点击配置`
-              : "点击配置 DeepSeek API Key 开启 AI 分析"
-          }
-        >
-          <span className="status-dot" aria-hidden="true" />
-          <div className="chip-content">
-            <span className="chip-title">DeepSeek</span>
-            <span className="chip-sub">
-              {deepseekReady
-                ? settings?.deepseekModel || "已配置"
-                : "未配置"}
-            </span>
-          </div>
-        </button>
+      {!isWatch && onKeywordChange ? (
+        <div className="top-search-wrap">
+          <span className="search-icon" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+          </span>
+          <input
+            ref={keywordRef}
+            type="search"
+            aria-label="搜索股票简称或 6 位代码"
+            placeholder="搜索简称 / 代码…"
+            value={keyword}
+            onChange={(e) => onKeywordChange(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          {keyword ? (
+            <button
+              type="button"
+              className="search-clear-btn"
+              onClick={() => {
+                onKeywordChange("")
+                keywordRef?.current?.focus()
+              }}
+              title="清空搜索"
+              aria-label="清空搜索"
+            >
+              ✕
+            </button>
+          ) : (
+            <span className="search-kbd" title="按 / 快速搜索">/</span>
+          )}
+        </div>
+      ) : null}
 
-        {/* 刷新与时效面板 */}
-        <div className="refresh-panel">
-          <div className="refresh-meta">
-            <span className="refresh-label">
-              同步
-              {autoRefreshBadge ? (
-                <em className={`auto-refresh-pill${autoRefreshActive ? " is-live" : ""}`}>
-                  {autoRefreshBadge}
-                </em>
-              ) : null}
+      <div className="nav-actions">
+        {!isWatch && onPickStocks ? (
+          <button
+            type="button"
+            className="nav-tool-btn is-ai"
+            disabled={!pickLoading && pickCandidateCount === 0}
+            onClick={onPickStocks}
+            title={
+              pickLoading
+                ? "查看 AI 选股进度"
+                : pickCandidateCount > 0
+                  ? `从当前 ${pickCandidateCount} 只候选中执行 DeepSeek 快速选股`
+                  : "当前无候选股票"
+            }
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z" />
+            </svg>
+            <span>{pickLoading ? "选股中…" : "AI 选股"}</span>
+          </button>
+        ) : null}
+
+        {!isWatch && onOpenSectorHeat ? (
+          <button
+            type="button"
+            className="nav-tool-btn"
+            onClick={onOpenSectorHeat}
+            title="板块热度与领涨龙头透视"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <path d="M18 20V10" />
+              <path d="M12 20V4" />
+              <path d="M6 20v-6" />
+            </svg>
+            <span className="nav-tool-label-hide-md">热度</span>
+          </button>
+        ) : null}
+
+        {!isWatch && canHistory && onToggleHistory ? (
+          <button
+            type="button"
+            className={`nav-tool-btn${historyDate ? " is-active" : ""}`}
+            onClick={onToggleHistory}
+            title={historyDate ? `正在回溯 ${historyDate}，点击退出` : "回溯本地历史交易日天梯"}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <circle cx="12" cy="12" r="9" />
+              <polyline points="12 7 12 12 15 14" />
+            </svg>
+            <span className="nav-tool-label-hide-md">
+              {historyDate ? historyDate.slice(5) : "回溯"}
             </span>
+          </button>
+        ) : null}
+
+        {onOpenAiHistory ? (
+          <button
+            type="button"
+            className="nav-tool-btn"
+            onClick={onOpenAiHistory}
+            title="AI 复盘历史档案与多股并排对比"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1">
+              <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+            </svg>
+            <span className="nav-tool-label-hide-md">档案</span>
+            {aiHistoryCount > 0 ? <span className="nav-tool-count">{aiHistoryCount}</span> : null}
+          </button>
+        ) : null}
+
+        <div className="refresh-cluster">
+          <span className="refresh-time-text" title="最近一次数据同步时间">
             <RelativeTime value={updatedAt} />
-          </div>
+          </span>
+          {autoRefreshBadge ? (
+            <em className={`auto-refresh-pill${autoRefreshActive ? " is-live" : ""}`}>
+              {autoRefreshBadge}
+            </em>
+          ) : null}
           {refreshing && cancelable ? (
             <button
               type="button"
@@ -168,11 +258,7 @@ export const Toolbar = memo(function Toolbar({
               onClick={onCancel}
               title="停止当前抓取"
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-              <span>停止</span>
+              停止
             </button>
           ) : (
             <button
@@ -180,57 +266,77 @@ export const Toolbar = memo(function Toolbar({
               className={`refresh-btn${refreshing ? " is-loading" : ""}`}
               onClick={onRefresh}
               disabled={refreshing}
-              title={page === "watch" ? "刷新自选股票的当前现价" : "重新抓取榜单与东财实时行情"}
+              title={isWatch ? "刷新自选股票现价 (R)" : "抓取最新榜单与实时行情 (R)"}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3">
                 <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
                 <path d="M3 3v5h5" />
                 <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
                 <path d="M16 16h5v5" />
               </svg>
-              <span>{refreshing ? "刷新中" : refreshLabel}</span>
+              <span>{refreshing ? "同步中" : refreshLabel}</span>
             </button>
           )}
         </div>
 
-        {/* 版本更新提醒 */}
         {update?.available ? (
-          <button type="button" className="btn update-chip" onClick={onOpenAbout} title="发现新版本，点击查看">
-            <span className="update-pulse-dot" />
+          <button type="button" className="btn update-chip" style={{ height: 28, padding: "0 8px", fontSize: 11.5 }} onClick={onOpenAbout} title="发现新版本，点击查看">
             v{update.latestVersion}
           </button>
         ) : null}
 
-        {/* 设置面板唤起 */}
-        <button type="button" className="btn icon-btn" onClick={onOpenSettings} title="偏好设置 (S)" aria-label="偏好设置">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <button
+          type="button"
+          className="nav-icon-btn"
+          onClick={onOpenDeepseekSettings ?? onOpenSettings}
+          title={
+            deepseekReady
+              ? `DeepSeek 已就绪 (${settings?.deepseekModel || "deepseek-chat"}) · 点击配置`
+              : "DeepSeek 未配置 · 点击填写 API Key"
+          }
+          aria-label="DeepSeek 模型配置"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <rect x="4" y="4" width="16" height="16" rx="3" />
+            <path d="M9 9h6v6H9z" />
+          </svg>
+          <span className={`nav-status-dot ${deepseekReady ? "ok" : "warn"}`} aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          className="nav-icon-btn"
+          onClick={onOpenSettings}
+          title="系统与抓取设置 (S)"
+          aria-label="系统设置"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
         </button>
 
-        {/* 深浅主题切换 */}
         <button
           type="button"
-          className="theme-toggle-btn"
+          className="nav-icon-btn"
           onClick={onToggleTheme}
-          title={theme === "dark" ? "切换为明亮浅色" : "切换为深邃暗夜"}
+          title={theme === "dark" ? "切换浅色纸面主题 (T)" : "切换深色终端主题 (T)"}
           aria-label="切换深浅主题"
         >
           {theme === "dark" ? (
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" width="16" height="16">
-              <circle cx="12" cy="12" r="5" />
-              <line x1="12" y1="1" x2="12" y2="3" />
-              <line x1="12" y1="21" x2="12" y2="23" />
-              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
-              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
-              <line x1="1" y1="12" x2="3" y2="12" />
-              <line x1="21" y1="12" x2="23" y2="12" />
-              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
-              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="12" cy="12" r="4.5" />
+              <line x1="12" y1="2" x2="12" y2="4" />
+              <line x1="12" y1="20" x2="12" y2="22" />
+              <line x1="4.93" y1="4.93" x2="6.34" y2="6.34" />
+              <line x1="17.66" y1="17.66" x2="19.07" y2="19.07" />
+              <line x1="2" y1="12" x2="4" y2="12" />
+              <line x1="20" y1="12" x2="22" y2="12" />
+              <line x1="4.93" y1="19.07" x2="6.34" y2="17.66" />
+              <line x1="17.66" y1="6.34" x2="19.07" y2="4.93" />
             </svg>
           ) : (
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" width="16" height="16">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
             </svg>
           )}

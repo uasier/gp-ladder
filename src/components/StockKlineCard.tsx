@@ -56,13 +56,15 @@ export function StockKlineCard({ code }: Props) {
   return (
     <div className="drawer-card-group">
       <div className="drawer-group-title">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-          <path d="M3 3v18h18" />
-          <path d="M7 14v-4" />
-          <path d="M12 16V8" />
-          <path d="M17 12V6" />
-        </svg>
-        <span>近 45 日 K 线走势</span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+            <path d="M3 3v18h18" />
+            <path d="M7 14v-4" />
+            <path d="M12 16V8" />
+            <path d="M17 12V6" />
+          </svg>
+          <span>近 45 日 K 线走势</span>
+        </span>
       </div>
 
       <div className="kline-card-box">

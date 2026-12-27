@@ -338,8 +338,8 @@ export function watchAlertLabel(status: WatchAlertStatus): string {
 
 export function formatAlertSummary(entry: WatchEntry, quote?: WatchQuote | null): string {
   const status = watchAlertStatus(entry, quote)
-  if (status === "hit-target") return `🎯 达目标 (${formatWatchPrice(entry.targetPrice)})`
-  if (status === "hit-stop") return `⚠ 触止损 (${formatWatchPrice(entry.stopPrice)})`
+  if (status === "hit-target") return `达目标 ${formatWatchPrice(entry.targetPrice)}`
+  if (status === "hit-stop") return `触止损 ${formatWatchPrice(entry.stopPrice)}`
   const parts: string[] = []
   if (entry.targetPrice != null && Number.isFinite(entry.targetPrice)) {
     parts.push(`目 ${formatWatchPrice(entry.targetPrice)}`)

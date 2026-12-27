@@ -389,7 +389,7 @@ export function SettingsModal({
               <div className="section-card-header">
                 <span className="section-card-title">🔑 接口凭据与模型接入</span>
                 <span className="section-card-hint">
-                  {apiKey.trim() ? "✅ API Key 已填写" : "⚠️ 需填写 Key 才能使用 AI 分析"}
+                  {apiKey.trim() ? "已填写 API Key" : "需填写 Key 才能使用 AI 分析"}
                 </span>
               </div>
 
@@ -477,7 +477,7 @@ export function SettingsModal({
                   }}
                   title="DeepSeek V3 通用高速对话模型"
                 >
-                  ⚡️ deepseek-chat
+                  deepseek-chat
                 </button>
                 <button
                   type="button"
@@ -498,7 +498,7 @@ export function SettingsModal({
             <div className="settings-section-card" style={{ marginTop: 14 }}>
               <div className="section-card-header prompt-editor-heading" style={{ marginBottom: 8 }}>
                 <div>
-                  <span className="section-card-title">🎯 功能场景提示词配置</span>
+                  <span className="section-card-title">功能场景提示词配置</span>
                   <p className="section-card-sub" style={{ margin: "2px 0 0", fontSize: 11.5, color: "var(--muted)" }}>
                     分别配置个股分析、评分与当前筛选列表的 AI 选股偏好。
                   </p>
@@ -599,7 +599,7 @@ export function SettingsModal({
                     className={activeKind === "score" ? "on" : ""}
                     onClick={() => setActiveKind("score")}
                   >
-                    🎯 0–100 评分模型提示词
+                    0–100 评分模型提示词
                   </button>
                 </div>
                 )}

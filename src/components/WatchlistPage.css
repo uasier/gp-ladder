@@ -1,8 +1,8 @@
 .watch-page {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 8px 0 28px;
+  gap: 12px;
+  padding: 0 0 24px;
 }
 
 .watch-head,
