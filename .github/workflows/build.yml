@@ -18,12 +18,13 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-${{ github.workflow }}-${{ github.ref }}-${{ github.event.inputs.release_tag || github.run_id }}
+  group: build-${{ github.workflow }}-${{ (github.event.inputs.release_tag != '' && ((startsWith(github.event.inputs.release_tag, 'v') && github.event.inputs.release_tag) || format('v{0}', github.event.inputs.release_tag))) || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     name: Verify version
     outputs:
       publish_tag: ${{ steps.meta.outputs.tag }}
@@ -114,6 +115,7 @@ jobs:
             rust_targets: ""
 
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 45
     name: Build ${{ matrix.name }}
 
     steps:
@@ -143,9 +145,9 @@ jobs:
       - name: Test frontend
         run: npm test
 
-      # Windows 上 Tauri cdylib 的 cargo test 会 STATUS_ENTRYPOINT_NOT_FOUND，与产品功能无关
+      # Windows 上 Tauri cdylib 的 cargo test 会 STATUS_ENTRYPOINT_NOT_FOUND；两条 macOS 仅在 arm64 跑一次避免重复
       - name: Test rust
-        if: runner.os != 'Windows'
+        if: matrix.name == 'macOS-arm64'
         run: npm run test:rust
 
       # tagName / releaseName 都为空时 tauri-action 只编译，不创建或更新 GitHub Release
@@ -196,10 +198,10 @@ jobs:
           echo "app=$APP"
           test -d "$APP"
           codesign --verify --deep --strict --verbose=2 "$APP"
-          codesign -dv --verbose=2 "$APP" 2>&1 | tee /tmp/codesign-app.txt
-          grep -q "Signature=adhoc" /tmp/codesign-app.txt
-          grep -q "Sealed Resources version=2" /tmp/codesign-app.txt
-          if grep -q "Sealed Resources=none" /tmp/codesign-app.txt; then
+          codesign -dv --verbose=2 "$APP" 2>&1 | tee "$RUNNER_TEMP/codesign-app.txt"
+          grep -q "Signature=adhoc" "$RUNNER_TEMP/codesign-app.txt"
+          grep -q "Sealed Resources version=2" "$RUNNER_TEMP/codesign-app.txt"
+          if grep -q "Sealed Resources=none" "$RUNNER_TEMP/codesign-app.txt"; then
             echo "App bundle 未密封资源，Gatekeeper 会提示文件损坏" >&2
             exit 1
           fi
@@ -213,12 +215,13 @@ jobs:
             src-tauri/target/**/release/bundle/macos/*.app.tar.gz
             src-tauri/target/**/release/bundle/nsis/*.exe
             src-tauri/target/**/release/bundle/msi/*.msi
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
   android:
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     name: Build Android-arm64
 
     steps:
@@ -236,6 +239,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          cache: gradle
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
@@ -288,29 +292,29 @@ jobs:
           chmod 600 "$RUNNER_TEMP/android-signing/release.keystore"
           test -s "$RUNNER_TEMP/android-signing/release.keystore"
           keytool -list -keystore "$RUNNER_TEMP/android-signing/release.keystore" \
-            -alias gp-ladder -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null
-          {
-            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/android-signing/release.keystore"
-            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
-            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
-            echo "ANDROID_KEY_ALIAS=gp-ladder"
-          } >> "$GITHUB_ENV"
+            -alias gp-ladder -storepass:env ANDROID_KEYSTORE_PASSWORD >/dev/null
 
       - name: Build APK
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/android-signing/release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: gp-ladder
         run: npx tauri android build --apk --target aarch64
 
       - name: Collect APK
         run: |
+          set -euo pipefail
           mkdir -p dist-android
           VER="$(node -p "require('./package.json').version")"
           SRC=""
           while IFS= read -r f; do
             case "$f" in
-              *unsigned*) continue ;;
+              *unsigned*|*debug*) continue ;;
             esac
             SRC="$f"
             break
-          done < <(find src-tauri/gen/android/app/build/outputs/apk src-tauri/target -name "*.apk" 2>/dev/null)
+          done < <(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" 2>/dev/null | sort)
           if [ -z "$SRC" ]; then
             echo "未找到已签名 APK，拒绝上传未签名或一次性调试签名包" >&2
             find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -print >&2 || true
@@ -319,6 +323,10 @@ jobs:
           cp "$SRC" "dist-android/gp-ladder_${VER}_aarch64.apk"
           node scripts/verify-android-apk.mjs "dist-android/gp-ladder_${VER}_aarch64.apk"
           ls -la dist-android
+
+      - name: Clean Android release keystore
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/android-signing"
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
@@ -339,6 +347,7 @@ jobs:
     needs: [verify, build, android]
     if: github.event_name == 'push' && needs.verify.outputs.publish_tag != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     name: Publish complete release
     steps:
       - name: Checkout

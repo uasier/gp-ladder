@@ -8,11 +8,114 @@
 use crate::http::{self, USER_AGENT};
 use serde::Serialize;
 use serde_json::Value;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const HOLDER_URL: &str = "https://datacenter-web.eastmoney.com/api/data/v1/get";
 const PAGE_SIZE: u32 = 100;
 const MAX_PAGES: u32 = 5;
+const CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+const MAX_CACHE_ENTRIES: usize = 500;
+
+struct CacheEntry {
+    at: Instant,
+    view: Arc<HolderCountView>,
+}
+
+type HolderFlightMap = HashMap<String, Vec<mpsc::Sender<Result<Arc<HolderCountView>, String>>>>;
+
+fn cache_map() -> &'static Mutex<HashMap<String, CacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn flight_map() -> &'static Mutex<HolderFlightMap> {
+    static FLIGHT: OnceLock<Mutex<HolderFlightMap>> = OnceLock::new();
+    FLIGHT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct FlightGuard<'a> {
+    code: &'a str,
+    result: Option<Result<Arc<HolderCountView>, String>>,
+}
+
+impl Drop for FlightGuard<'_> {
+    fn drop(&mut self) {
+        let waiters = {
+            let mut flights = flight_map().lock().unwrap_or_else(|err| err.into_inner());
+            flights.remove(self.code).unwrap_or_default()
+        };
+        let payload = self
+            .result
+            .take()
+            .unwrap_or_else(|| Err("股东人数查询没有完成".into()));
+        for waiter in waiters {
+            let _ = waiter.send(payload.clone());
+        }
+    }
+}
+
+fn cache_fresh(code: &str) -> Option<Arc<HolderCountView>> {
+    let cache = cache_map().lock().unwrap_or_else(|err| err.into_inner());
+    cache
+        .get(code)
+        .and_then(|entry| (entry.at.elapsed() < CACHE_TTL).then(|| Arc::clone(&entry.view)))
+}
+
+fn lookup_cached(
+    code: &str,
+    fetch: impl Fn() -> Result<HolderCountView, String>,
+) -> Result<Arc<HolderCountView>, String> {
+    if let Some(view) = cache_fresh(code) {
+        return Ok(view);
+    }
+    let (tx, rx) = mpsc::channel();
+    let leader = {
+        let mut flights = flight_map().lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(waiters) = flights.get_mut(code) {
+            waiters.push(tx);
+            false
+        } else {
+            flights.insert(code.to_string(), Vec::new());
+            true
+        }
+    };
+    if !leader {
+        return rx.recv().unwrap_or_else(|_| Err("股东人数查询没有完成".into()));
+    }
+    let mut guard = FlightGuard { code, result: None };
+    let result = if let Some(view) = cache_fresh(code) {
+        Ok(view)
+    } else {
+        fetch().map(Arc::new)
+    };
+    if let Ok(view) = &result {
+        let mut cache = cache_map().lock().unwrap_or_else(|err| err.into_inner());
+        if cache.len() >= MAX_CACHE_ENTRIES && !cache.contains_key(code) {
+            cache.retain(|_, entry| entry.at.elapsed() < CACHE_TTL);
+            if cache.len() >= MAX_CACHE_ENTRIES {
+                if let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.at)
+                    .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&oldest);
+                }
+            }
+        }
+        cache.insert(
+            code.to_string(),
+            CacheEntry {
+                at: Instant::now(),
+                view: Arc::clone(view),
+            },
+        );
+    }
+    guard.result = Some(result.clone());
+    drop(guard);
+    result
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,10 +137,12 @@ struct HolderRecord {
     notice_date: Option<String>,
 }
 
-pub fn lookup_holder_count(code: &str) -> Result<HolderCountView, String> {
+pub fn lookup_holder_count(code: &str) -> Result<Arc<HolderCountView>, String> {
     let code = normalize_holder_code(code)?;
-    let rows = fetch_holder_rows(&code)?;
-    select_latest(&code, &rows)
+    lookup_cached(&code, || {
+        let rows = fetch_holder_rows(&code)?;
+        select_latest(&code, &rows)
+    })
 }
 
 pub fn normalize_holder_code(code: &str) -> Result<String, String> {
@@ -73,25 +178,68 @@ fn empty_view(code: &str, message: &str) -> HolderCountView {
     }
 }
 
+fn page_already_covers_latest(page_rows: &[Value], expected_secucode: &str, code: &str) -> bool {
+    let mut prev_end: Option<String> = None;
+    let mut best_valid_end: Option<String> = None;
+    let mut tail_end: Option<String> = None;
+    for row in page_rows {
+        let end = row.get("END_DATE").and_then(parse_disclosure_day);
+        if let Some(day) = &end {
+            if let Some(prev) = &prev_end {
+                if day > prev {
+                    return false;
+                }
+            }
+            prev_end = Some(day.clone());
+            tail_end = Some(day.clone());
+        }
+        let sec_code = row.get("SECURITY_CODE").and_then(Value::as_str).unwrap_or("").trim();
+        let secucode = row.get("SECUCODE").and_then(Value::as_str).unwrap_or("").trim();
+        if sec_code == code && secucode == expected_secucode {
+            if let Some(rec) = parse_record(row) {
+                if best_valid_end.as_ref().is_none_or(|b| rec.end_date > *b) {
+                    best_valid_end = Some(rec.end_date);
+                }
+            }
+        }
+    }
+    matches!((best_valid_end, tail_end), (Some(best), Some(tail)) if best > tail)
+}
+
 fn fetch_holder_rows(code: &str) -> Result<Vec<Value>, String> {
+    let suffix = market_suffix(code).ok_or_else(|| "暂不支持该股票代码".to_string())?;
+    let expected = format!("{code}.{suffix}");
     let mut rows = Vec::new();
     let mut page = 1;
     loop {
-        let payload = fetch_holder_page(code, page)?;
+        let mut payload = fetch_holder_page(code, page)?;
         if page == 1 && is_explicit_empty(&payload) {
             return Ok(Vec::new());
         }
-        let result = payload
+        let pages = payload
             .get("result")
             .filter(|value| !value.is_null())
-            .ok_or_else(|| source_failure(&payload))?;
-        let data = result
-            .get("data")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "股东人数数据源返回无法解析".to_string())?;
-        rows.extend(data.iter().cloned());
-        let pages = result.get("pages").and_then(Value::as_u64).unwrap_or(1);
-        if pages <= u64::from(page) || data.is_empty() {
+            .and_then(|r| r.get("pages"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1);
+        let data = match payload
+            .get_mut("result")
+            .filter(|value| !value.is_null())
+            .and_then(|r| r.get_mut("data"))
+            .map(Value::take)
+        {
+            Some(Value::Array(arr)) => arr,
+            _ => {
+                if payload.get("result").map(Value::is_null).unwrap_or(true) {
+                    return Err(source_failure(&payload));
+                }
+                return Err("股东人数数据源返回无法解析".to_string());
+            }
+        };
+        let empty = data.is_empty();
+        let covered = page_already_covers_latest(&data, &expected, code);
+        rows.extend(data);
+        if pages <= u64::from(page) || empty || covered {
             return Ok(rows);
         }
         if page >= MAX_PAGES {
@@ -125,8 +273,8 @@ fn fetch_holder_page(code: &str, page: u32) -> Result<Value, String> {
         ("filter", format!("(SECURITY_CODE=\"{code}\")")),
         ("pageNumber", page.to_string()),
         ("pageSize", PAGE_SIZE.to_string()),
-        ("sortTypes", "-1".to_string()),
-        ("sortColumns", "END_DATE".to_string()),
+        ("sortTypes", "-1,-1".to_string()),
+        ("sortColumns", "END_DATE,NOTICE_DATE".to_string()),
         ("source", "HSF10".to_string()),
         ("client", "PC".to_string()),
     ];
@@ -135,7 +283,7 @@ fn fetch_holder_page(code: &str, page: u32) -> Result<Value, String> {
         ("Referer", "https://data.eastmoney.com/"),
     ];
     let mut last = "股东人数数据源暂时无法访问".to_string();
-    for trust_env in [true, false] {
+    for &trust_env in http::trust_env_candidates() {
         match http::get_json(HOLDER_URL, &query, &headers, Duration::from_secs(12), trust_env) {
             Ok(payload) => return Ok(payload),
             Err(error) => last = error,
@@ -152,7 +300,7 @@ pub fn select_latest(code: &str, rows: &[Value]) -> Result<HolderCountView, Stri
         return Ok(empty_view(&code, "暂无披露的股东人数"));
     }
     let mut matched = false;
-    let mut records = Vec::new();
+    let mut latest: Option<HolderRecord> = None;
     for row in rows {
         let security_code = row.get("SECURITY_CODE").and_then(Value::as_str).unwrap_or("").trim();
         let secucode = row.get("SECUCODE").and_then(Value::as_str).unwrap_or("").trim();
@@ -161,19 +309,20 @@ pub fn select_latest(code: &str, rows: &[Value]) -> Result<HolderCountView, Stri
         }
         matched = true;
         if let Some(record) = parse_record(row) {
-            records.push(record);
+            let replace = match &latest {
+                None => true,
+                Some(best) => (record.end_date.as_str(), record.notice_date.as_deref())
+                    > (best.end_date.as_str(), best.notice_date.as_deref()),
+            };
+            if replace {
+                latest = Some(record);
+            }
         }
     }
     if !matched {
         return Err("股东人数与股票代码不匹配".into());
     }
-    records.sort_by(|left, right| {
-        right
-            .end_date
-            .cmp(&left.end_date)
-            .then_with(|| right.notice_date.cmp(&left.notice_date))
-    });
-    match records.into_iter().next() {
+    match latest {
         Some(record) => Ok(HolderCountView {
             status: "ok",
             code,
@@ -247,7 +396,7 @@ fn parse_disclosure_day(value: &Value) -> Option<String> {
     if parts.next().is_some() || !(1990..=2100).contains(&year) || !(1..=12).contains(&month) {
         return None;
     }
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     let max_day = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -351,5 +500,64 @@ mod tests {
         let failed = json!({"success": false, "message": "服务异常", "result": null});
         assert!(!is_explicit_empty(&failed));
         assert!(source_failure(&failed).contains("服务异常"));
+    }
+
+    #[test]
+    fn lookup_cached_deduplicates_concurrent_fetches_and_skips_errors() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Barrier,
+        };
+
+        let err_calls = AtomicUsize::new(0);
+        let err_code = "699991";
+        let _ = lookup_cached(err_code, || {
+            err_calls.fetch_add(1, Ordering::SeqCst);
+            Err("temporary failure".into())
+        });
+        let _ = lookup_cached(err_code, || {
+            err_calls.fetch_add(1, Ordering::SeqCst);
+            Err("temporary failure".into())
+        });
+        assert_eq!(err_calls.load(Ordering::SeqCst), 2);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(2));
+        let ok_code = "699992";
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let calls = Arc::clone(&calls);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    lookup_cached(ok_code, || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(30));
+                        Ok(HolderCountView {
+                            status: "ok",
+                            code: ok_code.into(),
+                            name: "测试股份".into(),
+                            holders: Some(12345),
+                            end_date: Some("2025-09-30".into()),
+                            notice_date: Some("2025-10-30".into()),
+                            message: "最近一次披露".into(),
+                        })
+                    })
+                })
+            })
+            .collect();
+        for handle in handles {
+            let view = handle.join().unwrap().unwrap();
+            assert_eq!(view.holders, Some(12345));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let cached = lookup_cached(ok_code, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err("should not refetch".into())
+        })
+        .unwrap();
+        assert_eq!(cached.holders, Some(12345));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

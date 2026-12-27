@@ -1,5 +1,6 @@
 import type { BoardKind, StockRow } from "./types"
 import { getPrice, normalizeStockCode, tonghuashunMarketId } from "./stock"
+import { countWatchAlerts, watchAlertStatus } from "./watchRow"
 
 export type WatchSource = BoardKind | "manual"
 
@@ -11,6 +12,9 @@ export type WatchEntry = {
   addedPrice: number
   reason: string
   source: string
+  group?: string
+  targetPrice?: number | null
+  stopPrice?: number | null
   createdAt: string
   updatedAt: string
 }
@@ -19,6 +23,14 @@ export type WatchlistView = {
   items: WatchEntry[]
   count: number
 }
+
+export type BatchWatchAddResult = {
+  view: WatchlistView
+  added: number
+  skipped: string[]
+}
+
+export type WatchAlertStatus = "hit-target" | "hit-stop" | null
 
 export type WatchQuote = {
   code: string
@@ -54,6 +66,9 @@ export type WatchInput = {
   addedPrice: number
   reason: string
   source: WatchSource
+  group?: string
+  targetPrice?: number | null
+  stopPrice?: number | null
 }
 
 export type WatchDraft = {
@@ -64,6 +79,9 @@ export type WatchDraft = {
   addedPrice: string
   reason: string
   source: WatchSource
+  group: string
+  targetPrice: string
+  stopPrice: string
 }
 
 export type WatchSortKey =
@@ -71,12 +89,16 @@ export type WatchSortKey =
   | "addedPrice"
   | "name"
   | "code"
+  | "group"
   | "market"
   | "industry"
   | "source"
   | "change"
   | "todayPct"
   | "price"
+  | "targetPrice"
+  | "stopPrice"
+  | "alert"
   | "riseDays"
   | "limitDays"
   | "turnover"
@@ -90,6 +112,9 @@ const NUMERIC_SORT_KEYS = new Set<WatchSortKey>([
   "change",
   "todayPct",
   "price",
+  "targetPrice",
+  "stopPrice",
+  "alert",
   "riseDays",
   "limitDays",
   "turnover",
@@ -108,10 +133,20 @@ export const WATCH_REASON_PRESETS = [
   "板块龙头",
 ] as const
 
+export const WATCH_GROUP_PRESETS = [
+  "核心龙头",
+  "低吸观察",
+  "趋势中军",
+  "打板备选",
+  "已止盈",
+] as const
+
 export const WATCH_PRICE_MIN = 0.01
 export const WATCH_PRICE_MAX = 100000
 export const WATCH_REASON_MAX = 200
 export const WATCH_NAME_MAX = 32
+export const WATCH_GROUP_MAX = 20
+export const WATCH_BATCH_MAX = 50
 export const WATCH_DATE_MIN = "1990-01-01"
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -125,6 +160,14 @@ export function localDateString(date = new Date()): string {
   const year = date.getFullYear()
   const month = String(date.getMonth() + 1).padStart(2, "0")
   const day = String(date.getDate()).padStart(2, "0")
+  return `${year}-${month}-${day}`
+}
+
+export function shanghaiDateString(nowMs = Date.now()): string {
+  const shifted = new Date(nowMs + 8 * 60 * 60 * 1000)
+  const year = shifted.getUTCFullYear()
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, "0")
+  const day = String(shifted.getUTCDate()).padStart(2, "0")
   return `${year}-${month}-${day}`
 }
 
@@ -174,6 +217,9 @@ export function blankDraft(today = localDateString()): WatchDraft {
     addedPrice: "",
     reason: "",
     source: "manual",
+    group: "",
+    targetPrice: "",
+    stopPrice: "",
   }
 }
 
@@ -187,7 +233,18 @@ export function draftFromStock(item: StockRow, source: BoardKind, today = localD
     addedPrice: price != null && price >= WATCH_PRICE_MIN ? price.toFixed(2) : "",
     reason: "",
     source,
+    group: "",
+    targetPrice: "",
+    stopPrice: "",
   }
+}
+
+const watchZhCollator = new Intl.Collator("zh-CN")
+
+export function formatDraftPrice(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return ""
+  const fixed4 = value.toFixed(4)
+  return fixed4.replace(/(\.\d{2,}?)0+$/, "$1")
 }
 
 export function entryToDraft(entry: WatchEntry): WatchDraft {
@@ -199,9 +256,12 @@ export function entryToDraft(entry: WatchEntry): WatchDraft {
     name: entry.name,
     industry: entry.industry,
     addedDate: entry.addedDate,
-    addedPrice: formatWatchPrice(entry.addedPrice),
+    addedPrice: formatDraftPrice(entry.addedPrice),
     reason: entry.reason,
     source,
+    group: (entry.group || "").trim(),
+    targetPrice: formatDraftPrice(entry.targetPrice),
+    stopPrice: formatDraftPrice(entry.stopPrice),
   }
 }
 
@@ -214,7 +274,8 @@ export function applyReasonPreset(reason: string, preset: string): string {
   return [...next].length <= WATCH_REASON_MAX ? next : reason
 }
 
-export function validateWatchDraft(draft: WatchDraft, today = localDateString()): string | null {
+export function validateWatchDraft(draft: WatchDraft, today?: string): string | null {
+  const maxDate = today ?? (localDateString() >= shanghaiDateString() ? localDateString() : shanghaiDateString())
   const code = draft.code.trim()
   if (!/^\d{6}$/.test(code)) return "股票代码需为 6 位数字"
   if (!isWatchCode(code)) return "暂不支持该股票代码"
@@ -224,19 +285,35 @@ export function validateWatchDraft(draft: WatchDraft, today = localDateString())
   if (/[\u0000-\u001f\u007f]/.test(name)) return "股票简称包含无效字符"
   if (!isValidDate(draft.addedDate)) return "自选日期无效"
   if (draft.addedDate < WATCH_DATE_MIN) return "自选日期过早"
-  if (draft.addedDate > today) return "自选日期不能晚于今天"
+  if (draft.addedDate > maxDate) return "自选日期不能晚于今天"
   if (!draft.addedPrice.trim()) return "请填写自选价格"
   if (parsePriceInput(draft.addedPrice) == null) return "自选价格需为 0.01 到 100000 之间的数字"
   const reason = draft.reason.trim()
   if (!reason) return "请填写自选原因"
   if ([...reason].length > WATCH_REASON_MAX) return `自选原因不能超过 ${WATCH_REASON_MAX} 字`
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(reason)) return "自选原因包含无效字符"
+  const group = (draft.group ?? "").trim()
+  if ([...group].length > WATCH_GROUP_MAX) return `分组名称不能超过 ${WATCH_GROUP_MAX} 字`
+  if (/[\u0000-\u001f\u007f]/.test(group)) return "分组名称包含无效字符"
+  const targetText = (draft.targetPrice ?? "").trim()
+  const stopText = (draft.stopPrice ?? "").trim()
+  const targetVal = targetText ? parsePriceInput(targetText) : null
+  const stopVal = stopText ? parsePriceInput(stopText) : null
+  if (targetText && targetVal == null) return "目标价需为 0.01 到 100000 之间的数字"
+  if (stopText && stopVal == null) return "止损价需为 0.01 到 100000 之间的数字"
+  if (targetVal != null && stopVal != null && stopVal >= targetVal) return "止损价需低于目标价"
   return null
 }
 
 export function draftToInput(draft: WatchDraft): WatchInput {
   const price = parsePriceInput(draft.addedPrice)
   if (price == null) throw new Error("自选价格无效")
+  const targetText = (draft.targetPrice ?? "").trim()
+  const stopText = (draft.stopPrice ?? "").trim()
+  const targetPrice = targetText ? parsePriceInput(targetText) : null
+  const stopPrice = stopText ? parsePriceInput(stopText) : null
+  if (targetText && targetPrice == null) throw new Error("目标价无效")
+  if (stopText && stopPrice == null) throw new Error("止损价无效")
   return {
     code: draft.code.trim(),
     name: draft.name.trim(),
@@ -245,7 +322,49 @@ export function draftToInput(draft: WatchDraft): WatchInput {
     addedPrice: price,
     reason: draft.reason.trim(),
     source: draft.source,
+    group: (draft.group ?? "").trim(),
+    targetPrice,
+    stopPrice,
   }
+}
+
+export { countWatchAlerts, watchAlertStatus }
+
+export function watchAlertLabel(status: WatchAlertStatus): string {
+  if (status === "hit-target") return "达目标"
+  if (status === "hit-stop") return "触止损"
+  return ""
+}
+
+export function formatAlertSummary(entry: WatchEntry, quote?: WatchQuote | null): string {
+  const status = watchAlertStatus(entry, quote)
+  if (status === "hit-target") return `🎯 达目标 (${formatWatchPrice(entry.targetPrice)})`
+  if (status === "hit-stop") return `⚠ 触止损 (${formatWatchPrice(entry.stopPrice)})`
+  const parts: string[] = []
+  if (entry.targetPrice != null && Number.isFinite(entry.targetPrice)) {
+    parts.push(`目 ${formatWatchPrice(entry.targetPrice)}`)
+  }
+  if (entry.stopPrice != null && Number.isFinite(entry.stopPrice)) {
+    parts.push(`止 ${formatWatchPrice(entry.stopPrice)}`)
+  }
+  return parts.join(" / ")
+}
+
+/** 从任意粘贴文本（支持空格、逗号、换行、sh/sz/bj 前后缀、括号夹杂名称）提取去重后的有效 6 位 A 股代码。 */
+export function parseBatchWatchCodes(raw: string, max = WATCH_BATCH_MAX): string[] {
+  if (!raw) return []
+  const result: string[] = []
+  const seen = new Set<string>()
+  const re = /(?<![0-9.])(\d{6})(?![0-9]|\.\d)/g
+  let match: RegExpExecArray | null
+  while ((match = re.exec(raw)) !== null) {
+    const code = match[1]
+    if (!isWatchCode(code) || seen.has(code)) continue
+    seen.add(code)
+    result.push(code)
+    if (result.length >= max) break
+  }
+  return result
 }
 
 export function changeSinceAdded(addedPrice: number | null | undefined, current: number | null | undefined): number | null {
@@ -261,6 +380,7 @@ export function filterWatchEntries(items: WatchEntry[], keyword: string): WatchE
     item.code.toLowerCase().includes(query) ||
     item.name.toLowerCase().includes(query) ||
     item.industry.toLowerCase().includes(query) ||
+    (item.group || "").toLowerCase().includes(query) ||
     item.reason.toLowerCase().includes(query),
   )
 }
@@ -271,15 +391,57 @@ export function sortWatchEntries(
   key: WatchSortKey,
   dir: WatchSortDir,
 ): WatchEntry[] {
+  if (items.length <= 1) return [...items]
   const factor = dir === "asc" ? 1 : -1
-  return [...items].sort((left, right) => {
-    const compared = compareWatch(left, right, quotes, key)
-    if (compared.nulls !== 0) return compared.nulls
-    if (compared.value !== 0) return compared.value * factor
-    const created = right.createdAt.localeCompare(left.createdAt)
-    if (created !== 0) return created
-    return left.code.localeCompare(right.code)
+
+  if (NUMERIC_SORT_KEYS.has(key)) {
+    const decorated = items.map((item) => ({
+      item,
+      metric: watchMetric(item, quotes[item.code], key),
+    }))
+    decorated.sort((left, right) => {
+      const a = left.metric
+      const b = right.metric
+      if (a == null && b != null) return 1
+      if (a != null && b == null) return -1
+      if (a != null && b != null && a !== b) return (a - b) * factor
+      return tieBreakWatch(left.item, right.item)
+    })
+    return decorated.map((entry) => entry.item)
+  }
+
+  if (key === "addedDate") {
+    return [...items].sort((left, right) => {
+      const dateCmp = left.addedDate.localeCompare(right.addedDate)
+      if (dateCmp !== 0) return dateCmp * factor
+      const createdCmp = left.createdAt.localeCompare(right.createdAt)
+      if (createdCmp !== 0) return createdCmp * factor
+      return left.code.localeCompare(right.code)
+    })
+  }
+
+  const decorated = items.map((item) => ({
+    item,
+    text: watchText(item, quotes[item.code], key),
+  }))
+  decorated.sort((left, right) => {
+    const a = left.text
+    const b = right.text
+    if (a == null && b != null) return 1
+    if (a != null && b == null) return -1
+    if (a != null && b != null) {
+      const cmp = watchZhCollator.compare(a, b)
+      if (cmp !== 0) return cmp * factor
+    }
+    return tieBreakWatch(left.item, right.item)
   })
+  return decorated.map((entry) => entry.item)
+}
+
+function tieBreakWatch(left: WatchEntry, right: WatchEntry): number {
+  const created = right.createdAt.localeCompare(left.createdAt)
+  if (created !== 0) return created
+  return left.code.localeCompare(right.code)
 }
 
 export function watchMetric(
@@ -291,6 +453,15 @@ export function watchMetric(
   if (key === "change") return changeSinceAdded(entry.addedPrice, quote?.price)
   if (key === "todayPct") return finiteOrNull(quote?.changePct)
   if (key === "price") return finiteOrNull(quote?.price)
+  if (key === "targetPrice") return finiteOrNull(entry.targetPrice)
+  if (key === "stopPrice") return finiteOrNull(entry.stopPrice)
+  if (key === "alert") {
+    const status = watchAlertStatus(entry, quote)
+    if (status === "hit-stop") return 2
+    if (status === "hit-target") return 1
+    if (entry.targetPrice != null || entry.stopPrice != null) return 0
+    return null
+  }
   if (key === "riseDays") return finiteOrNull(quote?.riseDays)
   if (key === "limitDays") return finiteOrNull(quote?.limitDays)
   if (key === "turnover") return finiteOrNull(quote?.turnover)
@@ -303,35 +474,10 @@ function finiteOrNull(value: number | null | undefined): number | null {
   return value == null || !Number.isFinite(value) ? null : value
 }
 
-function compareWatch(
-  left: WatchEntry,
-  right: WatchEntry,
-  quotes: Record<string, WatchQuote | undefined>,
-  key: WatchSortKey,
-): { value: number; nulls: number } {
-  if (NUMERIC_SORT_KEYS.has(key)) {
-    const a = watchMetric(left, quotes[left.code], key)
-    const b = watchMetric(right, quotes[right.code], key)
-    if (a == null && b == null) return { value: 0, nulls: 0 }
-    if (a == null) return { value: 0, nulls: 1 }
-    if (b == null) return { value: 0, nulls: -1 }
-    return { value: a - b, nulls: 0 }
-  }
-  if (key === "addedDate") {
-    const date = left.addedDate.localeCompare(right.addedDate)
-    return { value: date || left.createdAt.localeCompare(right.createdAt), nulls: 0 }
-  }
-  const a = watchText(left, quotes[left.code], key)
-  const b = watchText(right, quotes[right.code], key)
-  if (a == null && b == null) return { value: 0, nulls: 0 }
-  if (a == null) return { value: 0, nulls: 1 }
-  if (b == null) return { value: 0, nulls: -1 }
-  return { value: a.localeCompare(b, "zh"), nulls: 0 }
-}
-
 function watchText(entry: WatchEntry, quote: WatchQuote | undefined, key: WatchSortKey): string | null {
   if (key === "name") return entry.name
   if (key === "code") return entry.code
+  if (key === "group") return (entry.group || "").trim() || null
   if (key === "reason") return entry.reason
   if (key === "source") return sourceLabel(entry.source)
   if (key === "market") return watchMarketLabel(entry.code) || null
@@ -342,11 +488,12 @@ function watchText(entry: WatchEntry, quote: WatchQuote | undefined, key: WatchS
 
 export function watchMarketLabel(code: string): string {
   const normalized = normalizeStockCode(code)
-  const market = tonghuashunMarketId(normalized)
-  if (market === "17") return "沪市"
-  if (normalized.startsWith("3")) return "创业板"
-  if (market === "33") return "深市"
-  if (market === "151" || market === "145") return "北交所"
+  if (!normalized) return ""
+  const first = normalized.charCodeAt(0)
+  if (first === 54) return "沪市"
+  if (first === 51) return "创业板"
+  if (first === 48) return "深市"
+  if (first === 52 || first === 56 || normalized.startsWith("92")) return "北交所"
   return ""
 }
 
@@ -354,73 +501,7 @@ export function displayedIndustry(entry: WatchEntry, quote?: WatchQuote | null):
   return (quote?.industry || entry.industry || "").trim()
 }
 
-export function newestQuoteAt(quotes: Iterable<WatchQuote>): string | null {
-  let best: string | null = null
-  for (const quote of quotes) {
-    const value = quote.quoteAt.trim()
-    if (!value) continue
-    if (best == null || value > best) best = value
-  }
-  return best
-}
-
-export function formatAmount(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return ""
-  if (Math.abs(value) >= 1e8) return `${(value / 1e8).toFixed(2)}亿`
-  return `${(value / 1e4).toFixed(2)}万`
-}
-
-function metricText(value: number | null | undefined, digits = 2): string {
-  if (value == null || !Number.isFinite(value)) return ""
-  return value.toFixed(digits)
-}
-
-function percentText(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return ""
-  return `${value.toFixed(2)}%`
-}
-
-function bodyPct(quote?: WatchQuote | null): number | null {
-  if (quote?.price == null || quote.open == null) return null
-  const denom = quote.prevClose && quote.prevClose !== 0 ? quote.prevClose : quote.open
-  if (!denom) return null
-  return ((quote.price - quote.open) / denom) * 100
-}
-
-function openPct(quote?: WatchQuote | null): number | null {
-  if (quote?.open == null || quote.prevClose == null || quote.prevClose === 0) return null
-  return ((quote.open - quote.prevClose) / quote.prevClose) * 100
-}
-
-export function watchEntryToRow(entry: WatchEntry, quote?: WatchQuote | null): StockRow {
-  const price = quote?.price ?? entry.addedPrice
-  const limitDays = quote?.limitDays ?? 0
-  const useLimit = limitDays > 0
-  return {
-    股票代码: entry.code,
-    股票简称: quote?.name || entry.name,
-    所属行业: quote?.industry || entry.industry,
-    现价: Number.isFinite(price) ? price.toFixed(2) : "",
-    今日涨跌幅: percentText(quote?.changePct),
-    行情时间: quote?.quoteAt || "",
-    今开: metricText(quote?.open),
-    今高: metricText(quote?.high),
-    今低: metricText(quote?.low),
-    今日换手率: percentText(quote?.turnover),
-    量比: metricText(quote?.volumeRatio),
-    成交额: formatAmount(quote?.amount),
-    市盈率: metricText(quote?.pe),
-    散户指数: percentText(quote?.retailPct),
-    散户净额: formatAmount(quote?.retailAmount),
-    实体涨幅: percentText(bodyPct(quote)),
-    今开涨幅: percentText(openPct(quote)),
-    连涨天数: quote?.riseDays == null ? "" : String(quote.riseDays),
-    连板天数: useLimit ? String(limitDays) : "",
-    连续涨跌幅: percentText(useLimit ? quote?.limitPct : quote?.risePct),
-    累计换手率: percentText(useLimit ? quote?.limitTurnover : quote?.riseTurnover),
-    涨停统计: quote?.limitStat || "",
-  }
-}
+export { formatAmount, newestQuoteAt, watchEntryToRow } from "./watchRow"
 
 export function watchSortValue(key: WatchSortKey, dir: WatchSortDir): string {
   return `${key}:${dir}`
@@ -431,12 +512,16 @@ const SORT_KEYS = new Set<string>([
   "addedPrice",
   "name",
   "code",
+  "group",
   "market",
   "industry",
   "source",
   "change",
   "todayPct",
   "price",
+  "targetPrice",
+  "stopPrice",
+  "alert",
   "riseDays",
   "limitDays",
   "turnover",

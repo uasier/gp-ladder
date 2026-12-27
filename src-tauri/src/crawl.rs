@@ -3,8 +3,12 @@
 use crate::http;
 use crate::types::StockRow;
 use regex::Regex;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+
+#[allow(dead_code)]
+const DEFAULT_MAX_PAGES: u32 = 200;
 
 #[allow(dead_code)]
 pub const BASE_URL: &str = "https://data.10jqka.com.cn/rank/lxsz/field/lxts/order/desc/page/{page}/";
@@ -56,25 +60,24 @@ pub fn strip_html(value: &str) -> String {
 }
 
 pub fn parse_stock_rows(page_html: &str) -> Vec<StockRow> {
-    let Some(body) = table_body_re().captures(page_html) else {
-        return Vec::new();
-    };
-    let rows_html = body.get(1).map(|m| m.as_str()).unwrap_or("");
     let mut rows = Vec::new();
-    for row_html in row_re().captures_iter(rows_html) {
-        let inner = row_html.get(1).map(|m| m.as_str()).unwrap_or("");
-        let cells: Vec<String> = cell_re()
-            .captures_iter(inner)
-            .map(|c| strip_html(c.get(1).map(|m| m.as_str()).unwrap_or("")))
-            .collect();
-        if cells.len() < FIELDS.len() {
-            continue;
+    for body in table_body_re().captures_iter(page_html) {
+        let rows_html = body.get(1).map(|m| m.as_str()).unwrap_or("");
+        for row_html in row_re().captures_iter(rows_html) {
+            let inner = row_html.get(1).map(|m| m.as_str()).unwrap_or("");
+            let cells: Vec<String> = cell_re()
+                .captures_iter(inner)
+                .map(|c| strip_html(c.get(1).map(|m| m.as_str()).unwrap_or("")))
+                .collect();
+            if cells.len() < FIELDS.len() {
+                continue;
+            }
+            let mut row = StockRow::new();
+            for (key, value) in FIELDS.iter().zip(cells) {
+                row.insert((*key).into(), value);
+            }
+            rows.push(row);
         }
-        let mut row = StockRow::new();
-        for (key, value) in FIELDS.iter().zip(cells.iter().take(FIELDS.len())) {
-            row.insert((*key).to_string(), value.clone());
-        }
-        rows.push(row);
     }
     rows
 }
@@ -98,16 +101,16 @@ pub fn crawl_all_pages(
     cancel: Option<&AtomicBool>,
     on_progress: impl Fn(&str),
 ) -> Result<Vec<StockRow>, String> {
+    let limit = max_pages.unwrap_or(DEFAULT_MAX_PAGES).min(DEFAULT_MAX_PAGES);
     let mut page = 1u32;
     let mut all_rows = Vec::new();
+    let mut seen_codes = HashSet::new();
     loop {
         if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
             return Err("已取消".into());
         }
-        if let Some(max) = max_pages {
-            if page > max {
-                break;
-            }
+        if page > limit {
+            break;
         }
         on_progress(&format!("正在抓取连涨榜第 {page} 页"));
         let html_text = match fetch_page_html(page) {
@@ -123,7 +126,17 @@ pub fn crawl_all_pages(
         if page_rows.is_empty() {
             break;
         }
-        all_rows.extend(page_rows);
+        let mut added = 0usize;
+        for row in page_rows {
+            let code = row.get("股票代码").map(|s| s.trim().to_string()).unwrap_or_default();
+            if code.is_empty() || seen_codes.insert(code) {
+                all_rows.push(row);
+                added += 1;
+            }
+        }
+        if added == 0 {
+            break;
+        }
         on_progress(&format!("已抓取 {} 只，正在翻第 {} 页", all_rows.len(), page + 1));
         page += 1;
     }

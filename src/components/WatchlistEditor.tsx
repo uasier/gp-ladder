@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState } from "react"
+import "./WatchlistEditor.css"
+import { useDialogFocus } from "../hooks/useDialogFocus"
 import {
+  WATCH_GROUP_MAX,
+  WATCH_GROUP_PRESETS,
   WATCH_REASON_MAX,
   WATCH_REASON_PRESETS,
   applyReasonPreset,
+  formatSignedPct,
+  isWatchCode,
   localDateString,
+  parsePriceInput,
+  shanghaiDateString,
   sourceLabel,
   validateWatchDraft,
   type WatchDraft,
@@ -36,30 +44,40 @@ export function WatchlistEditor({
   const [draft, setDraft] = useState(initial)
   const [localError, setLocalError] = useState<string | null>(null)
   const [lookupHint, setLookupHint] = useState("")
+  const panelRef = useRef<HTMLFormElement>(null)
   const codeRef = useRef<HTMLInputElement>(null)
   const reasonRef = useRef<HTMLTextAreaElement>(null)
   const draftRef = useRef(draft)
   draftRef.current = draft
-  const today = localDateString()
+  // 记录通过行情接口自动填入的字段，切换代码时自动清空以免新代码沿用旧股票的名称和现价。
+  const autoFilledRef = useRef<{ code: string; name: boolean; industry: boolean; addedPrice: boolean }>({
+    code: "",
+    name: false,
+    industry: false,
+    addedPrice: false,
+  })
+  const localToday = localDateString()
+  const shanghaiToday = shanghaiDateString()
+  const maxDate = localToday >= shanghaiToday ? localToday : shanghaiToday
   const codeLocked = mode === "edit" || initial.source !== "manual"
+
+  useDialogFocus(open, panelRef, codeLocked ? reasonRef : codeRef)
 
   useEffect(() => {
     if (!open) return
     setDraft(initial)
     setLocalError(null)
     setLookupHint("")
-    const timer = window.setTimeout(() => {
-      if (codeLocked) reasonRef.current?.focus()
-      else codeRef.current?.focus()
-    }, 30)
-    return () => window.clearTimeout(timer)
+    autoFilledRef.current = { code: "", name: false, industry: false, addedPrice: false }
     // session 变化才重置，避免父组件重绘打断正在输入的内容。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, session])
 
   useEffect(() => {
     if (!open || mode !== "add") return
-    if (!/^\d{6}$/.test(draft.code)) return
+    if (!isWatchCode(draft.code)) return
+    const snapshot = draftRef.current
+    if (snapshot.name.trim() && snapshot.addedPrice.trim() && snapshot.industry.trim()) return
     let cancelled = false
     const timer = window.setTimeout(() => {
       void onLookup(draft.code)
@@ -69,18 +87,34 @@ export function WatchlistEditor({
             setLookupHint("未获取到现价，请手动填写自选价格")
             return
           }
-          let filled = false
+          const latest = draftRef.current
+          const shouldFillPrice = latest.code === draft.code && !latest.addedPrice.trim() && quote.price != null
           setDraft((current) => {
             if (current.code !== draft.code) return current
             const next = { ...current }
-            if (!current.name.trim() && quote.name) next.name = quote.name
+            const filled = { code: draft.code, name: false, industry: false, addedPrice: false }
+            if (!current.name.trim() && quote.name) {
+              next.name = quote.name
+              filled.name = true
+            }
+            if (!current.industry.trim() && quote.industry) {
+              next.industry = quote.industry
+              filled.industry = true
+            }
             if (!current.addedPrice.trim() && quote.price != null) {
               next.addedPrice = quote.price.toFixed(2)
-              filled = true
+              filled.addedPrice = true
             }
+            autoFilledRef.current = filled
             return next
           })
-          setLookupHint(quote.price == null ? "未获取到现价，请手动填写自选价格" : filled ? "已填入当前现价，可按需要修改" : "")
+          setLookupHint(
+            quote.price == null
+              ? "未获取到现价，请手动填写自选价格"
+              : shouldFillPrice
+                ? "已填入当前现价，可按需要修改"
+                : "",
+          )
         })
         .catch(() => {
           if (!cancelled && !draftRef.current.addedPrice.trim()) {
@@ -94,22 +128,27 @@ export function WatchlistEditor({
     }
   }, [open, mode, draft.code, onLookup])
 
-  useEffect(() => {
-    if (!open) return
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !saving) onClose()
-    }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
-  }, [open, saving, onClose])
-
   if (!open) return null
   const message = localError || error
   const reasonLength = [...draft.reason.trim()].length
+  const basePrice = parsePriceInput(draft.addedPrice)
+  const targetNum = parsePriceInput(draft.targetPrice)
+  const stopNum = parsePriceInput(draft.stopPrice)
+  const targetPct = basePrice && targetNum ? ((targetNum - basePrice) / basePrice) * 100 : null
+  const stopPct = basePrice && stopNum ? ((stopNum - basePrice) / basePrice) * 100 : null
 
   function submit() {
-    const next = { ...draft, code: draft.code.trim(), name: draft.name.trim(), reason: draft.reason.trim() }
-    const invalid = validateWatchDraft(next, today)
+    if (saving) return
+    const next = {
+      ...draft,
+      code: draft.code.trim(),
+      name: draft.name.trim(),
+      reason: draft.reason.trim(),
+      group: (draft.group ?? "").trim(),
+      targetPrice: (draft.targetPrice ?? "").trim(),
+      stopPrice: (draft.stopPrice ?? "").trim(),
+    }
+    const invalid = validateWatchDraft(next, maxDate)
     if (invalid) {
       setLocalError(invalid)
       return
@@ -121,17 +160,18 @@ export function WatchlistEditor({
   return (
     <div
       className="modal-backdrop watch-editor-backdrop"
-      onClick={() => {
-        if (!saving) onClose()
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !saving) onClose()
       }}
       role="presentation"
     >
       <form
+        ref={panelRef}
         className="modal watch-editor"
         role="dialog"
         aria-modal="true"
         aria-labelledby="watch-editor-title"
-        onClick={(event) => event.stopPropagation()}
+        tabIndex={-1}
         onSubmit={(event) => {
           event.preventDefault()
           submit()
@@ -156,7 +196,21 @@ export function WatchlistEditor({
               maxLength={6}
               readOnly={codeLocked}
               placeholder="6 位代码"
-              onChange={(event) => setDraft((current) => ({ ...current, code: event.target.value.replace(/\D/g, "").slice(0, 6) }))}
+              onChange={(event) => {
+                const nextCode = event.target.value.replace(/\D/g, "").slice(0, 6)
+                const auto = autoFilledRef.current
+                setDraft((current) => {
+                  const next = { ...current, code: nextCode }
+                  if (auto.code && auto.code !== nextCode) {
+                    if (auto.name) next.name = ""
+                    if (auto.industry) next.industry = ""
+                    if (auto.addedPrice) next.addedPrice = ""
+                    autoFilledRef.current = { code: "", name: false, industry: false, addedPrice: false }
+                    setLookupHint("")
+                  }
+                  return next
+                })
+              }}
             />
           </label>
           <label className="field">
@@ -165,7 +219,10 @@ export function WatchlistEditor({
               value={draft.name}
               maxLength={32}
               placeholder="例如 贵州茅台"
-              onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
+              onChange={(event) => {
+                autoFilledRef.current.name = false
+                setDraft((current) => ({ ...current, name: event.target.value }))
+              }}
             />
           </label>
           <label className="field">
@@ -174,7 +231,7 @@ export function WatchlistEditor({
               type="date"
               value={draft.addedDate}
               min="1990-01-01"
-              max={today}
+              max={maxDate}
               required
               onChange={(event) => setDraft((current) => ({ ...current, addedDate: event.target.value }))}
             />
@@ -185,19 +242,79 @@ export function WatchlistEditor({
               value={draft.addedPrice}
               inputMode="decimal"
               placeholder="加入时的价格"
-              onChange={(event) => setDraft((current) => ({ ...current, addedPrice: event.target.value }))}
+              onChange={(event) => {
+                autoFilledRef.current.addedPrice = false
+                setDraft((current) => ({ ...current, addedPrice: event.target.value }))
+              }}
             />
           </label>
         </div>
-        <label className="field">
-          所属行业
-          <input
-            value={draft.industry}
-            maxLength={40}
-            placeholder="可选"
-            onChange={(event) => setDraft((current) => ({ ...current, industry: event.target.value }))}
-          />
-        </label>
+        <div className="watch-form-grid">
+          <label className="field">
+            所属行业
+            <input
+              value={draft.industry}
+              maxLength={40}
+              placeholder="可选"
+              onChange={(event) => {
+                autoFilledRef.current.industry = false
+                setDraft((current) => ({ ...current, industry: event.target.value }))
+              }}
+            />
+          </label>
+          <label className="field">
+            分组标签
+            <input
+              value={draft.group}
+              maxLength={WATCH_GROUP_MAX}
+              placeholder="可选，如 核心龙头"
+              onChange={(event) => setDraft((current) => ({ ...current, group: event.target.value }))}
+            />
+          </label>
+        </div>
+        <div className="watch-presets" aria-label="分组快捷选择">
+          {WATCH_GROUP_PRESETS.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              className={draft.group.trim() === preset ? "on" : ""}
+              onClick={() =>
+                setDraft((current) => ({
+                  ...current,
+                  group: current.group.trim() === preset ? "" : preset,
+                }))
+              }
+            >
+              {preset}
+            </button>
+          ))}
+        </div>
+        <div className="watch-form-grid">
+          <label className="field">
+            <span className="watch-label-row">
+              <span>目标价（提醒）</span>
+              {targetPct != null ? <span className="up font-mono">{formatSignedPct(targetPct)}</span> : null}
+            </span>
+            <input
+              value={draft.targetPrice}
+              inputMode="decimal"
+              placeholder="可选，高于现价触发提醒"
+              onChange={(event) => setDraft((current) => ({ ...current, targetPrice: event.target.value }))}
+            />
+          </label>
+          <label className="field">
+            <span className="watch-label-row">
+              <span>止损价（提醒）</span>
+              {stopPct != null ? <span className="down font-mono">{formatSignedPct(stopPct)}</span> : null}
+            </span>
+            <input
+              value={draft.stopPrice}
+              inputMode="decimal"
+              placeholder="可选，低于现价触发提醒"
+              onChange={(event) => setDraft((current) => ({ ...current, stopPrice: event.target.value }))}
+            />
+          </label>
+        </div>
         <label className="field">
           <span className="watch-label-row">
             <span>自选原因</span>
@@ -210,6 +327,12 @@ export function WatchlistEditor({
             value={draft.reason}
             placeholder="为什么加入自选，例如连板观察、回封确认"
             onChange={(event) => setDraft((current) => ({ ...current, reason: event.target.value }))}
+            onKeyDown={(event) => {
+              if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !saving) {
+                event.preventDefault()
+                submit()
+              }
+            }}
           />
         </label>
         <div className="watch-presets" aria-label="原因快捷填入">

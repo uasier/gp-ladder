@@ -1,4 +1,5 @@
 import { getHolderCount } from "./api"
+import { createAsyncTtlCache } from "./asyncCache"
 import { normalizeStockCode } from "./stock"
 
 export type HolderCount = {
@@ -18,12 +19,11 @@ export type HolderPresentation =
   | { kind: "error"; title: "股东人数"; value: string; note: string }
 
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000
-
-type CacheEntry = { at: number; value: HolderCount }
+const holderNumberFormat = new Intl.NumberFormat("zh-CN")
 
 export function formatHolderHouseholds(value: number | null | undefined): string | null {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 100_000_000) return null
-  return `${new Intl.NumberFormat("zh-CN").format(value)} 户`
+  return `${holderNumberFormat.format(value)} 户`
 }
 
 export function presentHolder(
@@ -64,36 +64,7 @@ export function createHolderCache(
   fetcher: (code: string) => Promise<HolderCount>,
   ttlMs = CACHE_TTL_MS,
 ) {
-  const cache = new Map<string, CacheEntry>()
-  const inflight = new Map<string, Promise<HolderCount>>()
-
-  return {
-    load(code: string, now = Date.now()): Promise<HolderCount> {
-      const normalized = normalizeStockCode(code)
-      if (!normalized) return Promise.reject(new Error("暂不支持该股票代码"))
-      const cached = cache.get(normalized)
-      if (cached && now - cached.at < ttlMs) return Promise.resolve(cached.value)
-      const pending = inflight.get(normalized)
-      if (pending) return pending
-      const request = fetcher(normalized)
-        .then((value) => {
-          cache.set(normalized, { at: now, value })
-          return value
-        })
-        .finally(() => {
-          inflight.delete(normalized)
-        })
-      inflight.set(normalized, request)
-      return request
-    },
-    clear(code?: string) {
-      if (!code) {
-        cache.clear()
-        return
-      }
-      cache.delete(normalizeStockCode(code))
-    },
-  }
+  return createAsyncTtlCache(normalizeStockCode, "暂不支持该股票代码", fetcher, ttlMs)
 }
 
 async function fetchHolderCount(code: string): Promise<HolderCount> {

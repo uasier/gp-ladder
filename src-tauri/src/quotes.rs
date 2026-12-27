@@ -1,5 +1,6 @@
 //! 东方财富当日行情与散户资金。
 
+use crate::applog;
 use crate::format::{
     body_gain_pct, format_fund_amount, format_price, format_quote_time, format_signed_percent,
     json_to_optional_float,
@@ -8,7 +9,8 @@ use crate::http::{self, USER_AGENT};
 use crate::types::StockRow;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -18,7 +20,7 @@ const EASTMONEY_ULIST_URLS: &[&str] = &[
 ];
 const EASTMONEY_ULIST_FIELDS: &str = "f12,f2,f3,f6,f8,f9,f10,f15,f16,f17,f18,f84,f87,f124";
 
-static WORKING: Mutex<Option<(String, bool)>> = Mutex::new(None);
+static WORKING: Mutex<Option<(&'static str, bool)>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Default)]
 pub struct QuoteMetrics {
@@ -40,18 +42,18 @@ pub struct QuoteMetrics {
 impl QuoteMetrics {
     fn from_eastmoney(item: &Value) -> Self {
         Self {
-            price: json_to_optional_float(&item["f2"]),
+            price: json_to_optional_float(&item["f2"]).filter(|v| *v > 0.0),
             change_pct: json_to_optional_float(&item["f3"]),
-            amount: json_to_optional_float(&item["f6"]),
-            turnover: json_to_optional_float(&item["f8"]),
+            amount: json_to_optional_float(&item["f6"]).filter(|v| *v >= 0.0),
+            turnover: json_to_optional_float(&item["f8"]).filter(|v| *v >= 0.0),
             // fltt=2 返回以倍为单位的量比，无需按百分比缩放。
             volume_ratio: json_to_optional_float(&item["f10"])
                 .filter(|value| value.is_finite() && *value >= 0.0),
             pe: json_to_optional_float(&item["f9"]),
-            high: json_to_optional_float(&item["f15"]),
-            low: json_to_optional_float(&item["f16"]),
-            open: json_to_optional_float(&item["f17"]),
-            prev_close: json_to_optional_float(&item["f18"]),
+            high: json_to_optional_float(&item["f15"]).filter(|v| *v > 0.0),
+            low: json_to_optional_float(&item["f16"]).filter(|v| *v > 0.0),
+            open: json_to_optional_float(&item["f17"]).filter(|v| *v > 0.0),
+            prev_close: json_to_optional_float(&item["f18"]).filter(|v| *v > 0.0),
             retail_amount: json_to_optional_float(&item["f84"]),
             retail_pct: json_to_optional_float(&item["f87"]),
             quote_ts: json_to_optional_float(&item["f124"]),
@@ -61,8 +63,11 @@ impl QuoteMetrics {
 
 pub fn build_eastmoney_secid(code: &str) -> Option<String> {
     let trimmed = code.trim();
-    if trimmed.is_empty() {
+    if trimmed.len() != 6 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
         return None;
+    }
+    if trimmed.starts_with("92") {
+        return Some(format!("0.{trimmed}"));
     }
     let first = trimmed.chars().next()?;
     match first {
@@ -72,33 +77,36 @@ pub fn build_eastmoney_secid(code: &str) -> Option<String> {
     }
 }
 
-fn parse_diff(payload: &Value) -> Vec<Value> {
-    let data = payload.get("data").unwrap_or(&Value::Null);
-    match data.get("diff") {
-        Some(Value::Array(arr)) => arr.clone(),
-        Some(Value::Object(map)) => map.values().cloned().collect(),
+fn parse_diff_owned(mut payload: Value) -> Vec<Value> {
+    let Some(diff) = payload
+        .get_mut("data")
+        .and_then(|data| data.get_mut("diff"))
+        .map(Value::take)
+    else {
+        return Vec::new();
+    };
+    match diff {
+        Value::Array(arr) => arr,
+        Value::Object(map) => map.into_values().collect(),
         _ => Vec::new(),
     }
 }
 
-pub fn fetch_eastmoney_ulist(query: &[(&str, String)], timeout: Duration) -> Vec<Value> {
-    fetch_eastmoney_ulist_result(query, timeout).unwrap_or_default()
-}
-
-pub fn fetch_eastmoney_ulist_result(
+fn fetch_eastmoney_ulist_cancelable(
     query: &[(&str, String)],
     timeout: Duration,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Vec<Value>, String> {
-    let mut candidates: Vec<(String, bool)> = Vec::new();
+    let mut candidates: Vec<(&'static str, bool)> = Vec::with_capacity(EASTMONEY_ULIST_URLS.len() * 2 + 1);
     if let Ok(g) = WORKING.lock() {
-        if let Some(pair) = g.clone() {
+        if let Some(pair) = *g {
             candidates.push(pair);
         }
     }
-    for url in EASTMONEY_ULIST_URLS {
-        for trust_env in [true, false] {
-            let pair = ((*url).to_string(), trust_env);
-            if !candidates.iter().any(|c| c == &pair) {
+    for &url in EASTMONEY_ULIST_URLS {
+        for &trust_env in http::trust_env_candidates() {
+            let pair = (url, trust_env);
+            if !candidates.contains(&pair) {
                 candidates.push(pair);
             }
         }
@@ -110,12 +118,24 @@ pub fn fetch_eastmoney_ulist_result(
     ];
     let mut last_error = "东方财富行情暂时不可用".to_string();
     for (url, trust_env) in candidates {
-        match http::get_json(&url, query, &headers, timeout, trust_env) {
+        if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
+            return Err("已取消".into());
+        }
+        match http::get_json(url, query, &headers, timeout, trust_env) {
             Ok(payload) => {
-                let rows: Vec<Value> = parse_diff(&payload)
+                let rows: Vec<Value> = parse_diff_owned(payload)
                     .into_iter()
                     .filter(|v| v.is_object())
                     .collect();
+                if rows.is_empty() {
+                    last_error = "东方财富返回空行情".into();
+                    if let Ok(mut g) = WORKING.lock() {
+                        if *g == Some((url, trust_env)) {
+                            *g = None;
+                        }
+                    }
+                    continue;
+                }
                 if let Ok(mut g) = WORKING.lock() {
                     *g = Some((url, trust_env));
                 }
@@ -124,7 +144,7 @@ pub fn fetch_eastmoney_ulist_result(
             Err(err) => {
                 last_error = err;
                 if let Ok(mut g) = WORKING.lock() {
-                    if g.as_ref() == Some(&(url.clone(), trust_env)) {
+                    if *g == Some((url, trust_env)) {
                         *g = None;
                     }
                 }
@@ -134,9 +154,27 @@ pub fn fetch_eastmoney_ulist_result(
     Err(last_error)
 }
 
+fn fetch_ulist_with_retry(
+    query: &[(&str, String)],
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<Value>, String> {
+    match fetch_eastmoney_ulist_cancelable(query, timeout, cancel) {
+        Ok(items) => Ok(items),
+        Err(err) if err == "已取消" => Err(err),
+        Err(_) => {
+            if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
+                return Err("已取消".into());
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            fetch_eastmoney_ulist_cancelable(query, timeout, cancel)
+        }
+    }
+}
+
 pub fn fetch_eastmoney_snapshots(
     rows: &[StockRow],
-    cancel: Option<&std::sync::atomic::AtomicBool>,
+    cancel: Option<&AtomicBool>,
     on_progress: impl Fn(&str),
 ) -> Result<HashMap<String, QuoteMetrics>, String> {
     let mut codes: Vec<String> = rows
@@ -151,55 +189,135 @@ pub fn fetch_eastmoney_snapshots(
         .into_iter()
         .filter_map(|code| build_eastmoney_secid(&code).map(|secid| (code, secid)))
         .collect();
-    let mut metrics = HashMap::new();
+    let mut metrics = HashMap::with_capacity(secid_pairs.len());
     if secid_pairs.is_empty() {
         return Ok(metrics);
     }
 
-    const BATCH: usize = 50;
-    let total_batches = secid_pairs.len().div_ceil(BATCH);
-    for (batch_index, chunk) in secid_pairs.chunks(BATCH).enumerate() {
-        if cancel
-            .map(|c| c.load(std::sync::atomic::Ordering::SeqCst))
-            .unwrap_or(false)
-        {
-            return Err("已取消".into());
+    const BATCH: usize = 100;
+    let chunks: Vec<String> = secid_pairs
+        .chunks(BATCH)
+        .map(|chunk| {
+            chunk
+                .iter()
+                .map(|(_, secid)| secid.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect();
+    let total_batches = chunks.len();
+    let is_cancelled = || cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false);
+    if is_cancelled() {
+        return Err("已取消".into());
+    }
+    on_progress(&format!("正在拉取东方财富行情 1/{total_batches}"));
+    let queue = Mutex::new(chunks.into_iter().rev().collect::<Vec<_>>());
+    let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<(String, QuoteMetrics)>, String>>();
+    let workers = 6.min(total_batches);
+    let consecutive_failures = AtomicUsize::new(0);
+    let succeeded_batches = AtomicUsize::new(0);
+    let breaker_limit = workers.max(2);
+    let mut succeeded = 0usize;
+    let mut failed = 0usize;
+    let mut last_err = String::new();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let tx = tx.clone();
+            let queue = &queue;
+            let consecutive_failures = &consecutive_failures;
+            let succeeded_batches = &succeeded_batches;
+            scope.spawn(move || loop {
+                if is_cancelled() {
+                    break;
+                }
+                let secids = match queue.lock() {
+                    Ok(mut q) => q.pop(),
+                    Err(_) => None,
+                };
+                let Some(secids) = secids else {
+                    break;
+                };
+                let query = [
+                    ("fltt", "2".into()),
+                    ("invt", "2".into()),
+                    ("fields", EASTMONEY_ULIST_FIELDS.into()),
+                    ("secids", secids),
+                ];
+                let res = fetch_ulist_with_retry(&query, Duration::from_secs(10), cancel).map(
+                    |items| {
+                        let mut batch = Vec::with_capacity(items.len());
+                        for item in items {
+                            let code = item
+                                .get("f12")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            if code.is_empty() {
+                                continue;
+                            }
+                            batch.push((code, QuoteMetrics::from_eastmoney(&item)));
+                        }
+                        batch
+                    },
+                );
+                if res.is_ok() {
+                    succeeded_batches.fetch_add(1, Ordering::Relaxed);
+                    consecutive_failures.store(0, Ordering::Relaxed);
+                } else {
+                    let streak = consecutive_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                    if succeeded_batches.load(Ordering::Relaxed) == 0 && streak >= breaker_limit {
+                        if let Ok(mut q) = queue.lock() {
+                            q.clear();
+                        }
+                    }
+                }
+                if tx.send(res).is_err() {
+                    break;
+                }
+            });
         }
-        on_progress(&format!(
-            "正在拉取东方财富行情 {}/{}",
-            batch_index + 1,
-            total_batches
-        ));
-        let secids = chunk
-            .iter()
-            .map(|(_, secid)| secid.as_str())
-            .collect::<Vec<_>>()
-            .join(",");
-        let query = [
-            ("fltt", "2".into()),
-            ("invt", "2".into()),
-            ("fields", EASTMONEY_ULIST_FIELDS.into()),
-            ("secids", secids),
-        ];
-        for item in fetch_eastmoney_ulist(&query, Duration::from_secs(10)) {
-            let code = item
-                .get("f12")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if code.is_empty() {
-                continue;
+        drop(tx);
+        let mut completed = 0usize;
+        for outcome in rx {
+            match outcome {
+                Ok(batch) => {
+                    succeeded += 1;
+                    for (code, item) in batch {
+                        metrics.insert(code, item);
+                    }
+                }
+                Err(err) => {
+                    failed += 1;
+                    last_err = err;
+                }
             }
-            metrics.insert(code, QuoteMetrics::from_eastmoney(&item));
+            completed += 1;
+            if !is_cancelled() {
+                on_progress(&format!(
+                    "正在拉取东方财富行情 {completed}/{total_batches}"
+                ));
+            }
         }
+    });
+    if is_cancelled() {
+        return Err("已取消".into());
+    }
+    if succeeded == 0 && total_batches > 0 {
+        return Err(format!("拉取东方财富实时行情失败: {last_err}"));
+    }
+    if failed > 0 {
+        applog::warn(
+            "quotes",
+            format!("实时行情部分批次失败（{failed}/{total_batches}）: {last_err}"),
+        );
     }
     Ok(metrics)
 }
 
 pub fn annotate_with_live_quotes(
     rows: &mut [StockRow],
-    cancel: Option<&std::sync::atomic::AtomicBool>,
+    cancel: Option<&AtomicBool>,
     on_progress: impl Fn(&str),
 ) -> Result<(), String> {
     let snapshots = fetch_eastmoney_snapshots(rows, cancel, on_progress)?;
@@ -208,20 +326,20 @@ pub fn annotate_with_live_quotes(
 }
 
 fn apply_quote_metrics(rows: &mut [StockRow], snapshots: &HashMap<String, QuoteMetrics>) {
+    let empty = QuoteMetrics::default();
     for row in rows.iter_mut() {
-        let code = row.get("股票代码").map(|s| s.trim().to_string()).unwrap_or_default();
-        let item = snapshots.get(&code).cloned().unwrap_or_default();
+        let item = row
+            .get("股票代码")
+            .and_then(|s| snapshots.get(s.trim()))
+            .unwrap_or(&empty);
         row.insert("现价".into(), format_price(item.price));
         row.insert("今日涨跌幅".into(), format_signed_percent(item.change_pct));
         row.insert("今开".into(), format_price(item.open));
-        if let (Some(open), Some(prev)) = (item.open, item.prev_close) {
-            if prev.abs() > f64::EPSILON {
-                row.insert(
-                    "今开涨幅".into(),
-                    format_signed_percent(Some((open - prev) / prev * 100.0)),
-                );
-            }
-        }
+        let open_gain = match (item.open, item.prev_close) {
+            (Some(open), Some(prev)) if prev > 0.0 => Some((open - prev) / prev * 100.0),
+            _ => None,
+        };
+        row.insert("今开涨幅".into(), format_signed_percent(open_gain));
         row.insert(
             "实体涨幅".into(),
             format_signed_percent(body_gain_pct(item.price, item.open, item.prev_close)),
@@ -311,9 +429,7 @@ pub fn quote_secid(code: &str) -> Option<String> {
 
 pub fn parse_code_quote(item: &Value) -> Option<CodeQuote> {
     let code = json_text(&item["f12"]);
-    if quote_secid(&code).is_none() {
-        return None;
-    }
+    quote_secid(&code)?;
     let metrics = QuoteMetrics::from_eastmoney(item);
     Some(CodeQuote {
         code,
@@ -391,31 +507,100 @@ fn json_text(value: &Value) -> String {
 }
 
 pub fn fetch_code_quotes(codes: &[String]) -> Result<Vec<CodeQuote>, String> {
+    let mut seen = HashSet::new();
     let pairs: Vec<(String, String)> = codes
         .iter()
-        .filter_map(|code| quote_secid(code).map(|secid| (code.trim().to_string(), secid)))
+        .filter_map(|code| {
+            let trimmed = code.trim().to_string();
+            if !seen.insert(trimmed.clone()) {
+                return None;
+            }
+            quote_secid(&trimmed).map(|secid| (trimmed, secid))
+        })
         .collect();
     if pairs.is_empty() {
         return Ok(Vec::new());
     }
+    let chunks: Vec<String> = pairs
+        .chunks(50)
+        .map(|chunk| {
+            chunk
+                .iter()
+                .map(|(_, secid)| secid.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect();
     let mut quotes = Vec::new();
-    for chunk in pairs.chunks(50) {
-        let secids = chunk
-            .iter()
-            .map(|(_, secid)| secid.as_str())
-            .collect::<Vec<_>>()
-            .join(",");
+    if chunks.len() == 1 {
         let query = [
             ("fltt", "2".into()),
             ("invt", "2".into()),
             ("fields", WATCH_QUOTE_FIELDS.into()),
-            ("secids", secids),
+            ("secids", chunks.into_iter().next().unwrap()),
         ];
-        for item in fetch_eastmoney_ulist_result(&query, Duration::from_secs(10))? {
+        for item in fetch_ulist_with_retry(&query, Duration::from_secs(10), None)? {
             if let Some(quote) = parse_code_quote(&item) {
                 quotes.push(quote);
             }
         }
+    } else {
+        let queue = Mutex::new(chunks.into_iter().rev().collect::<Vec<_>>());
+        let results = Mutex::new(Vec::<Vec<CodeQuote>>::new());
+        let first_err = Mutex::new(None::<String>);
+        let workers = 4.min(pairs.len().div_ceil(50));
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    if first_err.lock().map(|e| e.is_some()).unwrap_or(true) {
+                        break;
+                    }
+                    let secids = match queue.lock() {
+                        Ok(mut q) => q.pop(),
+                        Err(_) => None,
+                    };
+                    let Some(secids) = secids else {
+                        break;
+                    };
+                    let query = [
+                        ("fltt", "2".into()),
+                        ("invt", "2".into()),
+                        ("fields", WATCH_QUOTE_FIELDS.into()),
+                        ("secids", secids),
+                    ];
+                    match fetch_ulist_with_retry(&query, Duration::from_secs(10), None) {
+                        Ok(items) => {
+                            let parsed: Vec<CodeQuote> =
+                                items.iter().filter_map(parse_code_quote).collect();
+                            if let Ok(mut out) = results.lock() {
+                                out.push(parsed);
+                            }
+                        }
+                        Err(err) => {
+                            if let Ok(mut slot) = first_err.lock() {
+                                if slot.is_none() {
+                                    *slot = Some(err);
+                                }
+                            }
+                            if let Ok(mut q) = queue.lock() {
+                                q.clear();
+                            }
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        if let Ok(mut slot) = first_err.lock() {
+            if let Some(err) = slot.take() {
+                return Err(err);
+            }
+        }
+        if let Ok(mut out) = results.lock() {
+            for batch in out.drain(..) {
+                quotes.extend(batch);
+            }
+        };
     }
     if quotes.is_empty() {
         return Err("未获取到这些股票的现价".into());
@@ -475,6 +660,9 @@ mod tests {
         assert_eq!(build_eastmoney_secid("000001").as_deref(), Some("0.000001"));
         assert_eq!(build_eastmoney_secid("600519").as_deref(), Some("1.600519"));
         assert_eq!(build_eastmoney_secid("300741").as_deref(), Some("0.300741"));
+        assert_eq!(build_eastmoney_secid("830001").as_deref(), Some("0.830001"));
+        assert_eq!(build_eastmoney_secid("920001").as_deref(), Some("0.920001"));
+        assert_eq!(build_eastmoney_secid("920992").as_deref(), Some("0.920992"));
         assert_eq!(build_eastmoney_secid(""), None);
     }
 

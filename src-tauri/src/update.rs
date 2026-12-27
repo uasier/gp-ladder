@@ -1,11 +1,32 @@
 //! 从 GitHub Releases 检查新版本，并下载当前平台安装包。
 
+use crate::http;
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
+use std::fs::{self, OpenOptions};
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
+use std::io::Read;
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
+use std::path::PathBuf;
+use std::path::Path;
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_REPO: &str = "uasier/gp-ladder";
+const UPDATE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+const FORCE_COOLDOWN: Duration = Duration::from_secs(30);
+const HISTORY_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
+const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
+
+static LATEST_CACHE: Mutex<Option<(Instant, String, UpdateCheck)>> = Mutex::new(None);
+static HISTORY_CACHE: Mutex<Option<(Instant, String, Vec<ReleaseInfo>)>> = Mutex::new(None);
+static LATEST_FETCH_LOCK: Mutex<()> = Mutex::new(());
+static HISTORY_FETCH_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
+static DOWNLOAD_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -67,8 +88,29 @@ pub fn github_repo() -> String {
     std::env::var("GP_GITHUB_REPO")
         .ok()
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .filter(|s| is_valid_repo_slug(s))
         .unwrap_or_else(|| DEFAULT_REPO.into())
+}
+
+fn is_valid_repo_slug(slug: &str) -> bool {
+    let Some((owner, repo)) = slug.split_once('/') else {
+        return false;
+    };
+    !owner.is_empty()
+        && !repo.is_empty()
+        && !repo.contains('/')
+        && !matches!(owner, "." | "..")
+        && !matches!(repo, "." | "..")
+        && !owner.contains("..")
+        && !repo.contains("..")
+        && !owner.starts_with('.')
+        && !owner.ends_with('.')
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 pub fn current_platform() -> &'static str {
@@ -79,51 +121,79 @@ pub fn current_platform() -> &'static str {
             "macos-x64"
         }
     } else if cfg!(target_os = "windows") {
-        "windows-x64"
+        if cfg!(target_arch = "aarch64") {
+            "windows-arm64"
+        } else {
+            "windows-x64"
+        }
     } else if cfg!(target_os = "android") {
         "android"
     } else if cfg!(target_os = "ios") {
         "ios"
+    } else if cfg!(target_arch = "aarch64") {
+        "linux-arm64"
     } else {
         "linux"
     }
 }
 
-/// 去掉可选的 `v` 前缀，解析成 (major, minor, patch)。
+/// 去掉可选的 `v` 前缀，严格解析成 (major, minor, patch)。
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
     let s = raw.trim().trim_start_matches(['v', 'V']);
     let core = s.split(['-', '+']).next().unwrap_or(s);
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next().unwrap_or("0").parse().unwrap_or(0);
-    let patch = parts.next().unwrap_or("0").parse().unwrap_or(0);
+    if core.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let major = parts[0].parse().ok()?;
+    let minor = match parts.get(1) {
+        Some(v) => v.parse().ok()?,
+        None => 0,
+    };
+    let patch = match parts.get(2) {
+        Some(v) => v.parse().ok()?,
+        None => 0,
+    };
     Some((major, minor, patch))
+}
+
+fn prerelease_tag(raw: &str) -> Option<&str> {
+    let s = raw.trim().trim_start_matches(['v', 'V']);
+    let before_build = s.split('+').next().unwrap_or(s);
+    before_build.split_once('-').map(|(_, pre)| pre).filter(|p| !p.is_empty())
 }
 
 pub fn is_newer(latest: &str, current: &str) -> bool {
     match (parse_semver(latest), parse_semver(current)) {
-        (Some(a), Some(b)) => a > b,
+        (Some(a), Some(b)) if a != b => a > b,
+        // 同主次修订号时，正式版高于预发布版（如 0.2.12 > 0.2.12-rc.1）。
+        (Some(_), Some(_)) => prerelease_tag(latest).is_none() && prerelease_tag(current).is_some(),
         _ => false,
     }
 }
 
 pub fn asset_matches(name: &str, platform: &str) -> bool {
     let n = name.to_ascii_lowercase();
+    let is_arm = n.contains("aarch64") || n.contains("arm64");
     match platform {
-        "macos-arm64" => {
-            n.ends_with(".dmg") && (n.contains("aarch64") || n.contains("arm64"))
-        }
+        "macos-arm64" => n.ends_with(".dmg") && is_arm,
         "macos-x64" => {
             n.ends_with(".dmg")
                 && (n.contains("_x64")
                     || n.contains("-x64")
                     || n.contains("x86_64")
                     || n.contains("intel"))
-                && !n.contains("aarch64")
-                && !n.contains("arm64")
+                && !is_arm
         }
-        "windows-x64" => n.ends_with(".exe") && (n.contains("setup") || n.contains("nsis")),
-        "linux" => n.ends_with(".appimage") || n.ends_with(".deb"),
+        "windows-arm64" => n.ends_with(".exe") && (n.contains("setup") || n.contains("nsis")) && is_arm,
+        "windows-x64" => {
+            n.ends_with(".exe") && (n.contains("setup") || n.contains("nsis")) && !is_arm
+        }
+        "linux-arm64" => (n.ends_with(".appimage") || n.ends_with(".deb")) && is_arm,
+        "linux" => (n.ends_with(".appimage") || n.ends_with(".deb")) && !is_arm,
         "android" => n.ends_with(".apk"),
         _ => false,
     }
@@ -185,19 +255,17 @@ fn from_release(rel: &GithubRelease, platform: &str) -> UpdateCheck {
     }
 }
 
-fn github_get(url: &str) -> Result<(u16, String), String> {
+fn github_get(url: &str) -> Result<(u16, Vec<u8>), String> {
     let repo = github_repo();
     let ua = format!(
         "gp-ladder/{ver} (+https://github.com/{repo})",
         ver = current_version()
     );
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .user_agent(ua)
-        .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+    let client = http::client(true)?;
     let mut request = client
         .get(url)
+        .timeout(Duration::from_secs(20))
+        .header("User-Agent", ua)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28");
     if let Ok(token) = std::env::var("GITHUB_TOKEN") {
@@ -208,28 +276,39 @@ fn github_get(url: &str) -> Result<(u16, String), String> {
     }
     let response = request
         .send()
-        .map_err(|e| format!("请求 GitHub Releases 失败: {e}"))?;
+        .map_err(|e| format!("请求 GitHub Releases 失败: {}", e.without_url()))?;
     let status = response.status().as_u16();
-    let text = response
-        .text()
-        .map_err(|e| format!("读取 GitHub 响应失败: {e}"))?;
-    Ok((status, text))
+    let bytes = http::read_bounded(response)?;
+    Ok((status, bytes))
+}
+
+fn encode_tag_segment(tag: &str) -> String {
+    let mut out = String::with_capacity(tag.len());
+    for byte in tag.trim().bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 fn fetch_latest_release() -> Result<Option<GithubRelease>, String> {
     let repo = github_repo();
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let (status, text) = github_get(&url)?;
+    let (status, bytes) = github_get(&url)?;
     if status == 404 {
         return Ok(None);
     }
     if !(200..300).contains(&status) {
+        let text = String::from_utf8_lossy(&bytes);
         return Err(format!(
             "GitHub API HTTP {status}: {}",
             text.chars().take(180).collect::<String>()
         ));
     }
-    serde_json::from_str(&text)
+    serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|e| format!("解析 GitHub Release JSON 失败: {e}"))
 }
@@ -239,7 +318,7 @@ fn release_html_url(rel: &GithubRelease) -> String {
         format!(
             "https://github.com/{}/releases/tag/{}",
             github_repo(),
-            rel.tag_name
+            encode_tag_segment(&rel.tag_name)
         )
     } else {
         rel.html_url.clone()
@@ -254,9 +333,11 @@ fn release_version(rel: &GithubRelease) -> String {
 }
 
 /// 去掉草稿，按 GitHub 返回顺序（新→旧）标记当前版与最新正式版。
-pub(crate) fn collect_releases(rels: Vec<GithubRelease>, current: &str) -> Vec<ReleaseInfo> {
+fn collect_releases(rels: Vec<GithubRelease>, current: &str) -> Vec<ReleaseInfo> {
     let visible: Vec<GithubRelease> = rels.into_iter().filter(|rel| !rel.draft).collect();
     let latest_idx = visible.iter().position(|rel| !rel.prerelease);
+    let current_ver = parse_semver(current);
+    let current_pre = prerelease_tag(current);
     visible
         .into_iter()
         .enumerate()
@@ -267,9 +348,11 @@ pub(crate) fn collect_releases(rels: Vec<GithubRelease>, current: &str) -> Vec<R
             } else {
                 rel.name.clone()
             };
+            let is_current = current_ver.is_some()
+                && parse_semver(&version) == current_ver
+                && prerelease_tag(&version) == current_pre;
             ReleaseInfo {
-                current: parse_semver(&version) == parse_semver(current)
-                    && parse_semver(&version).is_some(),
+                current: is_current,
                 latest: latest_idx == Some(idx),
                 version,
                 name,
@@ -289,101 +372,124 @@ pub(crate) fn collect_releases(rels: Vec<GithubRelease>, current: &str) -> Vec<R
 
 pub fn list_releases() -> Result<Vec<ReleaseInfo>, String> {
     let repo = github_repo();
+    if let Some(rows) = cached_history(&repo) {
+        return Ok(rows);
+    }
+    let _fetch_guard = HISTORY_FETCH_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(rows) = cached_history(&repo) {
+        return Ok(rows);
+    }
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
-    let (status, text) = github_get(&url)?;
+    let (status, bytes) = github_get(&url)?;
     if status == 404 {
         return Ok(vec![]);
     }
     if !(200..300).contains(&status) {
+        let text = String::from_utf8_lossy(&bytes);
         return Err(format!(
             "GitHub API HTTP {status}: {}",
             text.chars().take(180).collect::<String>()
         ));
     }
     let rels: Vec<GithubRelease> =
-        serde_json::from_str(&text).map_err(|e| format!("解析 GitHub Release JSON 失败: {e}"))?;
-    Ok(collect_releases(rels, current_version()))
+        serde_json::from_slice(&bytes).map_err(|e| format!("解析 GitHub Release JSON 失败: {e}"))?;
+    let out = collect_releases(rels, current_version());
+    *HISTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((Instant::now(), repo, out.clone()));
+    Ok(out)
 }
 
-/// `force` 预留：当前每次都访问 GitHub；前端用本地缓存控制频率。
-pub fn check_update(_force: bool) -> Result<UpdateCheck, String> {
-    match fetch_latest_release()? {
-        None => Ok(empty_check()),
-        Some(rel) => Ok(from_release(&rel, current_platform())),
+fn cached_history(repo: &str) -> Option<Vec<ReleaseInfo>> {
+    let guard = HISTORY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().and_then(|(at, cached_repo, rows)| {
+        (cached_repo == repo && at.elapsed() < HISTORY_CACHE_TTL).then(|| rows.clone())
+    })
+}
+
+fn cached_latest(repo: &str, ttl: Duration) -> Option<UpdateCheck> {
+    let guard = LATEST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().and_then(|(at, cached_repo, cached)| {
+        (cached_repo == repo && at.elapsed() < ttl).then(|| cached.clone())
+    })
+}
+
+/// `force = false` 时 10 分钟内复用内存缓存；即使 `force = true` 也保留 30 秒冷却防止打爆 GitHub 限流。
+pub fn check_update(force: bool) -> Result<UpdateCheck, String> {
+    let repo = github_repo();
+    let ttl = if force { FORCE_COOLDOWN } else { UPDATE_CACHE_TTL };
+    if let Some(cached) = cached_latest(&repo, ttl) {
+        return Ok(cached);
     }
+    let _fetch_guard = LATEST_FETCH_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = cached_latest(&repo, ttl) {
+        return Ok(cached);
+    }
+    let info = match fetch_latest_release()? {
+        None => empty_check(),
+        Some(rel) => from_release(&rel, current_platform()),
+    };
+    *LATEST_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((Instant::now(), repo, info.clone()));
+    Ok(info)
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn is_allowed_release_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    h == "github.com"
+        || h == "gp.uasier.com"
+        || h.ends_with(".githubusercontent.com")
+}
+
+pub fn validate_release_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err("链接格式不合法".into());
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "链接格式不合法".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("发布页链接必须使用 HTTPS".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("链接格式不合法".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "链接缺少主机名".to_string())?;
+    if !is_allowed_release_host(host) {
+        return Err("仅允许打开官方 GitHub 或官网发布页链接".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[allow(dead_code)]
 pub fn open_url(url: &str) -> Result<(), String> {
-    if url.trim().is_empty() {
-        return Err("链接为空".into());
-    }
-    Err("请使用系统浏览器打开该链接".into())
+    let _validated = validate_release_url(url)?;
+    Err("请通过桌面端 opener 或浏览器打开该链接".into())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn open_url(url: &str) -> Result<(), String> {
-    let url = url.trim();
-    if url.is_empty() {
-        return Err("链接为空".into());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(url)
-            .spawn()
-            .map_err(|e| format!("无法打开链接: {e}"))?;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()
-            .map_err(|e| format!("无法打开链接: {e}"))?;
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(url)
-            .spawn()
-            .map_err(|e| format!("无法打开链接: {e}"))?;
-    }
-    Ok(())
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn open_path(path: &Path) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(path)
-            .spawn()
-            .map_err(|e| format!("无法打开安装包: {e}"))?;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &path.to_string_lossy()])
-            .spawn()
-            .map_err(|e| format!("无法打开安装包: {e}"))?;
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(path)
-            .spawn()
-            .map_err(|e| format!("无法打开安装包: {e}"))?;
-    }
-    Ok(())
-}
-
-#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+#[cfg_attr(
+    any(not(feature = "desktop"), target_os = "android", target_os = "ios"),
+    allow(dead_code)
+)]
 fn safe_file_name(name: &str) -> Result<String, String> {
     let trimmed = name.trim();
     if trimmed.is_empty()
+        || trimmed.len() > 140
         || trimmed.contains("..")
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
+        || trimmed.starts_with('.')
+        || trimmed.ends_with('.')
+        || trimmed.chars().any(|ch| {
+            ch.is_control()
+                || ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '/' | '\\' | ':' | '&' | '|' | ';' | '^' | '%' | '$' | '`' | '<' | '>' | '"' | '\'' | '(' | ')' | '*' | '?' | '!'
+                )
+        })
     {
         return Err("安装包文件名不合法".into());
     }
@@ -398,66 +504,122 @@ fn safe_file_name(name: &str) -> Result<String, String> {
     Ok(base.to_string())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
+pub enum UpdateDownload {
+    LocalFile(PathBuf),
+    ReleaseUrl(String),
+}
+
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
 fn download_file(url: &str, dest: &Path) -> Result<(), String> {
+    let url = validate_release_url(url)?;
     let ua = format!(
         "gp-ladder/{ver} (+https://github.com/{repo})",
         ver = current_version(),
         repo = github_repo()
     );
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("下载重定向次数过多");
+        }
+        let target = attempt.url();
+        let allowed_host = target.host_str().is_some_and(is_allowed_release_host);
+        if target.scheme() != "https" || !allowed_host {
+            return attempt.error("下载重定向到非受信地址");
+        }
+        attempt.follow()
+    });
     let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(180))
-        .user_agent(ua)
-        .redirect(reqwest::redirect::Policy::limited(10))
+        .redirect(policy)
+        .user_agent(&ua)
         .build()
         .map_err(|e| format!("创建下载客户端失败: {e}"))?;
     let response = client
-        .get(url)
+        .get(&url)
         .send()
-        .map_err(|e| format!("下载安装包失败: {e}"))?;
+        .map_err(|e| format!("下载安装包失败: {}", e.without_url()))?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("下载安装包 HTTP {status}"));
     }
-    let bytes = response
-        .bytes()
-        .map_err(|e| format!("读取安装包失败: {e}"))?;
-    if let Some(dir) = dest.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("无法创建临时目录: {e}"))?;
+    let expected_len = response.content_length();
+    if let Some(len) = expected_len {
+        if len == 0 || len > MAX_INSTALLER_BYTES {
+            return Err("安装包体积异常".into());
+        }
     }
-    fs::write(dest, &bytes).map_err(|e| format!("写入安装包失败: {e}"))
+    if let Some(dir) = dest.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("无法创建下载目录: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        }
+    }
+    let seq = DOWNLOAD_SEQ.fetch_add(1, Ordering::Relaxed);
+    let part = dest.with_file_name(format!(".pkg.{}.{seq}.part", std::process::id()));
+    let copy_result = (|| -> Result<(), String> {
+        use std::io::Write;
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .map_err(|e| format!("写入安装包失败: {e}"))?;
+        let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
+        let mut limited = response.take(MAX_INSTALLER_BYTES + 1);
+        let written = std::io::copy(&mut limited, &mut writer)
+            .map_err(|e| format!("写入安装包失败: {e}"))?;
+        writer.flush().map_err(|e| format!("写入安装包失败: {e}"))?;
+        let file = writer
+            .into_inner()
+            .map_err(|e| format!("写入安装包失败: {}", e.error()))?;
+        if written == 0 {
+            return Err("下载的安装包为空".into());
+        }
+        if written > MAX_INSTALLER_BYTES {
+            return Err("安装包体积超过安全上限".into());
+        }
+        if let Some(exp) = expected_len {
+            if written != exp {
+                return Err(format!("安装包下载不完整（预期 {exp} 字节，实际 {written} 字节）"));
+            }
+        }
+        file.sync_data().map_err(|e| format!("写入安装包失败: {e}"))
+    })();
+    if let Err(err) = copy_result {
+        let _ = fs::remove_file(&part);
+        return Err(err);
+    }
+    if let Err(err) = crate::fsutil::replace_file(&part, dest) {
+        let _ = fs::remove_file(&part);
+        return Err(format!("保存安装包失败: {err}"));
+    }
+    Ok(())
 }
 
-/// 下载当前平台安装包到临时目录并打开。返回本地路径。
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn install_update() -> Result<String, String> {
+/// 下载当前平台安装包到应用私有缓存目录，交由桌面端 opener 安全打开。
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
+pub fn download_update_in(cache_dir: &Path) -> Result<UpdateDownload, String> {
     let info = check_update(true)?;
     if !info.available {
         return Err("当前已是最新版本".into());
     }
     if info.asset_url.trim().is_empty() {
         if !info.html_url.trim().is_empty() {
-            open_url(&info.html_url)?;
-            return Ok(info.html_url);
+            return Ok(UpdateDownload::ReleaseUrl(validate_release_url(
+                &info.html_url,
+            )?));
         }
         return Err("GitHub Release 中没有适合当前系统的安装包".into());
     }
     let name = safe_file_name(&info.asset_name)?;
-    let dest: PathBuf = std::env::temp_dir().join("gp-ladder-updates").join(&name);
+    let dest: PathBuf = cache_dir.join("updates").join(&name);
     crate::applog::info("update", format!("开始下载 {name}"));
     download_file(&info.asset_url, &dest)?;
-    open_path(&dest)?;
-    crate::applog::info("update", format!("已打开安装包 {}", dest.display()));
-    Ok(dest.to_string_lossy().into_owned())
-}
-
-#[allow(dead_code)]
-pub fn open_release(url: Option<String>) -> Result<(), String> {
-    let target = match url {
-        Some(u) if !u.trim().is_empty() => u,
-        _ => check_update(false)?.html_url,
-    };
-    open_url(&target)
+    crate::applog::info("update", format!("安装包已下载 {}", dest.display()));
+    Ok(UpdateDownload::LocalFile(dest))
 }
 
 #[cfg(test)]
@@ -609,5 +771,46 @@ mod tests {
         assert!(rows[1].latest);
         assert!(rows[1].current);
         assert!(!rows[1].prerelease);
+    }
+
+    #[test]
+    fn open_url_rejects_unsafe_schemes_and_control_chars() {
+        assert!(open_url("").is_err());
+        assert!(open_url("javascript:alert(1)").is_err());
+        assert!(open_url("file:///etc/passwd").is_err());
+        assert!(open_url("https://example.com/\nfoo").is_err());
+    }
+
+    #[test]
+    fn repo_slug_validation_rejects_traversal_and_junk() {
+        assert!(is_valid_repo_slug("uasier/gp-ladder"));
+        assert!(is_valid_repo_slug("org_1/repo.name-2"));
+        assert!(is_valid_repo_slug("org/.github"));
+        assert!(!is_valid_repo_slug("../evil"));
+        assert!(!is_valid_repo_slug("./evil"));
+        assert!(!is_valid_repo_slug("owner/.."));
+        assert!(!is_valid_repo_slug("owner/."));
+        assert!(!is_valid_repo_slug("owner/a..b"));
+        assert!(!is_valid_repo_slug("a/b/c"));
+        assert!(!is_valid_repo_slug("onlyowner"));
+        assert!(!is_valid_repo_slug("bad /repo"));
+    }
+
+    #[test]
+    fn semver_prerelease_and_release_url_and_filename_hardening() {
+        assert_eq!(parse_semver("1.2.foo"), None);
+        assert_eq!(parse_semver("1.2.3.4"), None);
+        assert!(is_newer("0.2.12", "0.2.12-rc.1"));
+        assert!(!is_newer("0.2.12-rc.1", "0.2.12"));
+
+        assert!(safe_file_name("setup&calc.exe").is_err());
+        assert!(safe_file_name("pkg|bad.dmg").is_err());
+
+        assert!(validate_release_url("https://github.com/uasier/gp-ladder/releases/download/v0.2.12/a.dmg").is_ok());
+        assert!(validate_release_url("https://objects.githubusercontent.com/github-production-release-asset/a.dmg").is_ok());
+        assert!(validate_release_url("https://gp.uasier.com/downloads/v0.2.12/a.dmg").is_ok());
+        assert!(validate_release_url("http://github.com/uasier/gp-ladder/releases/download/v0.2.12/a.dmg").is_err());
+        assert!(validate_release_url("https://evil.example.com/a.dmg").is_err());
+        assert!(validate_release_url("https://user@github.com/a.dmg").is_err());
     }
 }

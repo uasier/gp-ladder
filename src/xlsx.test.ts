@@ -51,4 +51,38 @@ describe("xlsx workbook", () => {
     expect(formatExcelNumber(0)).toBe("0")
     expect(formatExcelNumber(10.5)).toBe("10.5")
   })
+
+  it("escapes quotes in sheet names and strips invalid XML characters", () => {
+    const bytes = buildXlsx({
+      name: 'A"B&C',
+      headers: ["备注"],
+      rows: [[{ kind: "text", text: "ok\uFFFFtext" }]],
+    })
+    const packageText = new TextDecoder().decode(bytes)
+    expect(packageText).toContain('name="A&quot;B&amp;C"')
+    expect(packageText).toContain("<t>oktext</t>")
+  })
+
+  it("formats tiny/huge numbers safely, sanitizes sheet names, and strips unpaired surrogates", () => {
+    expect(formatExcelNumber(-0)).toBe("0")
+    expect(formatExcelNumber(1e-7)).toBe("0.0000001")
+    expect(formatExcelNumber(-1e-7)).toBe("-0.0000001")
+    expect(formatExcelNumber(1e-11)).toBe("1e-11")
+    expect(formatExcelNumber(1e30)).toBe("1e+30")
+
+    const bytes = buildXlsx({
+      name: "'a/b:c*d?e[f]g'",
+      headers: ["长标题列"],
+      rows: [
+        [{ kind: "text", text: "hi\uD800world\r\nline2" }],
+        [{ kind: "text", text: "\u0000 leading" }],
+      ],
+    })
+    const text = new TextDecoder().decode(bytes)
+    expect(text).toContain('name="a b c d e f g"')
+    expect(text).toContain("<cols>")
+    expect(text).toContain('xml:space="preserve">hiworld\r\nline2</t>')
+    expect(text).toContain('xml:space="preserve"> leading</t>')
+    expect(text).not.toContain("\uD800")
+  })
 })

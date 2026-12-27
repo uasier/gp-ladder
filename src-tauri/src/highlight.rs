@@ -14,12 +14,13 @@ pub fn highlight_avg_pct(row: &StockRow) -> Option<f64> {
     {
         return Some(v);
     }
+    let total = to_optional_float(row.get("连续涨跌幅").map(String::as_str).unwrap_or(""))?;
     let days = row
         .get("连涨天数")
         .and_then(|s| s.trim().parse::<i64>().ok())
         .unwrap_or(0)
         .max(1) as f64;
-    Some(to_optional_float(row.get("连续涨跌幅").map(String::as_str).unwrap_or("")).unwrap_or(0.0) / days)
+    Some(total / days)
 }
 
 pub fn is_highlight_stock(row: &StockRow) -> bool {
@@ -37,10 +38,7 @@ pub fn is_highlight_stock(row: &StockRow) -> bool {
     if today_turnover >= TODAY_TURNOVER_MAX {
         return false;
     }
-    match highlight_avg_pct(row) {
-        Some(avg) if avg > AVG_PCT_MIN => true,
-        _ => false,
-    }
+    matches!(highlight_avg_pct(row), Some(avg) if avg > AVG_PCT_MIN)
 }
 
 #[cfg(test)]

@@ -1,16 +1,23 @@
 //! Compare every filtered candidate, then validate the model's shortlist against its input.
 use crate::board::BoardKind;
-use crate::deepseek::{chat_completion_with_system, DEFAULT_BASE_URL, DEFAULT_MODEL};
+use crate::deepseek::{
+    chat_completion_with_system, extract_json_object_matching, DEFAULT_BASE_URL, DEFAULT_MODEL,
+};
+use crate::format::now_stamp;
 use crate::settings::AppSettings;
 use crate::types::StockRow;
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use regex::Regex;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 pub const DEFAULT_STOCK_PICK_PROMPT: &str = include_str!("../prompts/stock-pick.txt");
 const PICK_COUNT: usize = 4;
 const BATCH_SIZE: usize = 60;
 const BATCH_BYTES: usize = 48_000;
+const MAX_CANDIDATES: usize = 600;
 const FIELDS: &[&str] = &[
     "股票代码",
     "股票简称",
@@ -59,12 +66,38 @@ pub struct StockPickRequest {
     pub updated_at: Option<String>,
 }
 
+fn deserialize_flexible_score<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Value::deserialize(deserializer)?;
+    let parsed = match &val {
+        Value::Number(n) => n.as_u64().or_else(|| {
+            n.as_f64()
+                .filter(|f| f.is_finite() && *f >= 0.0)
+                .map(|f| f.round() as u64)
+        }),
+        Value::String(s) => s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|f| f.is_finite() && *f >= 0.0)
+            .map(|f| f.round() as u64),
+        _ => None,
+    };
+    match parsed {
+        Some(n) if n <= 100 => Ok(n as u8),
+        _ => Err(serde::de::Error::custom("score must be 0..=100")),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StockPick {
     pub code: String,
     #[serde(default)]
     pub name: String,
+    #[serde(deserialize_with = "deserialize_flexible_score")]
     pub score: u8,
     pub reason: String,
     pub risk: String,
@@ -106,13 +139,11 @@ fn prepare_candidates(rows: &[StockRow]) -> Result<Vec<StockRow>, String> {
             .filter_map(|field| {
                 row.get(*field)
                     .filter(|v| !v.trim().is_empty())
-                    .map(|value| ((*field).to_string(), value.trim().to_string()))
+                    .map(|value| (std::borrow::Cow::Borrowed(*field), value.trim().to_string()))
             })
             .collect();
         candidate.insert("股票代码".into(), code.to_string());
-        let size = serde_json::to_vec(&candidate)
-            .map_err(|e| e.to_string())?
-            .len();
+        let size = estimate_row_json_bytes(&candidate);
         // Each group must fit enough rows to reduce the shortlist on every round.
         if size > BATCH_BYTES / 8 {
             return Err(format!("{code} 的行情数据过长，请刷新行情后重试"));
@@ -122,6 +153,12 @@ fn prepare_candidates(rows: &[StockRow]) -> Result<Vec<StockRow>, String> {
     if candidates.is_empty() {
         return Err("当前筛选结果为空，请先调整筛选条件".into());
     }
+    if candidates.len() > MAX_CANDIDATES {
+        return Err(format!(
+            "当前候选共 {} 只，超过单次 AI 选股上限（{MAX_CANDIDATES} 只），请先缩小筛选范围后重试",
+            candidates.len()
+        ));
+    }
     Ok(candidates)
 }
 
@@ -130,10 +167,7 @@ fn batches(rows: &[StockRow]) -> Vec<Vec<StockRow>> {
     let mut group = Vec::new();
     let mut bytes = 2;
     for row in rows {
-        let size = serde_json::to_vec(row)
-            .expect("string map is serializable")
-            .len()
-            + 1;
+        let size = estimate_row_json_bytes(row) + 1;
         if !group.is_empty() && (group.len() >= BATCH_SIZE || bytes + size > BATCH_BYTES) {
             groups.push(std::mem::take(&mut group));
             bytes = 2;
@@ -147,35 +181,52 @@ fn batches(rows: &[StockRow]) -> Vec<Vec<StockRow>> {
     groups
 }
 
+fn estimate_row_json_bytes(row: &StockRow) -> usize {
+    let mut bytes = 2usize;
+    for (k, v) in row {
+        bytes += k.len() + v.len() + 6;
+    }
+    bytes
+}
+
 fn fill_prompt(template: &str, request: &StockPickRequest, rows: &[StockRow]) -> String {
     let quote_time = request
         .quote_at
         .as_deref()
-        .filter(|v| !v.trim().is_empty())
-        .or(request.updated_at.as_deref())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            request
+                .updated_at
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        })
         .unwrap_or("未知，不能视为实时行情");
     let stocks = serde_json::to_string(rows).expect("string map is serializable");
+    let scene = request.scene.title();
+    let count = rows.len().to_string();
+    let limit = rows.len().min(PICK_COUNT).to_string();
     // A single pass prevents braces inside candidate data/custom text from being re-expanded.
-    let replacements = BTreeMap::from([
-        ("scene", request.scene.title().to_string()),
-        ("count", rows.len().to_string()),
-        ("limit", rows.len().min(PICK_COUNT).to_string()),
-        ("quoteTime", quote_time.to_string()),
-        ("stocks", stocks.clone()),
-    ]);
-    let re = regex::Regex::new(r"\{(scene|count|limit|quoteTime|stocks)\}").unwrap();
+    static PLACEHOLDER_RE: OnceLock<Regex> = OnceLock::new();
+    let re = PLACEHOLDER_RE.get_or_init(|| {
+        Regex::new(r"\{(scene|count|limit|quoteTime|stocks)\}").expect("placeholder regex")
+    });
     let mut prompt = re
         .replace_all(template.trim(), |caps: &regex::Captures<'_>| {
-            replacements[caps.get(1).unwrap().as_str()].clone()
+            match caps.get(1).map(|m| m.as_str()).unwrap_or("") {
+                "scene" => scene,
+                "count" => count.as_str(),
+                "limit" => limit.as_str(),
+                "quoteTime" => quote_time,
+                "stocks" => stocks.as_str(),
+                _ => "",
+            }
         })
         .into_owned();
     // Scope and data remain present even if the custom prompt omits the placeholders.
     prompt.push_str(&format!(
-        "\n\n本次范围：{}；本组 {} 只，需选 {} 只；行情时间：{}。",
-        request.scene.title(),
-        rows.len(),
-        rows.len().min(PICK_COUNT),
-        quote_time
+        "\n\n本次范围：{scene}；本组 {count} 只，需选 {limit} 只；行情时间：{quote_time}。"
     ));
     if !template.contains("{stocks}") {
         prompt.push_str(&format!("\n候选行情 JSON：\n{stocks}"));
@@ -184,32 +235,32 @@ fn fill_prompt(template: &str, request: &StockPickRequest, rows: &[StockRow]) ->
 }
 
 fn parse_selection(text: &str, rows: &[StockRow]) -> Result<Selection, String> {
-    let json = text
-        .find('{')
-        .zip(text.rfind('}'))
-        .filter(|(start, end)| start < end)
-        .map(|(start, end)| &text[start..=end])
+    let json = extract_json_object_matching(text, |v| v.get("picks").is_some())
         .unwrap_or(text.trim());
     let mut result: Selection = serde_json::from_str(json)
         .map_err(|_| "DeepSeek 返回的选股结果格式不完整，请重试".to_string())?;
-    if result.summary.trim().is_empty() || result.picks.len() != rows.len().min(PICK_COUNT) {
+    result.summary = result.summary.trim().to_string();
+    if result.summary.is_empty() || result.picks.len() != rows.len().min(PICK_COUNT) {
         return Err("DeepSeek 未返回完整的候选排名，请重试".into());
     }
-    let candidates: BTreeMap<_, _> = rows
+    let candidates: HashMap<_, _> = rows
         .iter()
         .map(|row| (row["股票代码"].as_str(), row))
         .collect();
     let mut seen = HashSet::new();
     for pick in &mut result.picks {
         pick.code = pick.code.trim().to_string();
+        pick.reason = pick.reason.trim().to_string();
+        pick.risk = pick.risk.trim().to_string();
+        pick.watch = pick.watch.trim().to_string();
         let row = candidates
             .get(pick.code.as_str())
             .ok_or_else(|| "DeepSeek 推荐了筛选列表外的股票，结果已拒绝，请重试".to_string())?;
         if !seen.insert(pick.code.clone())
             || pick.score > 100
-            || [&pick.reason, &pick.risk, &pick.watch]
-                .iter()
-                .any(|s| s.trim().is_empty())
+            || pick.reason.is_empty()
+            || pick.risk.is_empty()
+            || pick.watch.is_empty()
         {
             return Err("DeepSeek 返回了重复股票或不完整的分析，请重试".into());
         }
@@ -220,7 +271,7 @@ fn parse_selection(text: &str, rows: &[StockRow]) -> Result<Selection, String> {
             .unwrap_or_else(|| pick.code.clone());
     }
     // Stable ordering: a model's relative score defines priority; ties retain its order.
-    result.picks.sort_by(|a, b| b.score.cmp(&a.score));
+    result.picks.sort_by_key(|b| std::cmp::Reverse(b.score));
     Ok(result)
 }
 
@@ -228,37 +279,52 @@ fn rank_all<F>(rows: Vec<StockRow>, rank: &F) -> Result<Selection, String>
 where
     F: Fn(&[StockRow]) -> Result<Selection, String> + Sync,
 {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
     let mut pool = rows;
     loop {
         let groups = batches(&pool);
         if groups.len() == 1 {
             return rank(&groups[0]);
         }
+        // 动态 3 并发工作池（消除 chunks(3) 队头阻塞，并在首个分组失败时快速中止未开始分组）。
+        let cursor = AtomicUsize::new(0);
+        let aborted = AtomicBool::new(false);
+        let results: Mutex<Vec<Option<Result<Selection, String>>>> =
+            Mutex::new((0..groups.len()).map(|_| None).collect());
+        let workers = groups.len().min(3);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    if aborted.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                    if idx >= groups.len() {
+                        break;
+                    }
+                    let res = rank(&groups[idx]);
+                    if res.is_err() {
+                        aborted.store(true, Ordering::Release);
+                    }
+                    results.lock().unwrap_or_else(|e| e.into_inner())[idx] = Some(res);
+                });
+            }
+        });
+        let ordered = results.into_inner().unwrap_or_else(|e| e.into_inner());
         let mut shortlist = Vec::new();
-        // Bound simultaneous API calls. Failure aborts the result instead of silently dropping a group.
-        for wave in groups.chunks(3) {
-            let results = std::thread::scope(|scope| {
-                let handles: Vec<_> = wave
-                    .iter()
-                    .map(|group| scope.spawn(move || rank(group)))
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|handle| {
-                        handle
-                            .join()
-                            .map_err(|_| "选股任务异常，请重试".to_string())?
-                    })
-                    .collect::<Result<Vec<_>, String>>()
-            })?;
-            for (group, result) in wave.iter().zip(results) {
-                for pick in result.picks {
-                    let row = group
-                        .iter()
-                        .find(|row| row["股票代码"] == pick.code)
-                        .ok_or_else(|| "选股结果与候选列表不匹配".to_string())?;
-                    shortlist.push(row.clone());
-                }
+        for (group, slot) in groups.iter().zip(ordered) {
+            let result = slot.unwrap_or_else(|| Err("选股任务异常，请重试".into()))?;
+            let by_code: HashMap<&str, &StockRow> = group
+                .iter()
+                .map(|row| (row["股票代码"].as_str(), row))
+                .collect();
+            for pick in result.picks {
+                let row = by_code
+                    .get(pick.code.as_str())
+                    .ok_or_else(|| "选股结果与候选列表不匹配".to_string())?;
+                shortlist.push((*row).clone());
             }
         }
         if shortlist.len() >= pool.len() {
@@ -305,15 +371,30 @@ pub fn pick_stocks(
     );
     let result = rank_all(rows, &|group| {
         let prompt = fill_prompt(template, &request, group);
-        let response = chat_completion_with_system(
-            base,
-            key,
-            model,
-            SYSTEM,
-            &prompt,
-            Duration::from_secs(150),
-        )?;
-        parse_selection(&response, group)
+        let mut last_err = String::new();
+        for attempt in 0..2 {
+            let response = chat_completion_with_system(
+                base,
+                key,
+                model,
+                SYSTEM,
+                &prompt,
+                Duration::from_secs(150),
+            )?;
+            match parse_selection(&response, group) {
+                Ok(sel) => return Ok(sel),
+                Err(err) => {
+                    last_err = err;
+                    if attempt == 0 {
+                        crate::applog::warn(
+                            "deepseek",
+                            format!("AI 选股本组返回格式异常，重试一次: {last_err}"),
+                        );
+                    }
+                }
+            }
+        }
+        Err(last_err)
     })?;
     crate::applog::info(
         "deepseek",
@@ -329,7 +410,7 @@ pub fn pick_stocks(
         scene: request.scene,
         quote_at: request.quote_at,
         updated_at: request.updated_at,
-        created_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        created_at: now_stamp(),
         model: model.to_string(),
     })
 }
@@ -338,6 +419,7 @@ pub fn pick_stocks(
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+    use std::collections::BTreeMap;
     use std::sync::Mutex;
 
     fn rows(count: usize) -> Vec<StockRow> {
@@ -502,5 +584,31 @@ mod tests {
         assert!(groups
             .iter()
             .all(|group| serde_json::to_vec(group).unwrap().len() <= BATCH_BYTES));
+    }
+
+    #[test]
+    fn parse_selection_handles_surrounding_braces_and_trims_text() {
+        let input = rows(2);
+        let text = "说明：{候选数据}\n```json\n{\"summary\":\"  总结说明  \",\"picks\":[{\"code\":\" 000002 \",\"score\":88,\"reason\":\"  理由A \",\"risk\":\" 风险A \",\"watch\":\" 观察A \"},{\"code\":\"000001\",\"score\":75,\"reason\":\"理由B\",\"risk\":\"风险B\",\"watch\":\"观察B\"}]}\n```\n注意：{非投资建议}";
+        let selection = parse_selection(text, &input).unwrap();
+        assert_eq!(selection.summary, "总结说明");
+        assert_eq!(selection.picks[0].code, "000002");
+        assert_eq!(selection.picks[0].reason, "理由A");
+        assert_eq!(selection.picks[0].risk, "风险A");
+        assert_eq!(selection.picks[0].watch, "观察A");
+    }
+
+    #[test]
+    fn parse_selection_accepts_float_and_string_scores_and_caps_candidates() {
+        let input = rows(2);
+        let text = r#"{"summary":"ok","picks":[{"code":"000001","score":87.6,"reason":"r1","risk":"k1","watch":"w1"},{"code":"000002","score":"79","reason":"r2","risk":"k2","watch":"w2"}]}"#;
+        let selection = parse_selection(text, &input).unwrap();
+        assert_eq!(selection.picks[0].score, 88);
+        assert_eq!(selection.picks[1].score, 79);
+
+        let err = prepare_candidates(&rows(MAX_CANDIDATES + 25)).unwrap_err();
+        assert!(err.contains("600"));
+        let at_limit = prepare_candidates(&rows(MAX_CANDIDATES)).unwrap();
+        assert_eq!(at_limit.len(), MAX_CANDIDATES);
     }
 }

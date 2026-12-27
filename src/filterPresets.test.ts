@@ -1,0 +1,69 @@
+import { beforeEach, describe, expect, it } from "vitest"
+import {
+  BUILTIN_FILTER_PRESETS,
+  FILTER_PRESETS_KEY,
+  applyPresetToFilters,
+  buildPresetFromState,
+  loadCustomPresets,
+  matchesPreset,
+  saveCustomPresets,
+} from "./filterPresets"
+import { DEFAULT_FILTERS, DEFAULT_HIGHLIGHT, ZT_FILTERS } from "./types"
+
+function installMemoryStorage() {
+  const map = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, val: string) => {
+      map.set(key, val)
+    },
+    removeItem: (key: string) => {
+      map.delete(key)
+    },
+    clear: () => map.clear(),
+    key: (index: number) => [...map.keys()][index] ?? null,
+    get length() {
+      return map.size
+    },
+  }
+  Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true })
+}
+
+describe("filterPresets", () => {
+  beforeEach(() => {
+    installMemoryStorage()
+  })
+
+  it("applies built-in presets while preserving keyword, sort and viewMode", () => {
+    const preset = BUILTIN_FILTER_PRESETS[0]
+    const current = { ...DEFAULT_FILTERS, keyword: "芯片", sort: "todayPct" as const, viewMode: "list" as const }
+    const applied = applyPresetToFilters(preset, current, ZT_FILTERS)
+    expect(applied.keyword).toBe("芯片")
+    expect(applied.sort).toBe("todayPct")
+    expect(applied.viewMode).toBe("list")
+    expect(applied.onlyHighlight).toBe(true)
+    expect(applied.retailRange).toBe("out")
+    expect(matchesPreset(preset, applied, DEFAULT_HIGHLIGHT)).toBe(true)
+  })
+
+  it("saves, reloads and sanitizes custom presets", () => {
+    const custom = buildPresetFromState(
+      "  我的打板策略  ",
+      { ...DEFAULT_FILTERS, minDays: 3, nearDayHigh: true, keyword: "ignored" },
+      { retailMax: -1, todayTurnoverMax: 10, avgPctMin: 5 },
+      "custom-1",
+    )
+    expect(custom.name).toBe("我的打板策略")
+    expect("keyword" in custom.filters).toBe(false)
+
+    saveCustomPresets([custom, ...BUILTIN_FILTER_PRESETS])
+    const loaded = loadCustomPresets()
+    expect(loaded).toHaveLength(1)
+    expect(loaded[0].id).toBe("custom-1")
+    expect(loaded[0].filters.minDays).toBe(3)
+    expect(loaded[0].rule?.avgPctMin).toBe(5)
+
+    localStorage.setItem(FILTER_PRESETS_KEY, "{bad json")
+    expect(loadCustomPresets()).toEqual([])
+  })
+})

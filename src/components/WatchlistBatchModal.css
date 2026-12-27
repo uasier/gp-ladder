@@ -1,0 +1,62 @@
+.watch-batch-modal {
+  width: min(580px, calc(100vw - 32px));
+  max-height: min(88vh, 780px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  contain: layout style;
+}
+
+.watch-batch-modal textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-input);
+  color: var(--text);
+  outline: none;
+  padding: 8px 12px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  resize: vertical;
+  min-height: 100px;
+}
+
+.watch-batch-modal textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-bg);
+}
+
+.watch-batch-counter {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.watch-batch-counter strong {
+  color: var(--accent-light, var(--accent));
+}
+
+.watch-batch-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: -6px 0 12px;
+}
+
+.watch-batch-code {
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  background: var(--surface-input);
+  border: 1px solid var(--border);
+  color: var(--text-sub);
+}
+
+.watch-batch-ok {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--down-bg);
+  color: var(--text);
+  font-size: 13px;
+}

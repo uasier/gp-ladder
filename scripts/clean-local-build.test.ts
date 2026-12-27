@@ -23,8 +23,9 @@ describe("parseCleanArgs", () => {
     })
   })
 
-  it("rejects unknown flags", () => {
+  it("rejects unknown flags and positional arguments", () => {
     expect(() => parseCleanArgs(["--force"])).toThrow(/未知参数/)
+    expect(() => parseCleanArgs(["extra"])).toThrow(/未知参数/)
   })
 })
 
@@ -34,6 +35,7 @@ describe("PROJECT_CLEAN_RELATIVE_PATHS", () => {
     expect(PROJECT_CLEAN_RELATIVE_PATHS).toContain("src-tauri/gen/android/app/build")
     expect(PROJECT_CLEAN_RELATIVE_PATHS).toContain("src-tauri/gen/android/buildSrc/.gradle")
     expect(PROJECT_CLEAN_RELATIVE_PATHS).toContain("dist-android")
+    expect(PROJECT_CLEAN_RELATIVE_PATHS).toContain(".site-dist")
     expect(PROJECT_CLEAN_RELATIVE_PATHS).toContain("release")
     for (const rel of PROJECT_CLEAN_RELATIVE_PATHS) {
       expect(rel.startsWith("/")).toBe(false)
@@ -63,11 +65,17 @@ describe("assertSafeToRemove", () => {
     expect(() => assertSafeToRemove(join(home, "Documents"), home, repo)).toThrow(
       /不在允许的清理范围内/,
     )
+    expect(() => assertSafeToRemove(join(home, "Library/AndroidBackup"), home, repo)).toThrow(
+      /不在允许的清理范围内/,
+    )
+    expect(() => assertSafeToRemove(join(home, ".gradle-secrets"), home, repo)).toThrow(
+      /不在允许的清理范围内/,
+    )
   })
 })
 
 describe("extraRustTargets", () => {
-  it("keeps host target", () => {
+  it("keeps host target and returns empty when host is unknown", () => {
     expect(
       extraRustTargets("aarch64-apple-darwin", [
         "aarch64-apple-darwin",
@@ -75,6 +83,7 @@ describe("extraRustTargets", () => {
         "x86_64-pc-windows-msvc",
       ]),
     ).toEqual(["aarch64-linux-android", "x86_64-pc-windows-msvc"])
+    expect(extraRustTargets("", ["aarch64-apple-darwin"])).toEqual([])
   })
 })
 

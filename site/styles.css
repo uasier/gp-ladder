@@ -60,6 +60,9 @@ button {
 }
 button:disabled,
 select:disabled {
+  cursor: not-allowed;
+}
+[aria-busy="true"] {
   cursor: wait;
 }
 img {
@@ -145,8 +148,7 @@ button {
   top: 0;
   z-index: 40;
   border-bottom: 1px solid var(--line);
-  background: #0b0d10e8;
-  backdrop-filter: blur(18px);
+  background: #0b0d10f5;
 }
 .nav-inner {
   height: 76px;
@@ -726,6 +728,8 @@ h2 {
   border-block: 1px solid var(--line);
   background:
     radial-gradient(ellipse at 12% 0%, #c4f28b05, transparent 50%), #101316;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 620px;
 }
 .download-section .section {
   padding-block: 86px;
@@ -886,6 +890,8 @@ h2 {
 }
 .history-section {
   padding-bottom: 40px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 760px;
 }
 .text-link {
   font-size: 13px;
@@ -960,6 +966,7 @@ summary::-webkit-details-marker {
   padding: 0 0 30px;
 }
 .history-notes {
+  min-width: 0;
   font-size: 13px;
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -991,9 +998,6 @@ summary::-webkit-details-marker {
   border-radius: 4px;
   background: #ffffff07;
   color: #c3cbd3;
-}
-.history-notes {
-  min-width: 0;
 }
 .history-notes pre {
   max-width: 100%;
@@ -1058,11 +1062,13 @@ summary::-webkit-details-marker {
   grid-template-columns: 0.9fr 1.4fr;
   gap: 100px;
   padding-bottom: 85px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 640px;
 }
 .faq-section h2 {
   margin-bottom: 22px;
 }
-.faq-section > .muted {
+.faq-section > div:first-child > .muted {
   font-size: 13px;
 }
 .faq-section .text-link {
@@ -1070,6 +1076,7 @@ summary::-webkit-details-marker {
   margin-top: 12px;
 }
 .faq-list {
+  min-width: 0;
   border-top: 1px solid var(--line-strong);
 }
 .faq {
@@ -1108,15 +1115,14 @@ summary::-webkit-details-marker {
   margin: 16px 0;
   line-height: 1.9;
 }
-.faq-list {
-  min-width: 0;
-}
 .closing {
   position: relative;
   text-align: center;
   padding: 70px 20px 85px;
   border-top: 1px solid var(--line);
   background: radial-gradient(ellipse at 50% 100%, #c4f28b06, transparent 70%);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 280px;
 }
 .closing .kicker {
   margin-bottom: 15px;
@@ -1128,6 +1134,8 @@ summary::-webkit-details-marker {
 .footer {
   border-top: 1px solid var(--line);
   padding-block: 34px 26px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 130px;
 }
 .footer-top {
   display: flex;
@@ -1457,7 +1465,7 @@ summary::-webkit-details-marker {
     height: 16px;
   }
   .platform-note {
-    font-size: 9px;
+    font-size: 11px;
     gap: 8px;
     margin-top: 15px;
   }
@@ -1471,13 +1479,13 @@ summary::-webkit-details-marker {
   }
   .showcase-tabs button {
     padding: 7px 8px;
-    font-size: 10px;
+    font-size: 11px;
     flex: 1;
     white-space: nowrap;
   }
   .tiny-tag {
-    font-size: 8px;
-    padding: 0 2px;
+    font-size: 11px;
+    padding: 0 3px;
     margin-left: 2px;
   }
   .window {
@@ -1489,7 +1497,7 @@ summary::-webkit-details-marker {
   }
   .window-bar {
     height: 25px;
-    font-size: 9px;
+    font-size: 11px;
   }
   .window-dots {
     gap: 4px;
@@ -1501,7 +1509,7 @@ summary::-webkit-details-marker {
     height: 6px;
   }
   .window-meta {
-    font-size: 8px;
+    font-size: 11px;
     top: 2px;
     right: 7px;
   }
@@ -1510,15 +1518,15 @@ summary::-webkit-details-marker {
   }
   .preview-caption {
     display: block;
-    font-size: 10px;
+    font-size: 11px;
     line-height: 1.9;
   }
   .preview-caption > span {
-    font-size: 9px;
+    font-size: 11px;
     opacity: 0.8;
   }
   .product-facts {
-    font-size: 9px;
+    font-size: 11px;
     padding-top: 26px;
   }
   .product-facts > span {
@@ -1547,7 +1555,7 @@ summary::-webkit-details-marker {
     display: none;
   }
   .kicker {
-    font-size: 9px;
+    font-size: 11px;
     margin-bottom: 14px;
   }
   h2 {
@@ -1659,22 +1667,22 @@ summary::-webkit-details-marker {
     height: 14px;
   }
   .filename {
-    font-size: 8px;
+    font-size: 11px;
     min-height: 25px;
     margin-top: 10px;
   }
   .download-card.preferred:before {
     top: 12px;
     right: 9px;
-    font-size: 8px;
+    font-size: 11px;
     padding: 2px 5px;
   }
   .download-footer {
-    font-size: 10px;
+    font-size: 11px;
     gap: 12px;
   }
   .release-status {
-    font-size: 10px;
+    font-size: 11px;
   }
   .history-section {
     padding-bottom: 15px;
@@ -1687,14 +1695,14 @@ summary::-webkit-details-marker {
     font-size: 18px;
   }
   .history-date {
-    font-size: 10px;
+    font-size: 11px;
   }
   .history-head:after {
     font-size: 18px;
     margin-left: 4px;
   }
   .badge {
-    font-size: 9px;
+    font-size: 11px;
     padding: 1px 5px;
   }
   .history-content {
@@ -1785,7 +1793,7 @@ summary::-webkit-details-marker {
   .footer-bottom {
     display: block;
     margin-top: 19px;
-    font-size: 9px;
+    font-size: 11px;
     line-height: 1.8;
   }
   .footer-bottom > span {

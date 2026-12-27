@@ -48,4 +48,15 @@ describe("release publication gate", () => {
     duplicate.assets.push({ ...duplicate.assets[0] })
     expect(() => verifyReleaseAssets(duplicate, tag)).toThrow("Missing or duplicate")
   })
+
+  it("rejects stray unfinished assets even when all 6 required assets exist", () => {
+    const withStray = release()
+    withStray.assets.push({
+      name: "stray-upload.tmp",
+      state: "starter",
+      size: 12,
+      digest: `sha256:${"b".repeat(64)}`,
+    })
+    expect(() => verifyReleaseAssets(withStray, tag)).toThrow("Unfinished release asset")
+  })
 })

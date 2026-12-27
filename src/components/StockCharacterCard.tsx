@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { memo, useEffect, useState } from "react"
 import {
   clearStockCharacter,
   loadStockCharacter,
@@ -6,10 +6,11 @@ import {
   type CharacterPresentation,
   type StockCharacter,
 } from "../stockCharacter"
+import { errorMessage } from "../storage"
 
 type Phase = { kind: "loading" } | { kind: "error"; message: string } | StockCharacter
 
-export function StockCharacterCard({ code }: { code: string }) {
+export const StockCharacterCard = memo(function StockCharacterCard({ code }: { code: string }) {
   const [attempt, setAttempt] = useState(0)
   const [phase, setPhase] = useState<Phase>({ kind: "loading" })
 
@@ -22,8 +23,7 @@ export function StockCharacterCard({ code }: { code: string }) {
       },
       (error: unknown) => {
         if (!alive) return
-        const message = error instanceof Error ? error.message : "日 K 数据源暂时无法访问"
-        setPhase({ kind: "error", message })
+        setPhase({ kind: "error", message: errorMessage(error, "日 K 数据源暂时无法访问") })
       },
     )
     return () => {
@@ -46,7 +46,7 @@ export function StockCharacterCard({ code }: { code: string }) {
       />
     </div>
   )
-}
+})
 
 function CharacterBody({ view, onRetry }: { view: CharacterPresentation; onRetry: () => void }) {
   if (view.kind === "ready") {

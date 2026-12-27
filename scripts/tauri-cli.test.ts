@@ -10,8 +10,14 @@ import {
 describe("isPackageBuildArgv", () => {
   it("treats desktop and android package builds as packaging", () => {
     expect(isPackageBuildArgv(["build"])).toBe(true)
+    expect(isPackageBuildArgv(["bundle"])).toBe(true)
+    expect(isPackageBuildArgv(["-c", "custom.conf.json", "build"])).toBe(true)
     expect(isPackageBuildArgv(["build", "--bundles", "app,dmg"])).toBe(true)
+    expect(isPackageBuildArgv(["-v", "build"])).toBe(true)
+    expect(isPackageBuildArgv(["--verbose", "android", "build"])).toBe(true)
+    expect(isPackageBuildArgv(["android", "-v", "build"])).toBe(true)
     expect(isPackageBuildArgv(["android", "build", "--apk"])).toBe(true)
+    expect(isPackageBuildArgv(["ios", "build"])).toBe(true)
   })
 
   it("leaves dev / init / info on the local CLI", () => {
@@ -19,6 +25,7 @@ describe("isPackageBuildArgv", () => {
     expect(isPackageBuildArgv(["android", "dev"])).toBe(false)
     expect(isPackageBuildArgv(["android", "init", "--ci"])).toBe(false)
     expect(isPackageBuildArgv(["info"])).toBe(false)
+    expect(isPackageBuildArgv(["--help"])).toBe(false)
     expect(isPackageBuildArgv([])).toBe(false)
   })
 })

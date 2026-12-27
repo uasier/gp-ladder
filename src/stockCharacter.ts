@@ -1,4 +1,5 @@
 import { getStockCharacter } from "./api"
+import { createAsyncTtlCache } from "./asyncCache"
 import { normalizeStockCode } from "./stock"
 
 export type StockCharacter = {
@@ -52,8 +53,6 @@ export type CharacterPresentation =
     }
 
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000
-
-type CacheEntry = { at: number; value: StockCharacter }
 
 export function formatCharacterScore(value: number | null | undefined): string {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 100) return "不算"
@@ -116,36 +115,7 @@ export function presentStockCharacter(
 }
 
 export function createCharacterCache(fetcher: (code: string) => Promise<StockCharacter>, ttlMs = CACHE_TTL_MS) {
-  const cache = new Map<string, CacheEntry>()
-  const inflight = new Map<string, Promise<StockCharacter>>()
-
-  return {
-    load(code: string, now = Date.now()): Promise<StockCharacter> {
-      const normalized = normalizeStockCode(code)
-      if (!normalized) return Promise.reject(new Error("暂不支持该股票代码"))
-      const cached = cache.get(normalized)
-      if (cached && now - cached.at < ttlMs) return Promise.resolve(cached.value)
-      const pending = inflight.get(normalized)
-      if (pending) return pending
-      const request = fetcher(normalized)
-        .then((value) => {
-          cache.set(normalized, { at: now, value })
-          return value
-        })
-        .finally(() => {
-          inflight.delete(normalized)
-        })
-      inflight.set(normalized, request)
-      return request
-    },
-    clear(code?: string) {
-      if (!code) {
-        cache.clear()
-        return
-      }
-      cache.delete(normalizeStockCode(code))
-    },
-  }
+  return createAsyncTtlCache(normalizeStockCode, "暂不支持该股票代码", fetcher, ttlMs)
 }
 
 async function fetchStockCharacter(code: string): Promise<StockCharacter> {

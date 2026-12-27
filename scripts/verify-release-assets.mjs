@@ -17,6 +17,10 @@ export function verifyReleaseAssets(release, tag) {
     `gp-ladder_${version}_x64.app.tar.gz`,
   ]
   const assets = Array.isArray(release.assets) ? release.assets : []
+  const unfinished = assets.find((asset) => asset?.state !== "uploaded")
+  if (unfinished) {
+    throw new Error(`Unfinished release asset present: ${unfinished.name || "(unnamed)"}`)
+  }
   return names.map((name) => {
     const matches = assets.filter((asset) => asset.name === name)
     if (matches.length !== 1) throw new Error(`Missing or duplicate release asset: ${name}`)
@@ -33,8 +37,13 @@ export function verifyReleaseAssets(release, tag) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const release = JSON.parse(readFileSync(process.argv[2], "utf8"))
-    const assets = verifyReleaseAssets(release, process.argv[3])
+    const filePath = process.argv[2]
+    const tag = process.argv[3]
+    if (!filePath || !tag) {
+      throw new Error("Usage: node scripts/verify-release-assets.mjs <release.json> <vX.Y.Z>")
+    }
+    const release = JSON.parse(readFileSync(filePath, "utf8"))
+    const assets = verifyReleaseAssets(release, tag)
     console.log(`Verified ${assets.length} complete release assets for ${release.tag_name}`)
   } catch (error) {
     console.error(error instanceof Error ? error.message : error)

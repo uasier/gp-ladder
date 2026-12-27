@@ -1,16 +1,22 @@
 use crate::applog;
 use crate::board::BoardKind;
 use crate::deepseek;
-use crate::pipeline;
+use crate::market_db;
 use crate::refresh::{self, RefreshState};
 use crate::settings::{self, SettingsPatch, SettingsState};
 use crate::stock_pick;
-use crate::types::{ExportRequest, Snapshot};
+use crate::types::ExportRequest;
 use crate::update;
 use crate::watchlist;
 use crate::workspace;
-use axum::extract::{DefaultBodyLimit, Query, State};
-use axum::http::StatusCode;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Query, Request, State};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_TYPE, HeaderValue, HOST, ORIGIN, REFERRER_POLICY,
+    X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+};
+use axum::http::{Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -19,15 +25,24 @@ use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
+
+const MAX_WEB_EXPORT_FILES: usize = 50;
+const MAX_AI_CONCURRENCY: usize = 2;
 
 #[derive(Clone)]
 pub struct AppState {
     refresh: Arc<RefreshState>,
     settings: Arc<SettingsState>,
     settings_path: PathBuf,
+    exports_dir: PathBuf,
     watchlist: Arc<watchlist::WatchlistStore>,
+    ai_slots: Arc<Semaphore>,
+    port: u16,
 }
 
 #[derive(Debug)]
@@ -43,14 +58,27 @@ impl ApiError {
             message: msg.into(),
         }
     }
+
+    fn status(status: StatusCode, msg: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: msg.into(),
+        }
+    }
 }
 
 impl From<String> for ApiError {
     fn from(message: String) -> Self {
-        Self {
-            status: StatusCode::BAD_REQUEST,
-            message,
-        }
+        let status = if message.contains("暂时不可用")
+            || message.contains("暂时无法访问")
+            || message.contains("请求失败")
+            || message.contains("GitHub API")
+        {
+            StatusCode::BAD_GATEWAY
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        Self { status, message }
     }
 }
 
@@ -68,15 +96,15 @@ where
 {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|e| ApiError::bad(format!("后台任务失败: {e}")))?
+        .map_err(|_| ApiError::status(StatusCode::INTERNAL_SERVER_ERROR, "后台任务执行异常"))?
         .map_err(ApiError::from)
 }
 
 async fn health(State(st): State<AppState>) -> Json<Value> {
     Json(json!({
         "ok": true,
-        "port": workspace::listen_port(),
-        "cache": settings::resolved_cache_path(&st.settings.get().unwrap_or_default()).display().to_string(),
+        "port": st.port,
+        "version": env!("CARGO_PKG_VERSION"),
     }))
 }
 
@@ -88,13 +116,16 @@ struct BoardQuery {
 async fn get_snapshot(
     State(st): State<AppState>,
     Query(q): Query<BoardQuery>,
-) -> Result<Json<Snapshot>, ApiError> {
+) -> Result<Response, ApiError> {
     let cfg = st.settings.get()?;
     let state = Arc::clone(&st.refresh);
     let kind = BoardKind::parse(q.board.as_deref());
-    block_in(move || Ok(refresh::load_ladder(state.as_ref(), &cfg, kind)))
-        .await
-        .map(Json)
+    let bytes = block_in(move || Ok(refresh::load_ladder_json(state.as_ref(), &cfg, kind))).await?;
+    Ok((
+        [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+        Bytes::from_owner(bytes),
+    )
+        .into_response())
 }
 
 async fn start_refresh(
@@ -118,27 +149,30 @@ async fn refresh_snapshot(State(st): State<AppState>) -> Json<refresh::RefreshSn
 }
 
 async fn get_settings(State(st): State<AppState>) -> Result<Json<settings::SettingsView>, ApiError> {
-    Ok(Json(settings::view(&st.settings.get()?)))
+    Ok(Json(settings::view(st.settings.get()?.as_ref())))
 }
 
 async fn get_watchlist(
     State(st): State<AppState>,
 ) -> Result<Json<watchlist::WatchlistView>, ApiError> {
-    Ok(Json(st.watchlist.list()?))
+    let store = Arc::clone(&st.watchlist);
+    block_in(move || store.list()).await.map(Json)
 }
 
 async fn add_watchlist(
     State(st): State<AppState>,
     Json(input): Json<watchlist::AddWatchInput>,
 ) -> Result<Json<watchlist::WatchlistView>, ApiError> {
-    Ok(Json(st.watchlist.add(input)?))
+    let store = Arc::clone(&st.watchlist);
+    block_in(move || store.add(input)).await.map(Json)
 }
 
 async fn update_watchlist(
     State(st): State<AppState>,
     Json(input): Json<watchlist::UpdateWatchInput>,
 ) -> Result<Json<watchlist::WatchlistView>, ApiError> {
-    Ok(Json(st.watchlist.update(input)?))
+    let store = Arc::clone(&st.watchlist);
+    block_in(move || store.update(input)).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -150,7 +184,50 @@ async fn remove_watchlist(
     State(st): State<AppState>,
     Json(body): Json<RemoveWatchBody>,
 ) -> Result<Json<watchlist::WatchlistView>, ApiError> {
-    Ok(Json(st.watchlist.remove(&body.code)?))
+    let store = Arc::clone(&st.watchlist);
+    block_in(move || store.remove(&body.code)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct BatchAddWatchBody {
+    items: Vec<watchlist::AddWatchInput>,
+}
+
+async fn batch_add_watchlist(
+    State(st): State<AppState>,
+    Json(body): Json<BatchAddWatchBody>,
+) -> Result<Json<watchlist::BatchAddResult>, ApiError> {
+    let store = Arc::clone(&st.watchlist);
+    block_in(move || store.batch_add(body.items)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct BatchRemoveWatchBody {
+    codes: Vec<String>,
+}
+
+async fn batch_remove_watchlist(
+    State(st): State<AppState>,
+    Json(body): Json<BatchRemoveWatchBody>,
+) -> Result<Json<watchlist::WatchlistView>, ApiError> {
+    let store = Arc::clone(&st.watchlist);
+    block_in(move || store.batch_remove(&body.codes)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct BatchGroupWatchBody {
+    codes: Vec<String>,
+    group: String,
+}
+
+async fn batch_group_watchlist(
+    State(st): State<AppState>,
+    Json(body): Json<BatchGroupWatchBody>,
+) -> Result<Json<watchlist::WatchlistView>, ApiError> {
+    let store = Arc::clone(&st.watchlist);
+    block_in(move || store.batch_update_group(&body.codes, &body.group))
+        .await
+        .map(Json)
 }
 
 #[derive(Deserialize, Default)]
@@ -164,10 +241,17 @@ async fn watchlist_quotes(
     State(st): State<AppState>,
     Json(body): Json<WatchQuoteBody>,
 ) -> Result<Json<Vec<crate::quotes::CodeQuote>>, ApiError> {
-    let codes = st.watchlist.quote_targets(&body.codes)?;
-    let dir = st.watchlist.market_db_dir();
+    let cfg = st.settings.get()?;
+    let store = Arc::clone(&st.watchlist);
+    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
     block_in(move || {
-        let mut quotes = crate::quotes::fetch_code_quotes(&codes)?;
+        let codes = store.quote_targets(&body.codes)?;
+        let mut quotes = std::thread::scope(|scope| {
+            let preload = scope.spawn(|| market_db::preload_recent_days(&dir));
+            let res = crate::quotes::fetch_code_quotes(&codes);
+            let _ = preload.join();
+            res
+        })?;
         crate::quotes::attach_local_moves(&dir, &mut quotes);
         Ok(quotes)
     })
@@ -179,18 +263,38 @@ async fn save_settings(
     State(st): State<AppState>,
     Json(patch): Json<SettingsPatch>,
 ) -> Result<Json<settings::SettingsView>, ApiError> {
-    let current = st.settings.get()?;
-    let next = settings::apply_patch(&current, patch);
-    settings::save_to_file(&st.settings_path, &next)?;
-    st.settings.replace(next.clone())?;
-    applog::info("settings", format!("已保存设置  max_pages={}", next.max_pages));
-    Ok(Json(settings::view(&next)))
+    let settings = Arc::clone(&st.settings);
+    let path = st.settings_path.clone();
+    block_in(move || {
+        let next = settings.update_and_save(&path, patch)?;
+        applog::info("settings", format!("已保存设置  max_pages={}", next.max_pages));
+        Ok(settings::view(&next))
+    })
+    .await
+    .map(Json)
 }
 
 async fn probe_runtime(
     State(st): State<AppState>,
 ) -> Result<Json<settings::SettingsView>, ApiError> {
-    Ok(Json(settings::view(&st.settings.get()?)))
+    Ok(Json(settings::view(st.settings.get()?.as_ref())))
+}
+
+fn ensure_export_ext(dest: &std::path::Path, format: &str) -> Result<PathBuf, ApiError> {
+    let expected = match format.trim().to_ascii_lowercase().as_str() {
+        "csv" => "csv",
+        "json" => "json",
+        _ => "html",
+    };
+    let ext = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if ext.as_deref() == Some(expected) {
+        Ok(dest.to_path_buf())
+    } else {
+        Ok(dest.with_extension(expected))
+    }
 }
 
 async fn export_snapshot(
@@ -198,9 +302,18 @@ async fn export_snapshot(
     Json(body): Json<ExportRequest>,
 ) -> Result<Json<crate::types::ExportResult>, ApiError> {
     let cfg = st.settings.get()?;
+    let refresh = Arc::clone(&st.refresh);
     let kind = BoardKind::parse(body.board.as_deref());
+    let exports_dir = st.exports_dir.clone();
+    let dest = ensure_export_ext(
+        &crate::export::safe_web_export_path(&exports_dir, &body.path)?,
+        &body.format,
+    )?;
     block_in(move || {
-        pipeline::export_snapshot(&cfg, kind, &body.format, std::path::Path::new(&body.path))
+        let snap = refresh::load_ladder(refresh.as_ref(), &cfg, kind);
+        let res = crate::export::write_snapshot_file(&snap, &dest, &body.format)?;
+        crate::export::prune_exports_dir(&exports_dir, MAX_WEB_EXPORT_FILES);
+        Ok(res)
     })
     .await
     .map(Json)
@@ -210,6 +323,11 @@ async fn analyze_stock(
     State(st): State<AppState>,
     Json(request): Json<deepseek::AnalyzeRequest>,
 ) -> Result<Json<deepseek::AnalyzeResult>, ApiError> {
+    let _permit = st
+        .ai_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::status(StatusCode::TOO_MANY_REQUESTS, "当前已有 AI 分析任务在运行，请稍候再试"))?;
     let cfg = st.settings.get()?;
     block_in(move || deepseek::analyze_stock(&cfg, request))
         .await
@@ -220,6 +338,11 @@ async fn pick_stocks(
     State(st): State<AppState>,
     Json(request): Json<stock_pick::StockPickRequest>,
 ) -> Result<Json<stock_pick::StockPickResult>, ApiError> {
+    let _permit = st
+        .ai_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::status(StatusCode::TOO_MANY_REQUESTS, "当前已有 AI 选股任务在运行，请稍候再试"))?;
     let cfg = st.settings.get()?;
     block_in(move || stock_pick::pick_stocks(&cfg, request))
         .await
@@ -251,7 +374,15 @@ async fn get_app_log_path() -> Result<Json<Value>, ApiError> {
 }
 
 async fn write_app_log(Json(body): Json<LogWriteBody>) -> StatusCode {
-    applog::log(&body.level, &body.source, body.message);
+    let _ = tokio::task::spawn_blocking(move || {
+        let source = if body.source.trim().is_empty() {
+            "web"
+        } else {
+            body.source.as_str()
+        };
+        applog::log(&body.level, source, body.message);
+    })
+    .await;
     StatusCode::NO_CONTENT
 }
 
@@ -267,14 +398,70 @@ struct HolderQuery {
     code: Option<String>,
 }
 
-async fn get_stock_character(Query(q): Query<HolderQuery>) -> Result<Json<crate::stock_character::CharacterView>, ApiError> {
+async fn get_stock_character(
+    Query(q): Query<HolderQuery>,
+) -> Result<Json<Arc<crate::stock_character::CharacterView>>, ApiError> {
     let code = q.code.unwrap_or_default();
     block_in(move || crate::stock_character::lookup_stock_character(&code))
         .await
         .map(Json)
 }
 
-async fn get_holder_count(Query(q): Query<HolderQuery>) -> Result<Json<crate::holders::HolderCountView>, ApiError> {
+#[derive(Deserialize, Default)]
+struct KlineQuery {
+    code: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn get_stock_kline(
+    State(st): State<AppState>,
+    Query(q): Query<KlineQuery>,
+) -> Result<Json<crate::stock_character::StockKlineView>, ApiError> {
+    let cfg = st.settings.get()?;
+    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
+    let code = q.code.unwrap_or_default();
+    let take = q.limit.unwrap_or(45);
+    block_in(move || {
+        match crate::stock_character::lookup_stock_kline(&code, take) {
+            Ok(view) if !view.bars.is_empty() => Ok(view),
+            Ok(view) => Ok(market_db::local_kline_view(&dir, &code, take).unwrap_or(view)),
+            Err(err) => market_db::local_kline_view(&dir, &code, take).ok_or(err),
+        }
+    })
+    .await
+    .map(Json)
+}
+
+async fn get_history_dates(State(st): State<AppState>) -> Result<Json<Vec<String>>, ApiError> {
+    let cfg = st.settings.get()?;
+    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
+    block_in(move || Ok(market_db::list_available_dates(&dir)))
+        .await
+        .map(Json)
+}
+
+#[derive(Deserialize, Default)]
+struct HistorySnapshotQuery {
+    board: Option<String>,
+    date: Option<String>,
+}
+
+async fn get_history_snapshot(
+    State(st): State<AppState>,
+    Query(q): Query<HistorySnapshotQuery>,
+) -> Result<Json<crate::types::Snapshot>, ApiError> {
+    let cfg = st.settings.get()?;
+    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
+    let kind = BoardKind::parse(q.board.as_deref());
+    let date = q.date.unwrap_or_default();
+    block_in(move || market_db::snapshot_for_date(&dir, kind, &date))
+        .await
+        .map(Json)
+}
+
+async fn get_holder_count(
+    Query(q): Query<HolderQuery>,
+) -> Result<Json<Arc<crate::holders::HolderCountView>>, ApiError> {
     let code = q.code.unwrap_or_default();
     block_in(move || crate::holders::lookup_holder_count(&code))
         .await
@@ -288,7 +475,7 @@ struct DailyQuoteQuery {
 
 async fn get_daily_quotes(
     Query(q): Query<DailyQuoteQuery>,
-) -> Result<Json<crate::daily_quotes::DailyQuotes>, ApiError> {
+) -> Result<Json<Arc<crate::daily_quotes::DailyQuotes>>, ApiError> {
     let date = q.date.unwrap_or_default();
     block_in(move || crate::daily_quotes::fetch_daily_quotes(&date))
         .await
@@ -314,9 +501,13 @@ async fn list_releases() -> Result<Json<Vec<update::ReleaseInfo>>, ApiError> {
     block_in(update::list_releases).await.map(Json)
 }
 
-async fn open_release_page(Json(body): Json<OpenReleaseBody>) -> Result<StatusCode, ApiError> {
-    block_in(move || update::open_release(body.url)).await?;
-    Ok(StatusCode::NO_CONTENT)
+async fn open_release_page(Json(body): Json<OpenReleaseBody>) -> Result<Json<Value>, ApiError> {
+    // Web 模式不在服务器本机拉起浏览器，仅返回经白名单校验的官方 Release 地址供客户端打开。
+    let target = match body.url.filter(|u| !u.trim().is_empty()) {
+        Some(url) => update::validate_release_url(&url)?,
+        None => block_in(|| update::check_update(false).map(|c| c.html_url)).await?,
+    };
+    Ok(Json(json!({ "url": target })))
 }
 
 async fn install_update() -> Result<Json<Value>, ApiError> {
@@ -325,13 +516,14 @@ async fn install_update() -> Result<Json<Value>, ApiError> {
     if !info.available {
         return Err(ApiError::bad("当前已是最新版本"));
     }
-    let path = if !info.asset_url.trim().is_empty() {
+    let raw = if !info.asset_url.trim().is_empty() {
         info.asset_url
     } else if !info.html_url.trim().is_empty() {
         info.html_url
     } else {
         return Err(ApiError::bad("GitHub Release 中没有适合当前系统的安装包"));
     };
+    let path = update::validate_release_url(&raw)?;
     Ok(Json(json!({ "path": path })))
 }
 
@@ -348,15 +540,15 @@ async fn test_deepseek(Json(body): Json<TestDeepseekBody>) -> Result<Json<Value>
         crate::deepseek::test_connection(
             &body.api_key,
             body.base_url.as_deref().unwrap_or(""),
-            model_or_empty(body.model.as_deref()),
+            body.model.as_deref().unwrap_or(""),
         )
     })
     .await?;
     Ok(Json(json!({ "message": msg })))
 }
 
-fn model_or_empty(m: Option<&str>) -> &str {
-    m.unwrap_or("")
+async fn api_not_found() -> ApiError {
+    ApiError::status(StatusCode::NOT_FOUND, "接口不存在")
 }
 
 fn api_router() -> Router<AppState> {
@@ -370,15 +562,27 @@ fn api_router() -> Router<AppState> {
         .route("/watchlist", get(get_watchlist).post(add_watchlist))
         .route("/watchlist/update", post(update_watchlist))
         .route("/watchlist/remove", post(remove_watchlist))
+        .route("/watchlist/batch-add", post(batch_add_watchlist))
+        .route("/watchlist/batch-remove", post(batch_remove_watchlist))
+        .route("/watchlist/batch-group", post(batch_group_watchlist))
         .route("/watchlist/quotes", post(watchlist_quotes))
         .route("/runtime", get(probe_runtime))
         .route("/export", post(export_snapshot))
         .route("/holders", get(get_holder_count))
         .route("/character", get(get_stock_character))
+        .route("/kline", get(get_stock_kline))
+        .route("/history/dates", get(get_history_dates))
+        .route("/history/snapshot", get(get_history_snapshot))
         .route("/quotes/daily", get(get_daily_quotes))
         .route("/analyze", post(analyze_stock))
-        .route("/stocks/pick", post(pick_stocks).layer(DefaultBodyLimit::max(16 * 1024 * 1024)))
-        .route("/logs", get(get_app_logs).post(write_app_log))
+        .route(
+            "/stocks/pick",
+            post(pick_stocks).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route(
+            "/logs",
+            get(get_app_logs).post(write_app_log).layer(DefaultBodyLimit::max(8 * 1024)),
+        )
         .route("/logs/path", get(get_app_log_path))
         .route("/logs/reveal", post(reveal_app_log))
         .route("/update", get(check_update))
@@ -386,11 +590,93 @@ fn api_router() -> Router<AppState> {
         .route("/update/open", post(open_release_page))
         .route("/update/install", post(install_update))
         .route("/deepseek/test", post(test_deepseek))
+        .fallback(api_not_found)
+}
+
+async fn csrf_and_security_headers(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_owned();
+    let is_api = path.starts_with("/api/");
+    let is_immutable_asset = path.starts_with("/assets/");
+    if is_api && req.method() == Method::POST {
+        if let Some(site) = req
+            .headers()
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+        {
+            if site.eq_ignore_ascii_case("cross-site") {
+                return ApiError::status(StatusCode::FORBIDDEN, "禁止跨站 POST 请求")
+                    .into_response();
+            }
+        }
+        if let (Some(origin), Some(host)) = (
+            req.headers().get(ORIGIN).and_then(|v| v.to_str().ok()),
+            req.headers().get(HOST).and_then(|v| v.to_str().ok()),
+        ) {
+            if let Ok(parsed) = reqwest::Url::parse(origin) {
+                let origin_authority = match (parsed.host_str(), parsed.port()) {
+                    (Some(h), Some(p)) => format!("{h}:{p}"),
+                    (Some(h), None) => h.to_string(),
+                    _ => String::new(),
+                };
+                if !origin_authority.is_empty() && !origin_authority.eq_ignore_ascii_case(host) {
+                    return ApiError::status(StatusCode::FORBIDDEN, "请求来源与服务主机不一致")
+                        .into_response();
+                }
+            }
+        }
+    }
+    let mut res = next.run(req).await;
+    let is_success = res.status().is_success();
+    let headers = res.headers_mut();
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
+    headers.insert(
+        REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    if is_api {
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    } else if is_immutable_asset && is_success {
+        headers.insert(
+            CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    }
+    res
+}
+
+pub(crate) fn build_app(state: AppState, dist: &std::path::Path) -> Router {
+    let mut app = Router::new().nest("/api", api_router());
+
+    if dist.join("index.html").is_file() {
+        let index = dist.join("index.html");
+        let static_files = ServeDir::new(dist)
+            .precompressed_br()
+            .precompressed_gzip()
+            .not_found_service(ServeFile::new(index));
+        app = app.fallback_service(static_files);
+    } else {
+        applog::warn(
+            "app",
+            format!("未找到前端产物 {}，仅提供 /api", dist.display()),
+        );
+        app = app.fallback(|| async {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "前端尚未构建，请先 npm run build",
+            )
+        });
+    }
+
+    app.layer(CompressionLayer::new())
+        .layer(middleware::from_fn(csrf_and_security_headers))
+        .with_state(state)
 }
 
 pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let data_dir = workspace::data_dir();
     let dist = workspace::dist_dir();
+    let host = workspace::bind_host();
     let port = workspace::listen_port();
     let settings_path = data_dir.join("settings.json");
     let log_path = data_dir.join("logs").join("gp-ladder.log");
@@ -410,46 +696,200 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     applog::info(
         "app",
         format!(
-            "连涨天梯 Web 已启动（内置抓取引擎）  port={}  cache={}",
-            port, loaded.cache_path
+            "连涨天梯 Web 已启动（内置抓取引擎）  host={}  port={}  cache={}",
+            host, port, loaded.cache_path
         ),
     );
 
     let refresh = Arc::new(RefreshState::new());
-    let _ = refresh::load_ladder(refresh.as_ref(), &loaded, BoardKind::Lxsz);
-    let _ = refresh::load_ladder(refresh.as_ref(), &loaded, BoardKind::Zt);
-    let _ = refresh::load_ladder(refresh.as_ref(), &loaded, BoardKind::Jjzt);
+    let refresh_for_shutdown = Arc::clone(&refresh);
+    let exports_dir = data_dir.join("exports");
+
+    let addr = SocketAddr::new(host, port);
+    let listener = TcpListener::bind(addr).await?;
+    let bound_port = listener.local_addr()?.port();
 
     let state = AppState {
         refresh,
         settings: Arc::new(SettingsState::new(loaded)),
         settings_path,
+        exports_dir,
         watchlist: Arc::new(watchlist::WatchlistStore::open(data_dir.join("watchlist.json"))),
+        ai_slots: Arc::new(Semaphore::new(MAX_AI_CONCURRENCY)),
+        port: bound_port,
     };
 
-    let mut app = Router::new().nest("/api", api_router());
-
-    if dist.join("index.html").is_file() {
-        let index = dist.join("index.html");
-        let static_files = ServeDir::new(&dist).not_found_service(ServeFile::new(index));
-        app = app.fallback_service(static_files);
-    } else {
-        applog::warn(
-            "app",
-            format!("未找到前端产物 {}，仅提供 /api", dist.display()),
-        );
-        app = app.fallback(|| async {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "前端尚未构建，请先 npm run build",
-            )
-        });
-    }
-
-    let app = app.with_state(state);
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let listener = TcpListener::bind(addr).await?;
-    println!("连涨天梯  http://0.0.0.0:{port}");
-    axum::serve(listener, app).await?;
+    let app = build_app(state, &dist);
+    println!("连涨天梯  http://{host}:{bound_port}");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal(refresh_for_shutdown))
+        .await?;
     Ok(())
+}
+
+async fn shutdown_signal(refresh: Arc<RefreshState>) {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+    applog::info("app", "收到停止信号，正在等待刷新任务收敛并优雅退出");
+    let _ = tokio::task::spawn_blocking(move || {
+        refresh.cancel_and_join(Duration::from_secs(5));
+    })
+    .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[tokio::test]
+    async fn web_server_enforces_security_headers_and_export_sandbox() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("gp-srv-test-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let snap_path = dir.join("snapshot.json");
+        std::fs::write(
+            &snap_path,
+            r#"{"updated_at":"2026-12-27 10:00:00","rows":[{"股票代码":"000001","股票简称":"平安银行","连涨天数":"3"}]}"#,
+        )
+        .unwrap();
+
+        let loaded = settings::AppSettings {
+            cache_path: snap_path.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = AppState {
+            refresh: Arc::new(RefreshState::new()),
+            settings: Arc::new(SettingsState::new(loaded)),
+            settings_path: dir.join("settings.json"),
+            exports_dir: dir.join("exports"),
+            watchlist: Arc::new(watchlist::WatchlistStore::open(dir.join("watchlist.json"))),
+            ai_slots: Arc::new(Semaphore::new(MAX_AI_CONCURRENCY)),
+            port: addr.port(),
+        };
+        let dist_dir = dir.join("dist");
+        std::fs::create_dir_all(dist_dir.join("assets")).unwrap();
+        std::fs::write(dist_dir.join("index.html"), "<!doctype html><h1>ok</h1>").unwrap();
+        std::fs::write(dist_dir.join("assets").join("app-abc123.js"), "console.log(1);").unwrap();
+        let app = build_app(state, &dist_dir);
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("http://{addr}");
+        let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let client = crate::http::client(false)?;
+            let health = client
+                .get(format!("{base}/api/health"))
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(health.status().as_u16(), 200);
+            assert_eq!(
+                health
+                    .headers()
+                    .get("x-content-type-options")
+                    .and_then(|v| v.to_str().ok()),
+                Some("nosniff")
+            );
+            assert_eq!(
+                health
+                    .headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store")
+            );
+            assert_eq!(
+                health
+                    .headers()
+                    .get("x-frame-options")
+                    .and_then(|v| v.to_str().ok()),
+                Some("SAMEORIGIN")
+            );
+            let health_json: Value = health.json().map_err(|e| e.to_string())?;
+            assert!(health_json.get("cache").is_none());
+
+            let snap = client
+                .get(format!("{base}/api/snapshot"))
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(snap.status().as_u16(), 200);
+            let snap_json: Value = snap.json().map_err(|e| e.to_string())?;
+            assert_eq!(snap_json["count"].as_u64(), Some(1));
+
+            let asset = client
+                .get(format!("{base}/assets/app-abc123.js"))
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(asset.status().as_u16(), 200);
+            assert_eq!(
+                asset
+                    .headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok()),
+                Some("public, max-age=31536000, immutable")
+            );
+
+            let not_found = client
+                .get(format!("{base}/api/does-not-exist"))
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(not_found.status().as_u16(), 404);
+
+            let csrf = client
+                .post(format!("{base}/api/refresh/cancel"))
+                .header("Sec-Fetch-Site", "cross-site")
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(csrf.status().as_u16(), 403);
+
+            let bad_open = client
+                .post(format!("{base}/api/update/open"))
+                .json(&json!({ "url": "javascript:alert(1)" }))
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(bad_open.status().as_u16(), 400);
+
+            let bad_ctrl = client
+                .post(format!("{base}/api/update/open"))
+                .json(&json!({ "url": "https://example.com/\r\nX: 1" }))
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(bad_ctrl.status().as_u16(), 400);
+
+            let exp = client
+                .post(format!("{base}/api/export"))
+                .json(&json!({ "format": "json", "path": "/tmp/escape/evil.json" }))
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(exp.status().as_u16(), 200);
+            let exp_body: Value = exp.json().map_err(|e| e.to_string())?;
+            let out_path = exp_body["path"].as_str().unwrap_or("");
+            assert!(out_path.contains("exports") && out_path.ends_with("evil.json"));
+            assert!(!std::path::Path::new("/tmp/escape/evil.json").exists());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+        res.unwrap();
+    }
 }

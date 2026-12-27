@@ -8,7 +8,7 @@ use crate::snapshot;
 use crate::types::Snapshot;
 use crate::jjzt;
 use crate::market_db;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub fn cache_path(settings: &AppSettings, board: BoardKind) -> PathBuf {
@@ -19,7 +19,7 @@ pub fn run_refresh(
     settings: &AppSettings,
     board: BoardKind,
     cancel: &AtomicBool,
-    on_progress: impl Fn(&str),
+    on_progress: impl Fn(&str) + Sync,
 ) -> Result<Snapshot, String> {
     if cancel.load(Ordering::SeqCst) {
         return Err("已取消".into());
@@ -39,7 +39,7 @@ pub fn run_refresh(
             &on_progress,
         )?,
         BoardKind::Jjzt => {
-            let (rows, date) = jjzt::crawl_yesterday_red(&on_progress)?;
+            let (rows, date) = jjzt::crawl_yesterday_red(Some(cancel), &on_progress)?;
             on_progress(&format!("昨日涨停池 {date}，共 {} 只，正在看今日竞价", rows.len()));
             rows
         }
@@ -58,6 +58,9 @@ pub fn run_refresh(
             return Err("昨日涨停里，今日竞价后涨幅落在 2%–8% 的红盘暂无".into());
         }
     }
+    if cancel.load(Ordering::SeqCst) {
+        return Err("已取消".into());
+    }
     on_progress("正在保存快照…");
     let updated = now_stamp();
     snapshot::save_cache(&cache, &rows, &updated)?;
@@ -66,13 +69,4 @@ pub fn run_refresh(
 
 pub fn load_snapshot(settings: &AppSettings, board: BoardKind) -> Snapshot {
     snapshot::load_cache(&cache_path(settings, board))
-}
-
-pub fn export_snapshot(
-    settings: &AppSettings,
-    board: BoardKind,
-    format: &str,
-    path: &Path,
-) -> Result<crate::types::ExportResult, String> {
-    crate::export::export_from_cache(&cache_path(settings, board), format, path)
 }

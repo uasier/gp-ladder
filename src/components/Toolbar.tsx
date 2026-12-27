@@ -1,3 +1,5 @@
+import { memo } from "react"
+import { isDeepseekConfigured } from "../api"
 import type { AppPage, SettingsView, UpdateCheck } from "../types"
 import { RelativeTime } from "./RelativeTime"
 
@@ -5,6 +7,9 @@ type Props = {
   settings: SettingsView | null
   page: AppPage
   watchCount: number
+  watchAlertCount?: number
+  autoRefreshBadge?: string | null
+  autoRefreshActive?: boolean
   onPageChange: (page: AppPage) => void
   updatedAt: string | null
   refreshing: boolean
@@ -13,16 +18,20 @@ type Props = {
   onRefresh: () => void
   onCancel: () => void
   onOpenSettings: () => void
+  onOpenDeepseekSettings?: () => void
   onOpenAbout: () => void
   theme: "dark" | "light"
   onToggleTheme: () => void
   update: UpdateCheck | null
 }
 
-export function Toolbar({
+export const Toolbar = memo(function Toolbar({
   settings,
   page,
   watchCount,
+  watchAlertCount = 0,
+  autoRefreshBadge = null,
+  autoRefreshActive = false,
   onPageChange,
   updatedAt,
   refreshing,
@@ -31,6 +40,7 @@ export function Toolbar({
   onRefresh,
   onCancel,
   onOpenSettings,
+  onOpenDeepseekSettings,
   onOpenAbout,
   theme,
   onToggleTheme,
@@ -43,7 +53,9 @@ export function Toolbar({
         ? "本机行情库 · 连板接力"
         : page === "jjzt"
           ? "昨日涨停 · 今开2%–8% 弱转强"
-          : "同花顺连涨池 · 动能多头"
+          : "本机行情库 · 动能多头"
+
+  const deepseekReady = isDeepseekConfigured(settings)
 
   return (
     <header className="top-nav">
@@ -64,11 +76,10 @@ export function Toolbar({
         </div>
 
         {/* 现代分段选择器 (Segmented Control) */}
-        <div className="board-tabs" role="tablist" aria-label="行情榜单切换">
+        <nav className="board-tabs" aria-label="行情榜单切换">
           <button
             type="button"
-            role="tab"
-            aria-selected={page === "lxsz"}
+            aria-current={page === "lxsz" ? "page" : undefined}
             className={page === "lxsz" ? "on" : ""}
             onClick={() => onPageChange("lxsz")}
           >
@@ -77,8 +88,7 @@ export function Toolbar({
           </button>
           <button
             type="button"
-            role="tab"
-            aria-selected={page === "zt"}
+            aria-current={page === "zt" ? "page" : undefined}
             className={page === "zt" ? "on" : ""}
             onClick={() => onPageChange("zt")}
           >
@@ -87,8 +97,7 @@ export function Toolbar({
           </button>
           <button
             type="button"
-            role="tab"
-            aria-selected={page === "jjzt"}
+            aria-current={page === "jjzt" ? "page" : undefined}
             className={page === "jjzt" ? "on" : ""}
             onClick={() => onPageChange("jjzt")}
           >
@@ -97,27 +106,34 @@ export function Toolbar({
           </button>
           <button
             type="button"
-            role="tab"
-            aria-selected={page === "watch"}
+            aria-current={page === "watch" ? "page" : undefined}
             className={page === "watch" ? "on" : ""}
             onClick={() => onPageChange("watch")}
           >
             <span className="tab-dot" aria-hidden="true" />
             <span>自选池</span>
             {watchCount > 0 ? <em className="tab-count">{watchCount > 99 ? "99+" : watchCount}</em> : null}
+            {watchAlertCount > 0 ? (
+              <em
+                className="tab-alert-badge"
+                title={`有 ${watchAlertCount} 只自选触发目标价或止损价提醒`}
+              >
+                {watchAlertCount > 9 ? "9+" : watchAlertCount}
+              </em>
+            ) : null}
           </button>
-        </div>
+        </nav>
       </div>
 
       <div className="nav-actions">
         {/* DeepSeek 智能模型状态微胶囊 */}
         <button
           type="button"
-          className={`provider-chip ${settings?.hasDeepseekKey ? "ok" : "warn"}`}
-          onClick={onOpenSettings}
+          className={`provider-chip ${deepseekReady ? "ok" : "warn"}`}
+          onClick={onOpenDeepseekSettings ?? onOpenSettings}
           title={
-            settings?.hasDeepseekKey
-              ? `AI 已就绪（模型: ${settings.deepseekModel || "deepseek-chat"}）点击配置`
+            deepseekReady
+              ? `AI 已就绪（模型: ${settings?.deepseekModel || "deepseek-chat"}）点击配置`
               : "点击配置 DeepSeek API Key 开启 AI 分析"
           }
         >
@@ -125,8 +141,8 @@ export function Toolbar({
           <div className="chip-content">
             <span className="chip-title">DeepSeek</span>
             <span className="chip-sub">
-              {settings?.hasDeepseekKey
-                ? settings.deepseekModel || "已配置"
+              {deepseekReady
+                ? settings?.deepseekModel || "已配置"
                 : "未配置"}
             </span>
           </div>
@@ -135,13 +151,20 @@ export function Toolbar({
         {/* 刷新与时效面板 */}
         <div className="refresh-panel">
           <div className="refresh-meta">
-            <span className="refresh-label">同步</span>
+            <span className="refresh-label">
+              同步
+              {autoRefreshBadge ? (
+                <em className={`auto-refresh-pill${autoRefreshActive ? " is-live" : ""}`}>
+                  {autoRefreshBadge}
+                </em>
+              ) : null}
+            </span>
             <RelativeTime value={updatedAt} />
           </div>
           {refreshing && cancelable ? (
             <button
               type="button"
-              className="refresh-btn is-loading"
+              className="refresh-btn is-cancel"
               onClick={onCancel}
               title="停止当前抓取"
             >
@@ -179,7 +202,7 @@ export function Toolbar({
         ) : null}
 
         {/* 设置面板唤起 */}
-        <button type="button" className="btn icon-btn" onClick={onOpenSettings} title="偏好设置 (S)">
+        <button type="button" className="btn icon-btn" onClick={onOpenSettings} title="偏好设置 (S)" aria-label="偏好设置">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
@@ -215,4 +238,4 @@ export function Toolbar({
       </div>
     </header>
   )
-}
+})

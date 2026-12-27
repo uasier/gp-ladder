@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import {
   isSafeAssetName,
   isSafeTag,
@@ -29,6 +30,89 @@ async function writeJsonAtomic(filename, value) {
   }
 }
 
+async function sleepAbortable(ms, signal) {
+  if (signal?.aborted) return;
+  await new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function pruneUnreferencedAssets(dataDir, activeFiles) {
+  const assetsRoot = path.join(dataDir, "assets");
+  let tagEntries;
+  try {
+    tagEntries = await readdir(assetsRoot, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const tagEntry of tagEntries) {
+    if (!tagEntry.isDirectory()) continue;
+    const tagDir = path.join(assetsRoot, tagEntry.name);
+    let digestEntries;
+    try {
+      digestEntries = await readdir(tagDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    let keptInTag = 0;
+    for (const digestEntry of digestEntries) {
+      const digestDir = path.join(tagDir, digestEntry.name);
+      if (!digestEntry.isDirectory()) {
+        await unlink(digestDir).catch(() => undefined);
+        continue;
+      }
+      let files;
+      try {
+        files = await readdir(digestDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      const keepDir = files.some(
+        (file) => file.isFile() && activeFiles.has(path.join(digestDir, file.name)),
+      );
+      if (!keepDir) {
+        await rm(digestDir, { recursive: true, force: true }).catch(() => undefined);
+      } else {
+        for (const file of files) {
+          const full = path.join(digestDir, file.name);
+          if (!file.isFile() || !activeFiles.has(full)) {
+            await rm(full, { recursive: true, force: true }).catch(() => undefined);
+          }
+        }
+        keptInTag += 1;
+      }
+    }
+    if (keptInTag === 0) {
+      await rm(tagDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+}
+
+async function sweepTempFiles(dir) {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  await Promise.all(entries.map(async (entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await sweepTempFiles(full);
+    } else if (entry.isFile() && (entry.name.endsWith(".part") || entry.name.endsWith(".tmp"))) {
+      await unlink(full).catch(() => undefined);
+    }
+  }));
+}
+
 export class ReleaseCache {
   constructor({ dataDir, bootstrapPath, fetchImpl = fetch, logger = console, attempts = 3 }) {
     this.dataDir = dataDir;
@@ -39,23 +123,81 @@ export class ReleaseCache {
     this.manifestPath = path.join(dataDir, "mirrored-releases.json");
     this.indexPath = path.join(dataDir, "assets.json");
     this.manifest = null;
+    this.assetMap = new Map();
     this.index = {};
     this.verified = new Map();
+    this.verifying = new Map();
+    this.etagCache = new Map();
+    this.publicCache = null;
     this.refreshing = null;
     this.failed = false;
   }
 
   get ready() { return Boolean(this.manifest?.releases.length); }
 
-  publicManifest() {
+  #setManifest(next) {
+    this.manifest = next;
+    const map = new Map();
+    if (next?.releases) {
+      for (const release of next.releases) {
+        for (const asset of release.assets || []) {
+          map.set(`${release.tag_name}\0${asset.name}`, {
+            asset,
+            filename: this.filename(release.tag_name, asset),
+          });
+        }
+      }
+    }
+    this.assetMap = map;
+  }
+
+  #isStale() {
+    const updatedMs = this.manifest?.updatedAt ? Date.parse(this.manifest.updatedAt) : Number.NaN;
+    return this.failed || !Number.isFinite(updatedMs) ||
+      Date.now() - updatedMs > REFRESH_MS * 2;
+  }
+
+  publicManifestEntry() {
     if (!this.ready) return null;
-    return {
+    const stale = this.#isStale();
+    if (
+      this.publicCache &&
+      this.publicCache.manifest === this.manifest &&
+      this.publicCache.stale === stale
+    ) {
+      return this.publicCache;
+    }
+    const payload = {
       ...this.manifest,
       assetsReady: true,
-      stale: this.failed || !this.manifest.updatedAt ||
-        Date.now() - Date.parse(this.manifest.updatedAt) > REFRESH_MS * 2,
+      stale,
       releases: normalizeReleases(this.manifest, { localDownloads: true }),
     };
+    const body = JSON.stringify(payload);
+    const bodyBuf = Buffer.from(body, "utf8");
+    const etag = `W/"${createHash("sha256").update(bodyBuf).digest("hex").slice(0, 24)}"`;
+    const gzipBuf = gzipSync(bodyBuf, { level: 6 });
+    const brBuf = brotliCompressSync(bodyBuf, {
+      params: {
+        [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+        [zlibConstants.BROTLI_PARAM_QUALITY]: 5,
+      },
+    });
+    this.publicCache = {
+      manifest: this.manifest,
+      stale,
+      payload,
+      body,
+      bodyBuf,
+      gzipBuf,
+      brBuf,
+      etag,
+    };
+    return this.publicCache;
+  }
+
+  publicManifest() {
+    return this.publicManifestEntry()?.payload ?? null;
   }
 
   filename(tag, asset) {
@@ -69,42 +211,81 @@ export class ReleaseCache {
   }
 
   async verifyFile(tag, asset) {
+    return Boolean(await this.#verifyFileStat(tag, asset));
+  }
+
+  async #verifyFileStat(tag, asset) {
     const filename = this.filename(tag, asset);
+    const pending = this.verifying.get(filename);
+    if (pending) return pending;
+    const job = this.#verifyFileInner(filename, tag, asset).finally(() => {
+      if (this.verifying.get(filename) === job) this.verifying.delete(filename);
+    });
+    this.verifying.set(filename, job);
+    return job;
+  }
+
+  async #verifyFileInner(filename, tag, asset) {
     try {
-      const info = await lstat(filename);
-      if (!info.isFile() || info.size !== asset.size) return false;
-      const fingerprint = `${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
-      if (this.verified.get(filename) === fingerprint) return true;
+      const info = await lstat(filename, { bigint: true });
+      if (!info.isFile() || info.size !== BigInt(asset.size)) return null;
+      const fingerprint = `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+      if (this.verified.get(filename) === fingerprint) return info;
+      const indexKey = `${tag}/${asset.name}/${asset.digest}`;
+      const indexed = this.index[indexKey];
+      if (
+        indexed &&
+        indexed.fingerprint === fingerprint &&
+        indexed.size === asset.size &&
+        indexed.digest === asset.digest
+      ) {
+        this.verified.set(filename, fingerprint);
+        return info;
+      }
       const hash = createHash("sha256");
       for await (const chunk of createReadStream(filename)) hash.update(chunk);
-      if (`sha256:${hash.digest("hex")}` !== asset.digest) return false;
+      if (`sha256:${hash.digest("hex")}` !== asset.digest) return null;
       this.verified.set(filename, fingerprint);
-      this.index[`${tag}/${asset.name}/${asset.digest}`] = {
-        size: asset.size, digest: asset.digest, verifiedAt: new Date().toISOString(),
+      this.index[indexKey] = {
+        size: asset.size,
+        digest: asset.digest,
+        fingerprint,
+        verifiedAt: new Date().toISOString(),
       };
-      return true;
+      return info;
     } catch (error) {
-      if (error.code === "ENOENT") return false;
+      if (error.code === "ENOENT") return null;
       throw error;
     }
   }
 
   async init() {
-    this.index = (await readJson(this.indexPath)) || {};
+    await sweepTempFiles(this.dataDir);
+    const loadedIndex = await readJson(this.indexPath);
+    this.index = loadedIndex && typeof loadedIndex === "object" && !Array.isArray(loadedIndex)
+      ? loadedIndex
+      : {};
     for (const filename of [this.manifestPath, path.join(this.dataDir, "releases.json"), this.bootstrapPath]) {
       const payload = await readJson(filename);
       if (!payload) continue;
       try {
         const releases = normalizeReleases(payload);
         if (!releases.length) continue;
+        const checks = releases.flatMap(release => release.assets.map(asset => ({ tag: release.tag_name, asset })));
         let complete = true;
-        for (const release of releases) {
-          for (const asset of release.assets) {
-            if (!(await this.verifyFile(release.tag_name, asset))) complete = false;
+        let cursor = 0;
+        const workers = Math.min(4, checks.length);
+        await Promise.all(Array.from({ length: workers }, async () => {
+          while (complete && cursor < checks.length) {
+            const job = checks[cursor++];
+            if (!(await this.verifyFile(job.tag, job.asset))) {
+              complete = false;
+              break;
+            }
           }
-        }
+        }));
         if (complete) {
-          this.manifest = { ...payload, releases };
+          this.#setManifest({ ...payload, releases });
           break;
         }
       } catch (error) {
@@ -114,32 +295,62 @@ export class ReleaseCache {
     return this.ready;
   }
 
-  async github(endpoint) {
+  async github(endpoint, externalSignal) {
+    const signal = externalSignal
+      ? AbortSignal.any([AbortSignal.timeout(15000), externalSignal])
+      : AbortSignal.timeout(15000);
+    const headers = {
+      Accept: "application/vnd.github+json",
+      "User-Agent": "gp-ladder-download-site",
+      "X-GitHub-Api-Version": "2022-11-28",
+    };
+    const token = process.env.GITHUB_TOKEN?.trim();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const cached = this.etagCache.get(endpoint);
+    if (cached?.etag) headers["If-None-Match"] = cached.etag;
     const response = await this.fetch(`https://api.github.com/repos/uasier/gp-ladder/${endpoint}`, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        "User-Agent": "gp-ladder-download-site",
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
-      signal: AbortSignal.timeout(15000),
+      headers,
+      signal,
     });
-    if (!response.ok) throw new Error(`GitHub ${response.status}`);
-    return { data: await response.json(), hasNext: /rel="next"/.test(response.headers.get("link") || "") };
+    if (response.status === 304 && cached) {
+      await response.body?.cancel?.().catch(() => undefined);
+      return { data: cached.data, hasNext: cached.hasNext };
+    }
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => undefined);
+      throw new Error(`GitHub ${response.status}`);
+    }
+    const result = {
+      data: await response.json(),
+      hasNext: /rel="next"/.test(response.headers.get("link") || ""),
+    };
+    const etag = response.headers.get("etag");
+    if (etag) {
+      this.etagCache.set(endpoint, { etag, ...result });
+    }
+    return result;
   }
 
-  async download(tag, asset) {
+  async download(tag, asset, externalSignal) {
+    if (externalSignal?.aborted) throw new Error(`${tag}/${asset.name}: aborted`);
     const filename = this.filename(tag, asset);
     if (await this.verifyFile(tag, asset)) return;
     await mkdir(path.dirname(filename), { recursive: true });
     for (let attempt = 1; attempt <= this.attempts; attempt++) {
+      if (externalSignal?.aborted) throw new Error(`${tag}/${asset.name}: aborted`);
       const temporary = `${filename}.${randomUUID()}.part`;
       try {
-        const signal = AbortSignal.timeout(120000);
+        const signal = externalSignal
+          ? AbortSignal.any([AbortSignal.timeout(120000), externalSignal])
+          : AbortSignal.timeout(120000);
         const response = await this.fetch(asset.browser_download_url, {
           headers: { Accept: "application/octet-stream", "User-Agent": "gp-ladder-download-site" },
           signal,
         });
-        if (!response.ok || !response.body) throw new Error(`Download HTTP ${response.status}`);
+        if (!response.ok || !response.body) {
+          await response.body?.cancel?.().catch(() => undefined);
+          throw new Error(`Download HTTP ${response.status}`);
+        }
         const hash = createHash("sha256");
         let size = 0;
         const verify = new Transform({
@@ -154,25 +365,31 @@ export class ReleaseCache {
         if (size !== asset.size) throw new Error("Size mismatch");
         if (`sha256:${hash.digest("hex")}` !== asset.digest) throw new Error("SHA-256 mismatch");
         await rename(temporary, filename);
-        const info = await lstat(filename);
-        this.verified.set(filename, `${info.size}:${info.mtimeMs}:${info.ctimeMs}`);
+        const info = await lstat(filename, { bigint: true });
+        const fingerprint = `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+        this.verified.set(filename, fingerprint);
         this.index[`${tag}/${asset.name}/${asset.digest}`] = {
-          size, digest: asset.digest, verifiedAt: new Date().toISOString(),
+          size,
+          digest: asset.digest,
+          fingerprint,
+          verifiedAt: new Date().toISOString(),
         };
         this.logger.log(`Mirrored ${tag}/${asset.name}: ${size} bytes, SHA-256 verified`);
         return;
       } catch (error) {
-        if (attempt === this.attempts) throw new Error(`${tag}/${asset.name}: ${error.message}`);
-        await new Promise(resolve => setTimeout(resolve, 500 * attempt));
+        if (attempt === this.attempts || externalSignal?.aborted) {
+          throw new Error(`${tag}/${asset.name}: ${error.message}`);
+        }
+        await sleepAbortable(500 * attempt, externalSignal);
       } finally {
         await unlink(temporary).catch(() => undefined);
       }
     }
   }
 
-  refresh() {
+  refresh(signal) {
     if (this.refreshing) return this.refreshing;
-    this.refreshing = this.sync().then(() => {
+    this.refreshing = this.sync(signal).then(() => {
       this.failed = false;
       return true;
     }).catch(error => {
@@ -183,10 +400,10 @@ export class ReleaseCache {
     return this.refreshing;
   }
 
-  async sync() {
+  async sync(signal) {
     const rows = [];
     for (let page = 1; page <= 20; page++) {
-      const result = await this.github(`releases?per_page=100&page=${page}`);
+      const result = await this.github(`releases?per_page=100&page=${page}`, signal);
       if (!Array.isArray(result.data)) throw new Error("Invalid release response");
       rows.push(...result.data);
       if (!result.hasNext) break;
@@ -194,7 +411,7 @@ export class ReleaseCache {
     }
     const releases = normalizeReleases(rows);
     if (!releases.length) throw new Error("Empty release response");
-    const latest = await this.github("releases/latest");
+    const latest = await this.github("releases/latest", signal);
     if (!releases.some(release => release.tag_name === latest.data.tag_name && !release.prerelease))
       throw new Error("Latest stable release missing from catalog");
     const jobs = releases.flatMap(release => release.assets.map(asset => ({ tag: release.tag_name, asset })));
@@ -203,23 +420,43 @@ export class ReleaseCache {
     // All workers settle before the lock is released, even if one download fails.
     await Promise.all(Array.from({ length: Math.min(3, jobs.length) }, async () => {
       while (cursor < jobs.length) {
+        if (signal?.aborted) {
+          errors.push(new Error("Release sync aborted"));
+          break;
+        }
         const job = jobs[cursor++];
-        try { await this.download(job.tag, job.asset); }
+        try { await this.download(job.tag, job.asset, signal); }
         catch (error) { errors.push(error); }
       }
     }));
-    await writeJsonAtomic(this.indexPath, this.index);
-    if (errors.length) throw new AggregateError(errors, errors.map(error => error.message).join("; "));
+    if (errors.length) {
+      await writeJsonAtomic(this.indexPath, this.index);
+      throw new AggregateError(errors, errors.map(error => error.message).join("; "));
+    }
     const next = { latest: latest.data.tag_name, updatedAt: new Date().toISOString(), releases };
     await writeJsonAtomic(this.manifestPath, next);
-    this.manifest = next;
+    this.#setManifest(next);
+
+    // 仅在新清单成功发布后清理旧版/被替换的孤儿文件与缓存索引，避免磁盘持续膨胀。
+    const activeFiles = new Set(jobs.map(job => this.filename(job.tag, job.asset)));
+    const activeKeys = new Set(jobs.map(job => `${job.tag}/${job.asset.name}/${job.asset.digest}`));
+    for (const key of Object.keys(this.index)) {
+      if (!activeKeys.has(key)) delete this.index[key];
+    }
+    for (const file of this.verified.keys()) {
+      if (!activeFiles.has(file)) this.verified.delete(file);
+    }
+    await writeJsonAtomic(this.indexPath, this.index);
+    await pruneUnreferencedAssets(this.dataDir, activeFiles);
+
     this.logger.log(`Release cache ready: ${releases.length} releases, ${jobs.length} assets; latest ${next.latest}`);
   }
 
   async getDownload(tag, name) {
-    const release = this.manifest?.releases.find(row => row.tag_name === tag);
-    const asset = release?.assets.find(row => row.name === name);
-    if (!asset || !(await this.verifyFile(tag, asset))) return null;
-    return { asset, filename: this.filename(tag, asset), url: localDownloadUrl(tag, name) };
+    const found = this.assetMap.get(`${tag}\0${name}`);
+    if (!found) return null;
+    const info = await this.#verifyFileStat(tag, found.asset);
+    if (!info) return null;
+    return { asset: found.asset, filename: found.filename, info, url: localDownloadUrl(tag, name) };
   }
 }

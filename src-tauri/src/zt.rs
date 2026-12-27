@@ -1,50 +1,72 @@
 //! 东方财富涨停池：按连板数构成涨停天梯。
 
-use crate::format::{format_fund_amount, format_price, format_signed_percent, json_to_optional_float};
+use crate::format::{
+    format_fund_amount, format_price, format_signed_percent, json_to_optional_float, shanghai_today,
+};
 use crate::http::{self, USER_AGENT};
 use crate::types::StockRow;
-use chrono::{Days, Local};
+use chrono::{Datelike, Days, Weekday};
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const ZT_URL: &str = "https://push2ex.eastmoney.com/getTopicZTPool";
 const ZT_UT: &str = "7eea3edcaed734bea9cbfc24409ed989";
+const POOL_PAGE_SIZE: usize = 500;
+const MAX_POOL_PAGES: usize = 10;
 
 pub fn format_hhmmss(value: &Value) -> String {
-    let raw = match value {
-        Value::Number(n) => n.as_i64().unwrap_or(0).to_string(),
-        Value::String(s) => s.trim().to_string(),
-        _ => String::new(),
+    let parsed: Option<u32> = match value {
+        Value::Number(n) => n.as_u64().and_then(|v| u32::try_from(v).ok()),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                let digits: String = trimmed.chars().filter(|ch| *ch != ':').collect();
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    None
+                } else {
+                    digits.parse::<u32>().ok()
+                }
+            }
+        }
+        _ => None,
     };
-    if raw.is_empty() || raw == "0" {
+    let Some(num) = parsed.filter(|n| *n > 0) else {
+        return String::new();
+    };
+    let hh = num / 10_000;
+    let mm = (num / 100) % 100;
+    let ss = num % 100;
+    if hh >= 24 || mm >= 60 || ss >= 60 {
         return String::new();
     }
-    let padded = format!("{raw:0>6}");
-    if padded.len() < 6 {
-        return raw;
-    }
-    format!("{}:{}:{}", &padded[0..2], &padded[2..4], &padded[4..6])
+    format!("{hh:02}:{mm:02}:{ss:02}")
 }
 
-fn price_from_pool(value: &Value) -> Option<f64> {
-    let n = json_to_optional_float(value)?;
-    if n.abs() >= 1000.0 {
-        Some(n / 1000.0)
-    } else if n.abs() >= 100.0 {
-        Some(n / 100.0)
-    } else {
-        Some(n)
+pub(crate) fn price_from_pool(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                (i > 0).then_some(i as f64 / 1000.0)
+            } else {
+                n.as_f64().filter(|v| v.is_finite() && *v > 0.0)
+            }
+        }
+        Value::String(_) => json_to_optional_float(value).filter(|v| *v > 0.0),
+        _ => None,
     }
 }
 
 fn zttj_text(value: &Value) -> String {
     let days = value
         .get("days")
-        .and_then(|v| json_to_optional_float(v))
+        .and_then(json_to_optional_float)
         .map(|n| n as i64);
     let ct = value
         .get("ct")
-        .and_then(|v| json_to_optional_float(v))
+        .and_then(json_to_optional_float)
         .map(|n| n as i64);
     match (days, ct) {
         (Some(d), Some(c)) => format!("{d}天{c}板"),
@@ -88,55 +110,76 @@ pub fn row_from_pool_item(item: &Value, index: usize) -> Option<StockRow> {
 }
 
 #[allow(dead_code)]
-pub(crate) fn fetch_pool(date: &str) -> Result<Vec<Value>, String> {
-    let query = [
-        ("ut", ZT_UT.to_string()),
-        ("dpt", "wz.ztzt".into()),
-        ("Pageindex", "0".into()),
-        ("pagesize", "500".into()),
-        ("sort", "lbc:desc".into()),
-        ("date", date.to_string()),
-    ];
+pub(crate) fn fetch_pool(date: &str, cancel: Option<&AtomicBool>) -> Result<Vec<Value>, String> {
     let headers = [
         ("User-Agent", USER_AGENT),
         ("Referer", "https://quote.eastmoney.com/ztb/detail"),
     ];
     let timeout = Duration::from_secs(15);
-    let mut last = String::new();
-    for trust_env in [true, false] {
-        match http::get_json(ZT_URL, &query, &headers, timeout, trust_env) {
-            Ok(payload) => {
-                let data = payload.get("data");
-                if data.map(Value::is_null).unwrap_or(true) {
-                    return Ok(Vec::new());
-                }
-                let pool = data
-                    .and_then(|d| d.get("pool"))
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                return Ok(pool);
+    let mut all = Vec::new();
+    for page_index in 0..MAX_POOL_PAGES {
+        if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
+            return Err("已取消".into());
+        }
+        let query = [
+            ("ut", ZT_UT.to_string()),
+            ("dpt", "wz.ztzt".into()),
+            ("Pageindex", page_index.to_string()),
+            ("pagesize", POOL_PAGE_SIZE.to_string()),
+            ("sort", "lbc:desc".into()),
+            ("date", date.to_string()),
+        ];
+        let mut last = String::new();
+        let mut page_payload = None;
+        for &trust_env in http::trust_env_candidates() {
+            if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
+                return Err("已取消".into());
             }
-            Err(err) => last = err,
+            match http::get_json(ZT_URL, &query, &headers, timeout, trust_env) {
+                Ok(payload) => {
+                    page_payload = Some(payload);
+                    break;
+                }
+                Err(err) => last = err,
+            }
+        }
+        let Some(mut payload) = page_payload else {
+            return Err(last);
+        };
+        let Some(data) = payload.get_mut("data").filter(|d| !d.is_null()) else {
+            break;
+        };
+        let total = data.get("tc").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let items = match data.get_mut("pool").map(Value::take) {
+            Some(Value::Array(arr)) => arr,
+            _ => Vec::new(),
+        };
+        let count = items.len();
+        all.extend(items);
+        if count < POOL_PAGE_SIZE || (total > 0 && all.len() >= total) {
+            break;
         }
     }
-    Err(last)
+    Ok(all)
 }
 
 #[allow(dead_code)]
 pub fn fetch_recent_pool(on_progress: impl Fn(&str)) -> Result<(Vec<Value>, String), String> {
-    let mut date = Local::now().date_naive();
+    let mut date = shanghai_today();
     let mut last_err = String::new();
-    for offset in 0..10 {
+    for offset in 0..14 {
         if offset > 0 {
             date = date.checked_sub_days(Days::new(1)).unwrap_or(date);
         }
+        if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+            continue;
+        }
         let stamp = date.format("%Y%m%d").to_string();
         on_progress(&format!("正在抓取涨停池 {stamp}"));
-        match fetch_pool(&stamp) {
+        match fetch_pool(&stamp, None).or_else(|_| fetch_pool(&stamp, None)) {
             Ok(pool) if !pool.is_empty() => return Ok((pool, stamp)),
             Ok(_) => last_err = format!("{stamp} 无涨停数据"),
-            Err(err) => last_err = err,
+            Err(err) => return Err(err),
         }
     }
     Err(if last_err.is_empty() {
@@ -217,5 +260,24 @@ mod tests {
         assert!(is_auction_seal(&json!(91500)));
         assert!(!is_auction_seal(&json!(93000)));
         assert!(!is_auction_seal(&json!(0)));
+    }
+
+    #[test]
+    fn price_from_pool_distinguishes_milli_yuan_integers_and_float_yuan() {
+        assert!((price_from_pool(&json!(850)).unwrap() - 0.85).abs() < 1e-6);
+        assert!((price_from_pool(&json!(17530)).unwrap() - 17.53).abs() < 1e-6);
+        assert!((price_from_pool(&json!(150.5)).unwrap() - 150.5).abs() < 1e-6);
+        assert_eq!(price_from_pool(&json!(0)), None);
+        assert_eq!(price_from_pool(&json!(-500)), None);
+    }
+
+    #[test]
+    fn format_hhmmss_handles_utf8_and_malformed_inputs_without_panic() {
+        assert_eq!(format_hhmmss(&json!("未知")), "");
+        assert_eq!(format_hhmmss(&json!("-1")), "");
+        assert_eq!(format_hhmmss(&json!("09:25:00")), "09:25:00");
+        assert_eq!(format_hhmmss(&json!("999999")), "");
+        assert_eq!(format_hhmmss(&json!(259999)), "");
+        assert_eq!(format_hhmmss(&json!(925)), "00:09:25");
     }
 }

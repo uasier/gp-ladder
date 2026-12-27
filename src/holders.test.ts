@@ -89,4 +89,25 @@ describe("shareholder count cache", () => {
     await cache.load("600000")
     expect(calls).toBe(2)
   })
+
+  it("does not populate cache with a stale result cleared while in flight", async () => {
+    let calls = 0
+    let resolveFirst!: (value: HolderCount) => void
+    const cache = createHolderCache(async (code) => {
+      calls += 1
+      if (calls === 1) {
+        return new Promise<HolderCount>((resolve) => {
+          resolveFirst = resolve
+        })
+      }
+      return sample({ code, holders: 99999 })
+    })
+    const firstPromise = cache.load("600000")
+    cache.clear("600000")
+    resolveFirst(sample({ code: "600000", holders: 11111 }))
+    expect((await firstPromise).holders).toBe(11111)
+    const fresh = await cache.load("600000")
+    expect(fresh.holders).toBe(99999)
+    expect(calls).toBe(2)
+  })
 })

@@ -1,9 +1,12 @@
 //! DeepSeek Chat Completions：个股分析与评分。
 
+use crate::http;
 use crate::settings::AppSettings;
 use crate::types::StockRow;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
@@ -112,7 +115,7 @@ pub const DEFAULT_JJZT_SCORE_PROMPT: &str = r#"你是「昨涨停、今开 2%–
 规则：
 - 今开 3%–6%、量能承接好、低位首板次日，可以 70 以上。
 - 今开靠近 8%、高位连板次日、散户大幅流入，低于 60。
-- 开盘后迅速回落、量能萎销，低于 50。
+- 开盘后迅速回落、量能萎缩，低于 50。
 - reason 不超过 28 字。
 
 只输出 JSON：
@@ -222,9 +225,11 @@ pub fn fill_stock_prompt(template: &str, name: &str, code: &str) -> String {
     } else {
         trimmed
     };
+    let name_trimmed = name.trim();
+    let code_trimmed = code.trim();
     let mut out = source
-        .replace("{name}", name.trim())
-        .replace("{code}", code.trim())
+        .replace("{name}", name_trimmed)
+        .replace("{code}", code_trimmed)
         .replace("{stock}", &label);
     if out.contains("【股票名称/代码：______】") {
         out = out.replace(
@@ -233,8 +238,12 @@ pub fn fill_stock_prompt(template: &str, name: &str, code: &str) -> String {
         );
     } else if out.contains("______") {
         out = out.replacen("______", &label, 1);
-    } else if !out.contains(name.trim()) && !out.contains(code.trim()) {
-        out = format!("股票名称/代码：{label}\n\n{out}");
+    } else {
+        let has_name = !name_trimmed.is_empty() && out.contains(name_trimmed);
+        let has_code = !code_trimmed.is_empty() && out.contains(code_trimmed);
+        if !has_name && !has_code {
+            out = format!("股票名称/代码：{label}\n\n{out}");
+        }
     }
     out
 }
@@ -266,7 +275,8 @@ pub fn append_facts(prompt: &str, facts: &StockRow) -> String {
 
 pub fn parse_score_payload(text: &str) -> ScoreCard {
     let trimmed = text.trim();
-    let json_slice = extract_json_object(trimmed).unwrap_or(trimmed);
+    let json_slice = extract_json_object_matching(trimmed, |v| v.get("score").is_some())
+        .unwrap_or(trimmed);
     if let Ok(value) = serde_json::from_str::<Value>(json_slice) {
         return score_from_value(&value);
     }
@@ -282,7 +292,40 @@ pub fn parse_score_payload(text: &str) -> ScoreCard {
     }
 }
 
-fn extract_json_object(text: &str) -> Option<&str> {
+pub(crate) fn extract_json_object_matching(
+    text: &str,
+    pred: impl Fn(&Value) -> bool,
+) -> Option<&str> {
+    let mut fallback: Option<&str> = None;
+    // 优先提取 ```json ... ``` 或 ``` ... ``` 代码块里的 JSON 对象（兼容单行围栏）
+    let mut rest = text;
+    while let Some(fence_pos) = rest.find("```") {
+        let after = &rest[fence_pos + 3..];
+        let Some(end_fence) = after.find("```") else {
+            break;
+        };
+        let raw_block = &after[..end_fence];
+        let block = if let Some(nl) = raw_block.find('\n') {
+            raw_block[nl + 1..].trim()
+        } else {
+            raw_block.trim()
+        };
+        if let Some(matched) = scan_balanced_json(block, &pred) {
+            return Some(matched);
+        } else if fallback.is_none() {
+            fallback = find_first_balanced_json(block);
+        }
+        rest = &after[end_fence + 3..];
+    }
+    if let Some(matched) = scan_balanced_json(text, &pred) {
+        return Some(matched);
+    }
+    if fallback.is_some() {
+        return fallback;
+    }
+    if let Some(obj) = find_first_balanced_json(text) {
+        return Some(obj);
+    }
     let start = text.find('{')?;
     let end = text.rfind('}')?;
     if end <= start {
@@ -291,13 +334,91 @@ fn extract_json_object(text: &str) -> Option<&str> {
     Some(&text[start..=end])
 }
 
+fn find_first_balanced_json(text: &str) -> Option<&str> {
+    scan_balanced_json(text, &|_| true)
+}
+
+/// 单遍线性扫描平衡 `{...}` JSON 对象，避免 O(N²) 回退。
+fn scan_balanced_json<'a>(
+    text: &'a str,
+    pred: &impl Fn(&Value) -> bool,
+) -> Option<&'a str> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            let start = i;
+            let mut depth = 0usize;
+            let mut in_string = false;
+            let mut escaped = false;
+            let mut j = i;
+            let mut closed_at = None;
+            while j < bytes.len() {
+                let b = bytes[j];
+                if in_string {
+                    if escaped {
+                        escaped = false;
+                    } else if b == b'\\' {
+                        escaped = true;
+                    } else if b == b'"' {
+                        in_string = false;
+                    }
+                } else {
+                    match b {
+                        b'"' => in_string = true,
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                closed_at = Some(j);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                j += 1;
+            }
+            if let Some(end) = closed_at {
+                let candidate = &text[start..=end];
+                if let Ok(parsed) = serde_json::from_str::<Value>(candidate) {
+                    if pred(&parsed) {
+                        return Some(candidate);
+                    }
+                    i = end + 1;
+                    continue;
+                }
+                // 外层 `{...}` 非合法 JSON（如中文文本中套 JSON），推进到下一个字节继续找内层
+            } else {
+                // 未闭合的 `{` 到文末，后续内层仍可能闭合，但跳到下一 `{`
+                if let Some(rel) = text[start + 1..].find('{') {
+                    i = start + 1 + rel;
+                    continue;
+                }
+                break;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 fn score_from_value(value: &Value) -> ScoreCard {
     let score = value
         .get("score")
         .and_then(|v| {
             v.as_u64()
-                .or_else(|| v.as_f64().map(|n| n.round() as u64))
-                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()).map(|n| n.round() as u64))
+                .or_else(|| {
+                    v.as_f64()
+                        .filter(|n| n.is_finite() && *n >= 0.0)
+                        .map(|n| n.round() as u64)
+                })
+                .or_else(|| {
+                    v.as_str()
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .filter(|n| n.is_finite() && *n >= 0.0)
+                        .map(|n| n.round() as u64)
+                })
         })
         .map(|n| n.min(100) as u8);
     let label = value
@@ -322,7 +443,10 @@ fn score_from_value(value: &Value) -> ScoreCard {
 struct RegexScore;
 impl RegexScore {
     fn find(text: &str) -> Option<u8> {
-        let re = regex::Regex::new(r"(?i)(?:score|评分)\s*[:：]?\s*(\d{1,3})").ok()?;
+        static RE: OnceLock<Regex> = OnceLock::new();
+        let re = RE.get_or_init(|| {
+            Regex::new(r"(?i)(?:score|评分)\s*[:：]?\s*(\d{1,3})").expect("score regex")
+        });
         let cap = re.captures(text)?;
         cap.get(1)?
             .as_str()
@@ -401,8 +525,20 @@ pub fn analyze_stock(settings: &AppSettings, req: AnalyzeRequest) -> Result<Anal
     );
     let analysis = chat_completion(&base, key, &model, &analysis_user, Duration::from_secs(120))?;
     let score_user = fill_score_prompt(score_template, &name, &code, &analysis);
-    let score_raw = chat_completion(&base, key, &model, &score_user, Duration::from_secs(60))
-        .unwrap_or_default();
+    let score_raw = match chat_completion_with_system(
+        &base,
+        key,
+        &model,
+        "你是严格的短线交易评分器。只输出合法 JSON 对象，字段包含 score、label、reason，禁止额外解释或 Markdown 包装。",
+        &score_user,
+        Duration::from_secs(60),
+    ) {
+        Ok(raw) => raw,
+        Err(err) => {
+            crate::applog::warn("deepseek", format!("评分调用失败 {code}: {err}"));
+            String::new()
+        }
+    };
     let card = parse_score_payload(&score_raw);
     crate::applog::info(
         "deepseek",
@@ -439,6 +575,55 @@ fn chat_completion(
     )
 }
 
+pub(crate) fn validate_base_url(base: &str) -> Result<(), String> {
+    if base.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err("DeepSeek Base URL 必须以 http:// 或 https:// 开头".into());
+    }
+    let after_scheme = base
+        .strip_prefix("https://")
+        .or_else(|| base.strip_prefix("http://"));
+    if after_scheme.is_none_or(|rest| rest.is_empty() || rest.starts_with('/')) {
+        return Err("DeepSeek Base URL 必须以 http:// 或 https:// 开头并包含主机名".into());
+    }
+    let parsed = reqwest::Url::parse(base)
+        .map_err(|_| "DeepSeek Base URL 格式无效".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("DeepSeek Base URL 必须以 http:// 或 https:// 开头".into());
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err("DeepSeek Base URL 缺少主机名".into());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("DeepSeek Base URL 不能包含查询参数或片段".into());
+    }
+    Ok(())
+}
+
+fn retry_delay_from_headers(response: &reqwest::blocking::Response) -> Duration {
+    if let Some(val) = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+    {
+        return Duration::from_secs(val.clamp(1, 5));
+    }
+    Duration::from_millis(1500)
+}
+
+#[derive(Serialize)]
+struct ChatMsg<'a> {
+    role: &'static str,
+    content: &'a str,
+}
+
+#[derive(Serialize)]
+struct ChatBody<'a> {
+    model: &'a str,
+    messages: [ChatMsg<'a>; 2],
+    temperature: f32,
+}
+
 pub(crate) fn chat_completion_with_system(
     base: &str,
     api_key: &str,
@@ -447,37 +632,58 @@ pub(crate) fn chat_completion_with_system(
     user_content: &str,
     timeout: Duration,
 ) -> Result<String, String> {
+    validate_base_url(base)?;
     let url = format!("{base}/chat/completions");
-    let client = reqwest::blocking::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
-    let body = json!({
-        "model": model,
-        "messages": [
-            {
-                "role": "system",
-                "content": system_content
+    let client = http::client(true)?;
+    let body = ChatBody {
+        model,
+        messages: [
+            ChatMsg {
+                role: "system",
+                content: system_content,
             },
-            {"role": "user", "content": user_content}
+            ChatMsg {
+                role: "user",
+                content: user_content,
+            },
         ],
-        "temperature": 0.2,
-    });
-    let response = client
-        .post(&url)
-        .bearer_auth(api_key)
-        .header("content-type", "application/json")
-        .json(&body)
-        .send()
-        .map_err(|e| format!("请求 DeepSeek 失败: {e}"))?;
-    let status = response.status();
-    let text = response.text().map_err(|e| format!("读取 DeepSeek 响应失败: {e}"))?;
-    if !status.is_success() {
-        return Err(format_api_error(status.as_u16(), &text));
+        temperature: 0.2,
+    };
+    let mut attempt = 0u8;
+    loop {
+        attempt += 1;
+        let send = client
+            .post(&url)
+            .timeout(timeout)
+            .bearer_auth(api_key)
+            .header("content-type", "application/json")
+            .json(&body)
+            .send();
+        let response = match send {
+            Ok(resp) => resp,
+            Err(err) if attempt < 2 && (err.is_timeout() || err.is_connect()) => {
+                std::thread::sleep(Duration::from_millis(1200));
+                continue;
+            }
+            Err(err) => return Err(format!("请求 DeepSeek 失败: {}", err.without_url())),
+        };
+        let status = response.status();
+        let retryable = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504);
+        if retryable && attempt < 2 {
+            let delay = retry_delay_from_headers(&response);
+            drop(response);
+            std::thread::sleep(delay);
+            continue;
+        }
+        let bytes = http::read_bounded(response)?;
+        if !status.is_success() {
+            let text = String::from_utf8_lossy(&bytes);
+            return Err(format_api_error(status.as_u16(), &text));
+        }
+        let payload: Value =
+            serde_json::from_slice(&bytes).map_err(|e| format!("DeepSeek 返回不是 JSON: {e}"))?;
+        return extract_message_content(&payload).ok_or_else(|| "DeepSeek 未返回文本内容".into());
     }
-    let payload: Value =
-        serde_json::from_str(&text).map_err(|e| format!("DeepSeek 返回不是 JSON: {e}"))?;
-    extract_message_content(&payload).ok_or_else(|| "DeepSeek 未返回文本内容".into())
 }
 
 fn format_api_error(status: u16, text: &str) -> String {
@@ -541,6 +747,7 @@ pub fn test_connection(api_key: &str, base_url: &str, model: &str) -> Result<Str
     } else {
         base_url.trim().trim_end_matches('/')
     };
+    validate_base_url(base)?;
     let m = if model.trim().is_empty() {
         DEFAULT_MODEL
     } else {
@@ -548,10 +755,7 @@ pub fn test_connection(api_key: &str, base_url: &str, model: &str) -> Result<Str
     };
     let start = std::time::Instant::now();
     let url = format!("{base}/chat/completions");
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+    let client = http::client(true)?;
     let body = json!({
         "model": m,
         "messages": [
@@ -561,15 +765,22 @@ pub fn test_connection(api_key: &str, base_url: &str, model: &str) -> Result<Str
     });
     let res = client
         .post(&url)
+        .timeout(Duration::from_secs(12))
         .bearer_auth(key)
         .header("content-type", "application/json")
         .json(&body)
         .send()
-        .map_err(|e| format!("请求失败: {e}"))?;
+        .map_err(|e| format!("请求失败: {}", e.without_url()))?;
     let status = res.status();
-    let text = res.text().unwrap_or_default();
+    let bytes = http::read_bounded(res)?;
+    let text = String::from_utf8_lossy(&bytes);
     if !status.is_success() {
         return Err(format_api_error(status.as_u16(), &text));
+    }
+    let payload: Value = serde_json::from_str(&text)
+        .map_err(|_| "接口返回了非 JSON 内容，请检查 Base URL 是否指向兼容 Chat Completions 接口".to_string())?;
+    if payload.get("choices").is_none() {
+        return Err("接口返回缺少 choices 字段，请检查 Base URL 配置".into());
     }
     let elapsed = start.elapsed().as_millis();
     Ok(format!("连通测试成功！模型 {m} 响应正常，延迟约 {elapsed}ms"))
@@ -618,5 +829,48 @@ mod tests {
     fn parse_score_plain_text() {
         let card = parse_score_payload("综合评分：65 分，建议谨慎。");
         assert_eq!(card.score, Some(65));
+    }
+
+    #[test]
+    fn fill_stock_prompt_appends_code_when_name_is_empty() {
+        let out = fill_stock_prompt("请分析当前标的", "", "000001");
+        assert_eq!(out, "股票名称/代码：000001\n\n请分析当前标的");
+    }
+
+    #[test]
+    fn extract_json_object_handles_surrounding_braces_and_fences() {
+        let raw = "说明：{前置注释}\n```json\n{\"score\": 82, \"label\": \"观察\", \"reason\": \"量价配合\"}\n```\n备注：{风险提示}";
+        let card = parse_score_payload(raw);
+        assert_eq!(card.score, Some(82));
+        assert_eq!(card.label.as_deref(), Some("观察"));
+        assert_eq!(card.reason.as_deref(), Some("量价配合"));
+
+        let neg = parse_score_payload(r#"{"score": -10, "label": "回避"}"#);
+        assert_eq!(neg.score, None);
+    }
+
+    #[test]
+    fn validate_base_url_rejects_non_http() {
+        assert!(validate_base_url("https://api.deepseek.com").is_ok());
+        assert!(validate_base_url("http://127.0.0.1:8080/v1").is_ok());
+        assert!(validate_base_url("ftp://example.com").is_err());
+        assert!(validate_base_url("api.deepseek.com").is_err());
+        assert!(validate_base_url("https://api.deepseek.com\nfoo").is_err());
+        assert!(validate_base_url("https://api.deepseek.com?key=1").is_err());
+        assert!(validate_base_url("https://api.deepseek.com#frag").is_err());
+        assert!(validate_base_url("https:///v1").is_err());
+    }
+
+    #[test]
+    fn parse_score_handles_single_line_fence_and_skips_unrelated_json() {
+        let single_line = "```json {\"score\": 91, \"label\": \"强势\", \"reason\": \"量价齐升\"} ```";
+        let card = parse_score_payload(single_line);
+        assert_eq!(card.score, Some(91));
+        assert_eq!(card.label.as_deref(), Some("强势"));
+
+        let multi = r#"前置 {"meta": "info"} 结论 {"score": 77, "label": "观察", "reason": "趋势良好"}"#;
+        let card2 = parse_score_payload(multi);
+        assert_eq!(card2.score, Some(77));
+        assert_eq!(card2.label.as_deref(), Some("观察"));
     }
 }

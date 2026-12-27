@@ -4,6 +4,7 @@ import {
   applyReasonPreset,
   blankDraft,
   changeSinceAdded,
+  countWatchAlerts,
   draftFromStock,
   draftToInput,
   entryToDraft,
@@ -12,11 +13,13 @@ import {
   formatSignedPct,
   isValidDate,
   isWatchCode,
+  parseBatchWatchCodes,
   parsePriceInput,
   parseWatchSort,
   sortWatchEntries,
   sourceLabel,
   validateWatchDraft,
+  watchAlertStatus,
   watchEntryToRow,
   type WatchEntry,
   type WatchQuote,
@@ -172,5 +175,37 @@ describe("watchlist quote details", () => {
     expect(row["涨停统计"]).toBe("8天2板")
     expect(row["连板天数"]).toBe("")
     expect(formatAmount(1.5e4)).toBe("1.50万")
+  })
+
+  it("preserves 4-decimal addedPrice in entryToDraft and leaves 现价 blank when live quote is missing", () => {
+    const subYuan = entry({ code: "510300", addedPrice: 1.2345 })
+    expect(entryToDraft(subYuan).addedPrice).toBe("1.2345")
+    const noQuoteRow = watchEntryToRow(subYuan, null)
+    expect(noQuoteRow["现价"]).toBe("")
+  })
+
+  it("validates target/stop price alerts, evaluates alert triggers, and parses batch codes", () => {
+    expect(validateWatchDraft(draft({ targetPrice: "1800", stopPrice: "1600", group: "核心龙头" }), today)).toBeNull()
+    expect(validateWatchDraft(draft({ targetPrice: "1600", stopPrice: "1600" }), today)).toBe("止损价需低于目标价")
+    expect(validateWatchDraft(draft({ targetPrice: "abc" }), today)).toMatch(/目标价/)
+    expect(draftToInput(draft({ targetPrice: "1800.5", stopPrice: "1550", group: "核心龙头" }))).toMatchObject({
+      group: "核心龙头",
+      targetPrice: 1800.5,
+      stopPrice: 1550,
+    })
+
+    const hitTarget = entry({ code: "600519", targetPrice: 1650, stopPrice: 1400 })
+    const hitStop = entry({ code: "000001", targetPrice: 15, stopPrice: 9.5 })
+    const live: Record<string, WatchQuote> = {
+      "600519": { code: "600519", name: "贵州茅台", price: 1660, changePct: 1, quoteAt: "2026-10-20 14:00:00" },
+      "000001": { code: "000001", name: "平安银行", price: 9.2, changePct: -2, quoteAt: "2026-10-20 14:00:00" },
+    }
+    expect(watchAlertStatus(hitTarget, live["600519"])).toBe("hit-target")
+    expect(watchAlertStatus(hitStop, live["000001"])).toBe("hit-stop")
+    expect(countWatchAlerts([hitTarget, hitStop], live)).toEqual({ total: 2, target: 1, stop: 1 })
+
+    expect(
+      parseBatchWatchCodes("sh600519 贵州茅台, 000001.SZ\n300750; 111111 12.345678 600519 (920001)"),
+    ).toEqual(["600519", "000001", "300750", "920001"])
   })
 })

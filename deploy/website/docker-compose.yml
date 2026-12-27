@@ -11,10 +11,15 @@ services:
       PORT: "40500"
       SITE_ROOT: /app/.site-dist
       SITE_DATA: /data
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
     volumes:
       - ./current:/app:ro
       - ./data:/data
     read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     tmpfs:
       - /tmp
     restart: unless-stopped
@@ -24,11 +29,11 @@ services:
           "CMD",
           "node",
           "-e",
-          "fetch('http://127.0.0.1:40500/healthz').then(async r=>process.exit(r.ok && (await r.json()).assetsReady ? 0 : 1)).catch(()=>process.exit(1))",
+          "fetch('http://127.0.0.1:40500/healthz',{signal:AbortSignal.timeout(4000)}).then(async r=>process.exit(r.ok && (await r.json()).assetsReady ? 0 : 1)).catch(()=>process.exit(1))",
         ]
       interval: 30s
       timeout: 5s
-      start_period: 10s
+      start_period: 30s
       retries: 3
     logging:
       driver: json-file
@@ -39,9 +44,13 @@ services:
     image: nginx:alpine
     container_name: gp-website-tls
     network_mode: host
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
       - ./tls:/etc/nginx/tls:ro
+    tmpfs:
+      - /var/cache/nginx
     restart: unless-stopped
     depends_on:
       website:

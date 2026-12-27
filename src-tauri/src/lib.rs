@@ -6,6 +6,7 @@ mod deepseek;
 mod enrich;
 mod export;
 mod format;
+mod fsutil;
 mod highlight;
 mod holders;
 mod http;
@@ -53,11 +54,6 @@ fn refresh_emitter(app: tauri::AppHandle) -> refresh::RefreshEmit {
         if let Err(e) = app.emit("refresh-event", event) {
             applog::error("refresh", format!("emit(app) 失败: {e}"));
         }
-        if let Some(win) = app.get_webview_window("main") {
-            if let Err(e) = win.emit("refresh-event", event) {
-                applog::error("refresh", format!("emit(main) 失败: {e}"));
-            }
-        }
     })
 }
 
@@ -70,14 +66,15 @@ fn log_emitter(app: tauri::AppHandle) -> applog::LogEmit {
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-fn get_snapshot(
-    state: tauri::State<Arc<RefreshState>>,
-    settings: tauri::State<SettingsState>,
+async fn get_snapshot(
+    state: tauri::State<'_, Arc<RefreshState>>,
+    settings: tauri::State<'_, Arc<SettingsState>>,
     board: Option<String>,
-) -> Result<types::Snapshot, String> {
+) -> Result<Arc<types::Snapshot>, String> {
     let cfg = settings.get()?;
+    let refresh = Arc::clone(&state);
     let kind = board::BoardKind::parse(board.as_deref());
-    Ok(refresh::load_ladder(state.as_ref(), &cfg, kind))
+    block_in(move || Ok(refresh::load_ladder(refresh.as_ref(), &cfg, kind))).await
 }
 
 #[cfg(feature = "desktop")]
@@ -85,7 +82,7 @@ fn get_snapshot(
 fn start_refresh(
     app: tauri::AppHandle,
     state: tauri::State<Arc<RefreshState>>,
-    settings: tauri::State<SettingsState>,
+    settings: tauri::State<Arc<SettingsState>>,
     board: Option<String>,
 ) -> Result<(), String> {
     let kind = board::BoardKind::parse(board.as_deref());
@@ -114,87 +111,137 @@ fn get_refresh_snapshot(state: tauri::State<Arc<RefreshState>>) -> refresh::Refr
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-fn probe_runtime(settings: tauri::State<SettingsState>) -> Result<settings::SettingsView, String> {
-    Ok(settings::view(&settings.get()?))
+fn probe_runtime(
+    settings: tauri::State<Arc<SettingsState>>,
+) -> Result<settings::SettingsView, String> {
+    Ok(settings::view(settings.get()?.as_ref()))
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-fn get_settings(settings: tauri::State<SettingsState>) -> Result<settings::SettingsView, String> {
-    Ok(settings::view(&settings.get()?))
+fn get_settings(
+    settings: tauri::State<Arc<SettingsState>>,
+) -> Result<settings::SettingsView, String> {
+    Ok(settings::view(settings.get()?.as_ref()))
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-fn save_settings(
+async fn save_settings(
     app: tauri::AppHandle,
-    settings: tauri::State<SettingsState>,
+    settings: tauri::State<'_, Arc<SettingsState>>,
     patch: SettingsPatch,
 ) -> Result<settings::SettingsView, String> {
-    let current = settings.get()?;
-    let next = settings::apply_patch(&current, patch);
-    settings::save(&app, &next)?;
-    settings.replace(next.clone())?;
-    applog::info(
-        "settings",
-        format!(
-            "已保存设置  max_pages={}  deepseek={}",
-            next.max_pages,
-            if next.deepseek_api_key.trim().is_empty() {
-                "未配置"
-            } else {
-                "已配置"
-            }
-        ),
-    );
-    Ok(settings::view(&next))
+    let path = settings::config_path(&app)?;
+    let state = Arc::clone(&settings);
+    block_in(move || {
+        let next = state.update_and_save(&path, patch)?;
+        applog::info(
+            "settings",
+            format!(
+                "已保存设置  max_pages={}  deepseek={}",
+                next.max_pages,
+                if next.deepseek_api_key.trim().is_empty() {
+                    "未配置"
+                } else {
+                    "已配置"
+                }
+            ),
+        );
+        Ok(settings::view(&next))
+    })
+    .await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-fn get_watchlist(
-    store: tauri::State<watchlist::WatchlistStore>,
+async fn get_watchlist(
+    store: tauri::State<'_, Arc<watchlist::WatchlistStore>>,
 ) -> Result<watchlist::WatchlistView, String> {
-    store.list()
+    let store = Arc::clone(&store);
+    block_in(move || store.list()).await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-fn add_watchlist(
-    store: tauri::State<watchlist::WatchlistStore>,
+async fn add_watchlist(
+    store: tauri::State<'_, Arc<watchlist::WatchlistStore>>,
     input: watchlist::AddWatchInput,
 ) -> Result<watchlist::WatchlistView, String> {
-    store.add(input)
+    let store = Arc::clone(&store);
+    block_in(move || store.add(input)).await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-fn update_watchlist(
-    store: tauri::State<watchlist::WatchlistStore>,
+async fn update_watchlist(
+    store: tauri::State<'_, Arc<watchlist::WatchlistStore>>,
     input: watchlist::UpdateWatchInput,
 ) -> Result<watchlist::WatchlistView, String> {
-    store.update(input)
+    let store = Arc::clone(&store);
+    block_in(move || store.update(input)).await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-fn remove_watchlist(
-    store: tauri::State<watchlist::WatchlistStore>,
+async fn remove_watchlist(
+    store: tauri::State<'_, Arc<watchlist::WatchlistStore>>,
     code: String,
 ) -> Result<watchlist::WatchlistView, String> {
-    store.remove(&code)
+    let store = Arc::clone(&store);
+    block_in(move || store.remove(&code)).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn batch_add_watchlist(
+    store: tauri::State<'_, Arc<watchlist::WatchlistStore>>,
+    items: Vec<watchlist::AddWatchInput>,
+) -> Result<watchlist::BatchAddResult, String> {
+    let store = Arc::clone(&store);
+    block_in(move || store.batch_add(items)).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn batch_remove_watchlist(
+    store: tauri::State<'_, Arc<watchlist::WatchlistStore>>,
+    codes: Vec<String>,
+) -> Result<watchlist::WatchlistView, String> {
+    let store = Arc::clone(&store);
+    block_in(move || store.batch_remove(&codes)).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn batch_group_watchlist(
+    store: tauri::State<'_, Arc<watchlist::WatchlistStore>>,
+    codes: Vec<String>,
+    group: String,
+) -> Result<watchlist::WatchlistView, String> {
+    let store = Arc::clone(&store);
+    block_in(move || store.batch_update_group(&codes, &group)).await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 async fn refresh_watchlist_quotes(
-    store: tauri::State<'_, watchlist::WatchlistStore>,
+    store: tauri::State<'_, Arc<watchlist::WatchlistStore>>,
+    settings: tauri::State<'_, Arc<SettingsState>>,
     codes: Option<Vec<String>>,
 ) -> Result<Vec<quotes::CodeQuote>, String> {
-    let targets = store.quote_targets(codes.unwrap_or_default().as_slice())?;
-    let dir = store.market_db_dir();
+    let cfg = settings.get()?;
+    let store = Arc::clone(&store);
+    let requested = codes.unwrap_or_default();
+    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
     block_in(move || {
-        let mut quotes = quotes::fetch_code_quotes(&targets)?;
+        let targets = store.quote_targets(requested.as_slice())?;
+        let mut quotes = std::thread::scope(|scope| {
+            let preload = scope.spawn(|| market_db::preload_recent_days(&dir));
+            let res = quotes::fetch_code_quotes(&targets);
+            let _ = preload.join();
+            res
+        })?;
         quotes::attach_local_moves(&dir, &mut quotes);
         Ok(quotes)
     })
@@ -202,79 +249,153 @@ async fn refresh_watchlist_quotes(
 }
 
 #[cfg(feature = "desktop")]
-fn export_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    let dir = app
+fn export_dir_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app
         .path()
         .app_data_dir()
         .map_err(|e| format!("无法解析导出目录: {e}"))?
-        .join("exports");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建导出目录: {e}"))?;
-    Ok(dir)
+        .join("exports"))
 }
 
 #[cfg(feature = "desktop")]
-fn open_external(app: &tauri::AppHandle, target: &str) -> Result<(), String> {
+fn open_release_url(app: &tauri::AppHandle, target: &str) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let t = target.trim();
-    if t.is_empty() {
-        return Err("链接为空".into());
+    let validated = update::validate_release_url(target)?;
+    app.opener()
+        .open_url(&validated, None::<&str>)
+        .map_err(|e| format!("无法打开链接: {e}"))
+}
+
+#[cfg(feature = "desktop")]
+fn open_local_path(app: &tauri::AppHandle, target: &std::path::Path) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let t = target.to_string_lossy();
+    if t.trim().is_empty() {
+        return Err("路径为空".into());
     }
-    if t.starts_with("http://") || t.starts_with("https://") {
-        app.opener()
-            .open_url(t, None::<&str>)
-            .map_err(|e| format!("无法打开链接: {e}"))
-    } else {
-        app.opener()
-            .open_path(t, None::<&str>)
-            .map_err(|e| format!("无法打开: {e}"))
-    }
+    app.opener()
+        .open_path(t.as_ref(), None::<&str>)
+        .map_err(|e| format!("无法打开: {e}"))
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 async fn export_snapshot(
     app: tauri::AppHandle,
-    settings: tauri::State<'_, SettingsState>,
+    state: tauri::State<'_, Arc<RefreshState>>,
+    settings: tauri::State<'_, Arc<SettingsState>>,
     format: String,
     path: String,
     board: Option<String>,
 ) -> Result<types::ExportResult, String> {
     let cfg = settings.get()?;
+    let refresh = Arc::clone(&state);
     let kind = board::BoardKind::parse(board.as_deref());
-    let dest = crate::export::join_export_path(&export_dir(&app)?, &path)?;
-    block_in(move || crate::pipeline::export_snapshot(&cfg, kind, &format, &dest)).await
+    let dir = export_dir_path(&app)?;
+    block_in(move || {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建导出目录: {e}"))?;
+        #[cfg(mobile)]
+        let dest = crate::export::safe_web_export_path(&dir, &path)?;
+        #[cfg(not(mobile))]
+        let dest = crate::export::join_export_path(&dir, &path)?;
+        let snap = refresh::load_ladder(refresh.as_ref(), &cfg, kind);
+        crate::export::write_snapshot_file(&snap, &dest, &format)
+    })
+    .await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-fn save_watch_export(app: tauri::AppHandle, path: String, data_hex: String) -> Result<String, String> {
-    let bytes = crate::export::decode_hex(&data_hex)?;
-    let dest = crate::export::write_xlsx_export(&export_dir(&app)?, &path, &bytes)?;
-    Ok(dest.to_string_lossy().into_owned())
+async fn save_watch_export(
+    app: tauri::AppHandle,
+    path: String,
+    data_hex: String,
+) -> Result<String, String> {
+    let dir = export_dir_path(&app)?;
+    block_in(move || {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建导出目录: {e}"))?;
+        let bytes = crate::export::decode_hex(&data_hex)?;
+        #[cfg(mobile)]
+        let safe_path = crate::export::safe_web_export_path(&dir, &path)?;
+        #[cfg(mobile)]
+        let path_arg = safe_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("watch.xlsx")
+            .to_string();
+        #[cfg(not(mobile))]
+        let path_arg = path;
+        let dest = crate::export::write_xlsx_export(&dir, &path_arg, &bytes)?;
+        Ok(dest.to_string_lossy().into_owned())
+    })
+    .await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-async fn get_holder_count(code: String) -> Result<holders::HolderCountView, String> {
+async fn get_holder_count(code: String) -> Result<Arc<holders::HolderCountView>, String> {
     block_in(move || holders::lookup_holder_count(&code)).await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-async fn get_stock_character(code: String) -> Result<stock_character::CharacterView, String> {
+async fn get_stock_character(code: String) -> Result<Arc<stock_character::CharacterView>, String> {
     block_in(move || stock_character::lookup_stock_character(&code)).await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-async fn get_daily_quotes(date: String) -> Result<daily_quotes::DailyQuotes, String> {
+async fn get_stock_kline(
+    settings: tauri::State<'_, Arc<SettingsState>>,
+    code: String,
+    limit: Option<usize>,
+) -> Result<stock_character::StockKlineView, String> {
+    let cfg = settings.get()?;
+    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
+    let take = limit.unwrap_or(45);
+    block_in(move || {
+        match stock_character::lookup_stock_kline(&code, take) {
+            Ok(view) if !view.bars.is_empty() => Ok(view),
+            Ok(view) => Ok(market_db::local_kline_view(&dir, &code, take).unwrap_or(view)),
+            Err(err) => market_db::local_kline_view(&dir, &code, take).ok_or(err),
+        }
+    })
+    .await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn get_history_dates(
+    settings: tauri::State<'_, Arc<SettingsState>>,
+) -> Result<Vec<String>, String> {
+    let cfg = settings.get()?;
+    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
+    block_in(move || Ok(market_db::list_available_dates(&dir))).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn get_history_snapshot(
+    settings: tauri::State<'_, Arc<SettingsState>>,
+    board: Option<String>,
+    date: String,
+) -> Result<types::Snapshot, String> {
+    let cfg = settings.get()?;
+    let kind = board::BoardKind::parse(board.as_deref());
+    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
+    block_in(move || market_db::snapshot_for_date(&dir, kind, &date)).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn get_daily_quotes(date: String) -> Result<Arc<daily_quotes::DailyQuotes>, String> {
     block_in(move || daily_quotes::fetch_daily_quotes(&date)).await
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
 async fn analyze_stock(
-    settings: tauri::State<'_, SettingsState>,
+    settings: tauri::State<'_, Arc<SettingsState>>,
     request: deepseek::AnalyzeRequest,
 ) -> Result<deepseek::AnalyzeResult, String> {
     let cfg = settings.get()?;
@@ -284,7 +405,7 @@ async fn analyze_stock(
 #[cfg(feature = "desktop")]
 #[tauri::command]
 async fn pick_stocks(
-    settings: tauri::State<'_, SettingsState>,
+    settings: tauri::State<'_, Arc<SettingsState>>,
     request: stock_pick::StockPickRequest,
 ) -> Result<stock_pick::StockPickResult, String> {
     let cfg = settings.get()?;
@@ -324,8 +445,11 @@ fn get_app_log_path() -> Result<String, String> {
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-fn write_app_log(level: String, source: String, message: String) {
-    applog::log(&level, &source, message);
+async fn write_app_log(level: String, source: String, message: String) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        applog::log(&level, &source, message);
+    })
+    .await;
 }
 
 #[cfg(feature = "desktop")]
@@ -348,7 +472,7 @@ async fn open_release_page(app: tauri::AppHandle, url: Option<String>) -> Result
         Some(u) if !u.trim().is_empty() => u,
         _ => block_in(|| update::check_update(false).map(|c| c.html_url)).await?,
     };
-    open_external(&app, &target)
+    open_release_url(&app, &target)
 }
 
 #[cfg(feature = "desktop")]
@@ -367,49 +491,54 @@ async fn install_update(app: tauri::AppHandle) -> Result<String, String> {
         } else {
             return Err("GitHub Release 中没有适合当前系统的安装包".into());
         };
-        open_external(&app, &url)?;
+        open_release_url(&app, &url)?;
         return Ok(url);
     }
     #[cfg(not(mobile))]
     {
-        let _ = &app;
-        block_in(update::install_update).await
+        let cache_dir = app
+            .path()
+            .app_cache_dir()
+            .or_else(|_| app.path().app_data_dir())
+            .map_err(|e| format!("无法解析缓存目录: {e}"))?;
+        let downloaded = block_in(move || update::download_update_in(&cache_dir)).await?;
+        match downloaded {
+            update::UpdateDownload::LocalFile(dest) => {
+                open_local_path(&app, &dest)?;
+                applog::info("update", format!("已打开安装包 {}", dest.display()));
+                Ok(dest.to_string_lossy().into_owned())
+            }
+            update::UpdateDownload::ReleaseUrl(url) => {
+                open_release_url(&app, &url)?;
+                Ok(url)
+            }
+        }
     }
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-fn reveal_app_log(app: tauri::AppHandle) -> Result<String, String> {
+async fn reveal_app_log(app: tauri::AppHandle) -> Result<String, String> {
+    use tauri_plugin_opener::OpenerExt;
     let path = applog::log_path().ok_or_else(|| "日志文件尚未就绪".to_string())?;
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+    let parent = path.parent().map(std::path::Path::to_path_buf);
+    block_in(move || {
+        if let Some(dir) = parent {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        Ok(())
+    })
+    .await?;
     #[cfg(mobile)]
     {
-        open_external(&app, &path.to_string_lossy())?;
+        open_local_path(&app, &path)?;
         return Ok(path.to_string_lossy().into_owned());
     }
     #[cfg(not(mobile))]
     {
-        let _ = app;
-        #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("open")
-                .args(["-R", &path.to_string_lossy()])
-                .spawn();
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let _ = std::process::Command::new("explorer")
-                .args(["/select,", &path.to_string_lossy()])
-                .spawn();
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            if let Some(dir) = path.parent() {
-                let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
-            }
-        }
+        app.opener()
+            .reveal_item_in_dir(&path)
+            .map_err(|e| format!("无法打开日志目录: {e}"))?;
         Ok(path.to_string_lossy().into_owned())
     }
 }
@@ -417,14 +546,17 @@ fn reveal_app_log(app: tauri::AppHandle) -> Result<String, String> {
 #[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let refresh_state = Arc::new(RefreshState::new());
+    let refresh_on_exit = Arc::clone(&refresh_state);
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(Arc::new(RefreshState::new()))
+        .manage(refresh_state)
         .setup(|app| {
             let log_dir = app
                 .path()
                 .app_log_dir()
+                .or_else(|_| app.path().app_data_dir().map(|d| d.join("logs")))
                 .unwrap_or_else(|_| std::env::temp_dir().join("gp-ladder").join("logs"));
             applog::attach_path(log_dir.join("gp-ladder.log"));
             applog::set_emitter(log_emitter(app.handle().clone()));
@@ -436,11 +568,7 @@ pub fn run() {
                     loaded.cache_path
                 ),
             );
-            let refresh_state = app.state::<Arc<RefreshState>>();
-            let _ = refresh::load_ladder(refresh_state.as_ref(), &loaded, board::BoardKind::Lxsz);
-            let _ = refresh::load_ladder(refresh_state.as_ref(), &loaded, board::BoardKind::Zt);
-            let _ = refresh::load_ladder(refresh_state.as_ref(), &loaded, board::BoardKind::Jjzt);
-            app.manage(SettingsState::new(loaded));
+            app.manage(Arc::new(SettingsState::new(loaded)));
             let watch_path = match app.path().app_data_dir() {
                 Ok(dir) => {
                     let _ = std::fs::create_dir_all(&dir);
@@ -449,7 +577,7 @@ pub fn run() {
                 Err(_) => std::env::temp_dir().join("gp-ladder").join("watchlist.json"),
             };
             applog::info("watchlist", format!("自选池 {}", watch_path.display()));
-            app.manage(watchlist::WatchlistStore::open(watch_path));
+            app.manage(Arc::new(watchlist::WatchlistStore::open(watch_path)));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -464,11 +592,17 @@ pub fn run() {
             add_watchlist,
             update_watchlist,
             remove_watchlist,
+            batch_add_watchlist,
+            batch_remove_watchlist,
+            batch_group_watchlist,
             refresh_watchlist_quotes,
             export_snapshot,
             save_watch_export,
             get_holder_count,
             get_stock_character,
+            get_stock_kline,
+            get_history_dates,
+            get_history_snapshot,
             get_daily_quotes,
             analyze_stock,
             pick_stocks,
@@ -482,6 +616,12 @@ pub fn run() {
             install_update,
             test_deepseek_connection
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(move |_app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            refresh_on_exit.cancel_and_join(std::time::Duration::from_secs(3));
+        }
+    });
 }

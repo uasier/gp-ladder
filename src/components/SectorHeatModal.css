@@ -1,0 +1,201 @@
+.sector-heat-modal {
+  width: min(860px, calc(100vw - 28px));
+  max-height: min(88vh, 840px);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.sector-heat-modal > header {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+  margin-bottom: 0;
+}
+
+.sector-heat-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sector-heat-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.sector-heat-search {
+  flex: 1 1 180px;
+  min-width: 150px;
+  background: var(--surface-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.sector-heat-search:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.sector-heat-sorts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sector-heat-sorts button {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-input);
+  color: var(--text-sub);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.sector-heat-sorts button.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.sector-heat-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  contain: layout style;
+  padding: 12px 20px 18px;
+}
+
+.sector-heat-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.sector-heat-table th {
+  text-align: left;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 650;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.sector-heat-table td {
+  padding: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+}
+
+.sector-heat-row {
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.sector-heat-row:hover {
+  background: var(--surface-card-hover);
+}
+
+.sector-heat-row.active {
+  background: var(--accent-bg);
+}
+
+.sector-name-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 120px;
+}
+
+.sector-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sector-rank {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  width: 20px;
+}
+
+.sector-rank.top {
+  color: var(--gold);
+  font-weight: 800;
+}
+
+.sector-heat-bar-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-subtle-hover);
+  overflow: hidden;
+  width: 100%;
+  max-width: 140px;
+}
+
+.sector-heat-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--gold));
+}
+
+.sector-leader-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-input);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.sector-leader-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sector-leader-tier {
+  font-family: var(--font-mono);
+  color: var(--gold);
+  font-weight: 700;
+}
+
+.sector-heat-modal > footer {
+  padding: 10px 20px;
+  margin-top: 0;
+  background: var(--surface-subtle);
+  justify-content: space-between;
+  align-items: center;
+}
+
+@media (max-width: 680px) {
+  .sector-heat-body {
+    padding: 8px 12px 16px;
+  }
+  .sector-hide-sm {
+    display: none;
+  }
+}
+
+html.is-mobile .sector-heat-modal {
+  width: 100%;
+  max-width: 100%;
+  max-height: 92dvh;
+  border-radius: 20px 20px 0 0;
+  padding-bottom: env(safe-area-inset-bottom);
+  animation: mobile-sheet-slide-up 0.24s var(--ease-spring);
+}

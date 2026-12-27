@@ -1,4 +1,5 @@
 import { isTauri } from "./api"
+import { isAndroidUserAgent } from "./platform"
 import { buildTonghuashunAppUrl, buildTonghuashunPageUrl } from "./stock"
 
 async function openUrl(url: string): Promise<void> {
@@ -6,9 +7,15 @@ async function openUrl(url: string): Promise<void> {
   await open(url)
 }
 
-function openPage(url: string) {
-  const opened = window.open(url, "_blank", "noopener,noreferrer")
-  if (!opened) window.location.assign(url)
+function openPageInNewTab(url: string) {
+  const anchor = document.createElement("a")
+  anchor.href = url
+  anchor.target = "_blank"
+  anchor.rel = "noopener noreferrer"
+  anchor.style.display = "none"
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
 }
 
 /** 手机端打开同花顺个股页：已安装则进 App 行情，否则打开手机网页。 */
@@ -26,13 +33,32 @@ export async function openTonghuashunStock(code: string): Promise<void> {
         // 未安装同花顺，或系统拒绝唤起。
       }
     }
-    if (pageUrl !== "#") await openUrl(pageUrl)
+    if (pageUrl !== "#") {
+      try {
+        await openUrl(pageUrl)
+      } catch {
+        // 系统无可用浏览器时静默忽略
+      }
+    }
     return
   }
 
-  if (pageUrl !== "#") openPage(pageUrl)
-  // 安卓浏览器可静默尝试唤起 App；iOS 失败会弹系统提示，所以只打开网页。
-  if (appUrl && /Android/i.test(navigator.userAgent)) {
+  // 安卓浏览器先尝试静默唤起 App；仅在页面未切到后台时回退网页，避免同时抢占导航。
+  if (appUrl && isAndroidUserAgent(navigator.userAgent)) {
+    let backgrounded = false
+    const onHide = () => {
+      if (document.hidden) backgrounded = true
+    }
+    document.addEventListener("visibilitychange", onHide, { once: true })
     window.location.href = appUrl
+    if (pageUrl !== "#") {
+      window.setTimeout(() => {
+        document.removeEventListener("visibilitychange", onHide)
+        if (!backgrounded && !document.hidden) openPageInNewTab(pageUrl)
+      }, 900)
+    }
+    return
   }
+
+  if (pageUrl !== "#") openPageInNewTab(pageUrl)
 }

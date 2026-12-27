@@ -1,4 +1,5 @@
 import { isTauri, saveWatchExport } from "./api"
+import { downloadBlob } from "./files"
 import { isMobileApp } from "./platform"
 import type { WatchEntry, WatchQuote } from "./watchlist"
 import {
@@ -91,20 +92,16 @@ export async function deliverXlsx(filename: string, bytes: Uint8Array, io: XlsxI
   return "saved"
 }
 
+const HEX_BYTES = Array.from({ length: 256 }, (_, value) => value.toString(16).padStart(2, "0"))
+
 export function bytesToHex(bytes: Uint8Array): string {
-  let out = ""
-  for (const byte of bytes) out += byte.toString(16).padStart(2, "0")
-  return out
+  const parts = new Array<string>(bytes.length)
+  for (let i = 0; i < bytes.length; i += 1) parts[i] = HEX_BYTES[bytes[i]]
+  return parts.join("")
 }
 
 export function downloadBytes(filename: string, bytes: Uint8Array, mime = XLSX_MIME) {
-  const blob = new Blob([Uint8Array.from(bytes)], { type: mime })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement("a")
-  anchor.href = url
-  anchor.download = filename
-  anchor.click()
-  URL.revokeObjectURL(url)
+  downloadBlob(filename, new Blob([Uint8Array.from(bytes)], { type: mime }))
 }
 
 export async function createWatchXlsxIo(): Promise<XlsxIo> {

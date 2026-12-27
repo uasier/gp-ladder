@@ -1,6 +1,8 @@
 import {
   displayedIndustry,
+  formatAlertSummary,
   sourceLabel,
+  watchAlertStatus,
   watchMarketLabel,
   watchMetric,
   type WatchEntry,
@@ -16,12 +18,16 @@ export type WatchViewMode = "cards" | "list"
 export type WatchColumnId =
   | "code"
   | "name"
+  | "group"
   | "market"
   | "industry"
   | "source"
   | "addedDate"
   | "addedPrice"
   | "price"
+  | "alert"
+  | "targetPrice"
+  | "stopPrice"
   | "todayPct"
   | "sinceAdded"
   | "riseDays"
@@ -47,12 +53,16 @@ export type WatchColumn = {
 export const WATCH_COLUMNS: WatchColumn[] = [
   { id: "code", label: "股票代码", kind: "text", required: true, sortKey: "code" },
   { id: "name", label: "股票简称", kind: "text", required: true, sortKey: "name" },
+  { id: "group", label: "分组", kind: "text", sortKey: "group" },
   { id: "market", label: "市场", kind: "text", sortKey: "market" },
   { id: "industry", label: "行业", kind: "text", sortKey: "industry" },
   { id: "source", label: "来源", kind: "text", sortKey: "source" },
   { id: "addedDate", label: "自选日期", kind: "date", sortKey: "addedDate" },
   { id: "addedPrice", label: "自选价格", kind: "price", sortKey: "addedPrice", unit: "元", range: true },
   { id: "price", label: "现价", kind: "price", sortKey: "price", unit: "元", range: true },
+  { id: "alert", label: "价格提醒", kind: "text", sortKey: "alert" },
+  { id: "targetPrice", label: "目标价", kind: "price", sortKey: "targetPrice", unit: "元" },
+  { id: "stopPrice", label: "止损价", kind: "price", sortKey: "stopPrice", unit: "元" },
   { id: "todayPct", label: "今日涨跌幅", kind: "pct", sortKey: "todayPct", unit: "%", range: true },
   { id: "sinceAdded", label: "自选以来收益", kind: "pct", sortKey: "change", unit: "%", range: true },
   { id: "riseDays", label: "连涨天数", kind: "int", sortKey: "riseDays", unit: "天", range: true },
@@ -64,11 +74,23 @@ export const WATCH_COLUMNS: WatchColumn[] = [
   { id: "quoteAt", label: "行情时间", kind: "text", sortKey: "quoteAt" },
 ]
 
-const COLUMN_IDS = new Set<string>(WATCH_COLUMNS.map((column) => column.id))
+const COLUMN_MAP = new Map<WatchColumnId, WatchColumn>(
+  WATCH_COLUMNS.map((column) => [column.id, column]),
+)
+const COLUMN_IDS = new Set<string>(COLUMN_MAP.keys())
 
 export const DEFAULT_WATCH_ORDER: WatchColumnId[] = WATCH_COLUMNS.map((column) => column.id)
 
-export const DEFAULT_WATCH_HIDDEN: WatchColumnId[] = ["source", "limitDays", "turnover", "volumeRatio", "amount", "quoteAt"]
+export const DEFAULT_WATCH_HIDDEN: WatchColumnId[] = [
+  "source",
+  "targetPrice",
+  "stopPrice",
+  "limitDays",
+  "turnover",
+  "volumeRatio",
+  "amount",
+  "quoteAt",
+]
 
 export type WatchPrefs = {
   version: typeof WATCH_PREFS_VERSION
@@ -85,6 +107,8 @@ export type WatchQuery = {
   keyword: string
   market: string
   industry: string
+  group?: string
+  onlyAlerts?: boolean
   ranges: Partial<Record<WatchRangeKey, WatchRange>>
 }
 
@@ -92,6 +116,8 @@ export const EMPTY_WATCH_QUERY: WatchQuery = {
   keyword: "",
   market: "",
   industry: "",
+  group: "",
+  onlyAlerts: false,
   ranges: {},
 }
 
@@ -106,7 +132,7 @@ const RANGE_SORT: Record<WatchRangeKey, WatchSortKey> = {
 }
 
 export function columnById(id: WatchColumnId): WatchColumn {
-  const column = WATCH_COLUMNS.find((item) => item.id === id)
+  const column = COLUMN_MAP.get(id)
   if (!column) throw new Error(`未知列 ${id}`)
   return column
 }
@@ -220,16 +246,18 @@ export function watchCell(id: WatchColumnId, entry: WatchEntry, quote?: WatchQuo
   }
   const value = numericValue(id, entry, quote)
   if (value == null) return { kind: "empty" }
-  const digits = column.kind === "int" ? 0 : column.kind === "number" ? 2 : 2
+  const digits = column.kind === "int" ? 0 : 2
   return { kind: "number", value, digits }
 }
 
 function textValue(id: WatchColumnId, entry: WatchEntry, quote?: WatchQuote | null): string {
   if (id === "code") return entry.code
   if (id === "name") return entry.name
+  if (id === "group") return (entry.group || "").trim()
   if (id === "market") return watchMarketLabel(entry.code)
   if (id === "industry") return displayedIndustry(entry, quote)
   if (id === "source") return sourceLabel(entry.source)
+  if (id === "alert") return formatAlertSummary(entry, quote)
   if (id === "reason") return entry.reason
   if (id === "quoteAt") return quote?.quoteAt.trim() || ""
   return ""
@@ -237,7 +265,18 @@ function textValue(id: WatchColumnId, entry: WatchEntry, quote?: WatchQuote | nu
 
 function numericValue(id: WatchColumnId, entry: WatchEntry, quote?: WatchQuote | null): number | null {
   if (id === "sinceAdded") return watchMetric(entry, quote ?? undefined, "change")
-  if (id === "addedPrice" || id === "price" || id === "todayPct" || id === "riseDays" || id === "limitDays" || id === "turnover" || id === "volumeRatio" || id === "amount") {
+  if (
+    id === "addedPrice" ||
+    id === "price" ||
+    id === "targetPrice" ||
+    id === "stopPrice" ||
+    id === "todayPct" ||
+    id === "riseDays" ||
+    id === "limitDays" ||
+    id === "turnover" ||
+    id === "volumeRatio" ||
+    id === "amount"
+  ) {
     return watchMetric(entry, quote ?? undefined, id)
   }
   return null
@@ -279,22 +318,7 @@ export function applyWatchQuery(
   query: WatchQuery,
 ): FilteredWatch {
   const errors: string[] = []
-  const keyword = query.keyword.trim().toLowerCase()
-  let rows = items.filter((item) => {
-    if (!keyword) return true
-    const quote = quotes[item.code]
-    return item.code.toLowerCase().includes(keyword) ||
-      item.name.toLowerCase().includes(keyword) ||
-      displayedIndustry(item, quote).toLowerCase().includes(keyword) ||
-      item.reason.toLowerCase().includes(keyword) ||
-      watchMarketLabel(item.code).toLowerCase().includes(keyword)
-  })
-  if (query.market) {
-    rows = rows.filter((item) => watchMarketLabel(item.code) === query.market)
-  }
-  if (query.industry) {
-    rows = rows.filter((item) => displayedIndustry(item, quotes[item.code]) === query.industry)
-  }
+  const activeRanges: Array<{ sortKey: WatchSortKey; min: number | null; max: number | null }> = []
   for (const column of WATCH_COLUMNS) {
     if (!column.range) continue
     const key = column.id as WatchRangeKey
@@ -311,20 +335,64 @@ export function applyWatchQuery(
       errors.push(`${column.label}下限大于上限`)
       continue
     }
-    const sortKey = RANGE_SORT[key]
-    rows = rows.filter((item) => {
-      const value = watchMetric(item, quotes[item.code], sortKey)
-      if (value == null) return false
-      if (min.value != null && value < min.value) return false
-      if (max.value != null && value > max.value) return false
-      return true
-    })
+    activeRanges.push({ sortKey: RANGE_SORT[key], min: min.value, max: max.value })
+  }
+
+  const keyword = query.keyword.trim().toLowerCase()
+  const { market, industry } = query
+  const group = (query.group ?? "").trim()
+  const onlyAlerts = Boolean(query.onlyAlerts)
+  if (!keyword && !market && !industry && !group && !onlyAlerts && activeRanges.length === 0) {
+    return { items: [...items], errors }
+  }
+
+  const rows: WatchEntry[] = []
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]
+    const quote = quotes[item.code]
+    const itemGroup = (item.group || "").trim()
+    if (group === "__ungrouped__") {
+      if (itemGroup) continue
+    } else if (group && itemGroup !== group) {
+      continue
+    }
+    if (onlyAlerts && watchAlertStatus(item, quote) == null) continue
+    const marketLabel = market || keyword ? watchMarketLabel(item.code) : ""
+    if (market && marketLabel !== market) continue
+    const industryLabel = industry || keyword ? displayedIndustry(item, quote) : ""
+    if (industry && industryLabel !== industry) continue
+    if (keyword) {
+      if (
+        !item.code.toLowerCase().includes(keyword) &&
+        !item.name.toLowerCase().includes(keyword) &&
+        !industryLabel.toLowerCase().includes(keyword) &&
+        !itemGroup.toLowerCase().includes(keyword) &&
+        !item.reason.toLowerCase().includes(keyword) &&
+        !marketLabel.toLowerCase().includes(keyword)
+      ) {
+        continue
+      }
+    }
+    let matched = true
+    for (let r = 0; r < activeRanges.length; r += 1) {
+      const rule = activeRanges[r]
+      const value = watchMetric(item, quote, rule.sortKey)
+      if (value == null || (rule.min != null && value < rule.min) || (rule.max != null && value > rule.max)) {
+        matched = false
+        break
+      }
+    }
+    if (matched) rows.push(item)
   }
   return { items: rows, errors }
 }
 
 export function watchMarketOptions(items: WatchEntry[]): string[] {
   return unique(items.map((item) => watchMarketLabel(item.code)).filter(Boolean))
+}
+
+export function watchGroupOptions(items: WatchEntry[]): string[] {
+  return unique(items.map((item) => (item.group || "").trim()).filter(Boolean))
 }
 
 export function watchIndustryOptions(
@@ -334,8 +402,10 @@ export function watchIndustryOptions(
   return unique(items.map((item) => displayedIndustry(item, quotes[item.code])).filter(Boolean))
 }
 
+const viewZhCollator = new Intl.Collator("zh-CN")
+
 function unique(values: string[]): string[] {
-  return [...new Set(values)].sort((left, right) => left.localeCompare(right, "zh"))
+  return [...new Set(values)].sort((left, right) => viewZhCollator.compare(left, right))
 }
 
 export function watchExportFilename(now = new Date()): string {

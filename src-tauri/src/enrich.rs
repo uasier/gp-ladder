@@ -12,17 +12,21 @@ pub fn annotate_with_averages(rows: &mut [StockRow]) {
             .and_then(|s| s.trim().parse::<i64>().ok())
             .unwrap_or(0)
             .max(1);
-        let total_pct = to_optional_float(row.get("连续涨跌幅").map(String::as_str).unwrap_or(""))
-            .unwrap_or(0.0);
+        let total_pct =
+            to_optional_float(row.get("连续涨跌幅").map(String::as_str).unwrap_or(""));
         let total_turnover =
-            to_optional_float(row.get("累计换手率").map(String::as_str).unwrap_or("")).unwrap_or(0.0);
+            to_optional_float(row.get("累计换手率").map(String::as_str).unwrap_or(""));
         row.insert(
             "平均涨幅/天".into(),
-            format!("{:.2}%", total_pct / days as f64),
+            total_pct
+                .map(|pct| format!("{:.2}%", pct / days as f64))
+                .unwrap_or_default(),
         );
         row.insert(
             "平均换手/天".into(),
-            format!("{:.2}%", total_turnover / days as f64),
+            total_turnover
+                .map(|turn| format!("{:.2}%", turn / days as f64))
+                .unwrap_or_default(),
         );
     }
 }
@@ -59,5 +63,13 @@ mod tests {
         annotate_with_averages(&mut rows);
         assert_eq!(rows[0]["平均涨幅/天"], "3.00%");
         assert_eq!(rows[0]["平均换手/天"], "5.00%");
+
+        let mut missing = BTreeMap::new();
+        missing.insert("连涨天数".into(), "2".into());
+        missing.insert("连续涨跌幅".into(), "4.00%".into());
+        let mut rows2 = vec![missing];
+        annotate_with_averages(&mut rows2);
+        assert_eq!(rows2[0]["平均涨幅/天"], "2.00%");
+        assert_eq!(rows2[0]["平均换手/天"], "");
     }
 }

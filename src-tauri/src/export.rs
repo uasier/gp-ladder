@@ -2,8 +2,8 @@
 
 use crate::crawl::FIELDS;
 use crate::format::format_optional_number;
+use crate::fsutil;
 use crate::highlight::{self, is_highlight_stock};
-use crate::snapshot;
 use crate::types::{ExportResult, Snapshot, StockRow};
 use std::collections::BTreeMap;
 use std::fs;
@@ -51,18 +51,17 @@ pub fn write_snapshot_file(
     if snapshot.rows.is_empty() {
         return Err("没有可导出的榜单，请先刷新".into());
     }
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("无法创建导出目录: {e}"))?;
-    }
     match fmt.as_str() {
         "csv" => write_csv(&snapshot.rows, output_path)?,
         "json" => {
-            let text = serde_json::to_string_pretty(&snapshot.rows).map_err(|e| e.to_string())?;
-            fs::write(output_path, format!("{text}\n")).map_err(|e| format!("写入失败: {e}"))?;
+            let mut text =
+                serde_json::to_string_pretty(&snapshot.rows).map_err(|e| e.to_string())?;
+            text.push('\n');
+            fsutil::write_atomic_fast(output_path, text).map_err(|e| format!("写入失败: {e}"))?;
         }
         _ => {
             let html = generate_html_content(snapshot);
-            fs::write(output_path, html).map_err(|e| format!("写入失败: {e}"))?;
+            fsutil::write_atomic_fast(output_path, html).map_err(|e| format!("写入失败: {e}"))?;
         }
     }
     let (selected_path, selected) = save_selected_stocks(&snapshot.rows, output_path)?;
@@ -76,47 +75,125 @@ pub fn write_snapshot_file(
 }
 
 fn write_csv(rows: &[StockRow], path: &Path) -> Result<(), String> {
-    let mut fieldnames: Vec<&str> = FIELDS.to_vec();
-    for extra in EXTRA_FIELDS {
-        if rows.iter().any(|row| row.contains_key(*extra)) && !fieldnames.contains(extra) {
+    let mut extra_present = [false; EXTRA_FIELDS.len()];
+    let mut remaining = EXTRA_FIELDS.len();
+    for row in rows {
+        for (idx, extra) in EXTRA_FIELDS.iter().enumerate() {
+            if !extra_present[idx] && row.contains_key(*extra) {
+                extra_present[idx] = true;
+                remaining -= 1;
+            }
+        }
+        if remaining == 0 {
+            break;
+        }
+    }
+    let mut fieldnames: Vec<&str> = Vec::with_capacity(FIELDS.len() + EXTRA_FIELDS.len());
+    fieldnames.extend_from_slice(FIELDS);
+    for (idx, extra) in EXTRA_FIELDS.iter().enumerate() {
+        if extra_present[idx] && !fieldnames.contains(extra) {
             fieldnames.push(extra);
         }
     }
-    let mut out = String::from('\u{FEFF}');
-    out.push_str(&fieldnames.join(","));
+    let mut out = String::with_capacity(rows.len().saturating_mul(256).max(512));
+    out.push('\u{FEFF}');
+    for (col_idx, name) in fieldnames.iter().enumerate() {
+        if col_idx > 0 {
+            out.push(',');
+        }
+        out.push_str(name);
+    }
     out.push('\n');
     for row in rows {
-        let line = fieldnames
-            .iter()
-            .map(|key| escape_csv(row.get(*key).map(String::as_str).unwrap_or("")))
-            .collect::<Vec<_>>()
-            .join(",");
-        out.push_str(&line);
+        for (col_idx, key) in fieldnames.iter().enumerate() {
+            if col_idx > 0 {
+                out.push(',');
+            }
+            let val = row.get(*key).map(String::as_str).unwrap_or("");
+            write_escaped_csv(&mut out, val);
+        }
         out.push('\n');
     }
-    fs::write(path, out).map_err(|e| format!("写入 CSV 失败: {e}"))
+    fsutil::write_atomic_fast(path, out).map_err(|e| format!("写入 CSV 失败: {e}"))
 }
 
-fn escape_csv(value: &str) -> String {
-    if value.contains(['"', ',', '\n']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value.to_string()
+fn is_numeric_signed_cell(value: &str) -> bool {
+    let trimmed = value.trim_end_matches(['%', '万', '亿']);
+    if !trimmed.contains(',') {
+        return trimmed.parse::<f64>().is_ok_and(f64::is_finite);
     }
+    let mut buf = [0u8; 64];
+    let mut len = 0usize;
+    for b in trimmed.bytes() {
+        if b == b',' {
+            continue;
+        }
+        if len >= buf.len() || !b.is_ascii() {
+            return false;
+        }
+        buf[len] = b;
+        len += 1;
+    }
+    std::str::from_utf8(&buf[..len])
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .is_some_and(f64::is_finite)
+}
+
+fn write_escaped_csv(out: &mut String, value: &str) {
+    let needs_formula_guard = match value.as_bytes().first().copied() {
+        Some(b'=' | b'@' | b'\t' | b'\r') => true,
+        Some(b'+' | b'-') => !is_numeric_signed_cell(value),
+        _ => false,
+    };
+    let needs_quotes = value.contains(['"', ',', '\n', '\r']);
+    if needs_quotes {
+        out.push('"');
+    }
+    if needs_formula_guard {
+        out.push('\'');
+    }
+    if needs_quotes && value.contains('"') {
+        for ch in value.chars() {
+            if ch == '"' {
+                out.push_str("\"\"");
+            } else {
+                out.push(ch);
+            }
+        }
+    } else {
+        out.push_str(value);
+    }
+    if needs_quotes {
+        out.push('"');
+    }
+}
+
+#[cfg(test)]
+fn escape_csv(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 4);
+    write_escaped_csv(&mut out, value);
+    out
 }
 
 fn save_selected_stocks(rows: &[StockRow], output_path: &Path) -> Result<(String, u32), String> {
-    let mut selected: BTreeMap<String, String> = BTreeMap::new();
+    let mut selected: BTreeMap<&str, String> = BTreeMap::new();
     for row in rows {
         if !is_highlight_stock(row) {
             continue;
         }
-        let code = row.get("股票代码").map(|s| s.trim().to_string()).unwrap_or_default();
+        let code = row.get("股票代码").map(|s| s.trim()).unwrap_or("");
         if code.is_empty() {
             continue;
         }
-        let name = row.get("股票简称").map(|s| s.trim().to_string()).unwrap_or_default();
-        selected.entry(code.clone()).or_insert(format!("{code} {name}").trim().to_string());
+        selected.entry(code).or_insert_with(|| {
+            let name = row.get("股票简称").map(|s| s.trim()).unwrap_or("");
+            if name.is_empty() {
+                code.to_string()
+            } else {
+                format!("{code} {name}")
+            }
+        });
     }
     let list: Vec<String> = selected.into_values().collect();
     let count = list.len() as u32;
@@ -124,15 +201,40 @@ fn save_selected_stocks(rows: &[StockRow], output_path: &Path) -> Result<(String
         "{}_selected.txt",
         output_path.file_stem().and_then(|s| s.to_str()).unwrap_or("out")
     ));
-    let text = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
-    fs::write(&selected_path, format!("{text}\n")).map_err(|e| format!("写入精选列表失败: {e}"))?;
+    let mut text = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+    text.push('\n');
+    fsutil::write_atomic_fast(&selected_path, text)
+        .map_err(|e| format!("写入精选列表失败: {e}"))?;
     Ok((selected_path.to_string_lossy().into_owned(), count))
 }
 
+fn safe_inline_json(value: &impl serde::Serialize, fallback: &str) -> String {
+    let raw = serde_json::to_string(value).unwrap_or_else(|_| fallback.into());
+    if !raw.contains(['&', '<', '>', '\u{2028}', '\u{2029}']) {
+        return raw;
+    }
+    let mut out = String::with_capacity(raw.len() + 64);
+    let mut last = 0usize;
+    for (idx, ch) in raw.char_indices() {
+        let esc = match ch {
+            '&' => "\\u0026",
+            '<' => "\\u003c",
+            '>' => "\\u003e",
+            '\u{2028}' => "\\u2028",
+            '\u{2029}' => "\\u2029",
+            _ => continue,
+        };
+        out.push_str(&raw[last..idx]);
+        out.push_str(esc);
+        last = idx + ch.len_utf8();
+    }
+    out.push_str(&raw[last..]);
+    out
+}
+
 fn generate_html_content(snapshot: &Snapshot) -> String {
-    let data_json = serde_json::to_string(&snapshot.rows).unwrap_or_else(|_| "[]".into());
-    let industries_json =
-        serde_json::to_string(&snapshot.industries).unwrap_or_else(|_| "[]".into());
+    let data_json = safe_inline_json(&snapshot.rows, "[]");
+    let industries_json = safe_inline_json(&snapshot.industries, "[]");
     let refresh_time = snapshot
         .updated_at
         .clone()
@@ -145,36 +247,42 @@ fn generate_html_content(snapshot: &Snapshot) -> String {
             }
         });
     let quote_at = snapshot.quote_at.clone().unwrap_or_else(|| "--".into());
-    LADDER_TEMPLATE
-        .replace("__TOTAL__", &snapshot.count.to_string())
-        .replace("__MAX_DAYS__", &snapshot.max_days.to_string())
-        .replace("__UPDATED_AT__", &refresh_time)
-        .replace("__GENERATED_AT__", &refresh_time)
-        .replace("__QUOTE_AT__", &quote_at)
-        .replace("__DATA_JSON__", &data_json)
-        .replace("__INDUSTRIES_JSON__", &industries_json)
-        .replace("__RETAIL_MIN__", "")
-        .replace("__RETAIL_MAX__", "")
-        .replace(
-            "__HL_RETAIL_MAX__",
-            &format_optional_number(Some(highlight::RETAIL_MAX)),
-        )
-        .replace(
-            "__HL_TODAY_TURN_MAX__",
-            &format_optional_number(Some(highlight::TODAY_TURNOVER_MAX)),
-        )
-        .replace(
-            "__HL_AVG_PCT_MIN__",
-            &format_optional_number(Some(highlight::AVG_PCT_MIN)),
-        )
-}
+    let total = snapshot.count.to_string();
+    let max_days = snapshot.max_days.to_string();
+    let escaped_refresh = html_escape::encode_double_quoted_attribute(&refresh_time);
+    let escaped_quote = html_escape::encode_double_quoted_attribute(&quote_at);
+    let hl_retail = format_optional_number(Some(highlight::RETAIL_MAX));
+    let hl_turn = format_optional_number(Some(highlight::TODAY_TURNOVER_MAX));
+    let hl_avg = format_optional_number(Some(highlight::AVG_PCT_MIN));
 
-pub fn export_from_cache(cache_path: &Path, format: &str, output_path: &Path) -> Result<ExportResult, String> {
-    let snap = snapshot::load_cache(cache_path);
-    write_snapshot_file(&snap, output_path, format)
+    static TOKEN_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = TOKEN_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"__(?:TOTAL|MAX_DAYS|UPDATED_AT|GENERATED_AT|QUOTE_AT|DATA_JSON|INDUSTRIES_JSON|RETAIL_MIN|RETAIL_MAX|HL_RETAIL_MAX|HL_TODAY_TURN_MAX|HL_AVG_PCT_MIN)__",
+        )
+        .expect("template token regex")
+    });
+    // 单遍替换，避免股票名称等 JSON 内容里包含占位符被二次展开。
+    re.replace_all(LADDER_TEMPLATE, |caps: &regex::Captures<'_>| {
+        match caps.get(0).map(|m| m.as_str()).unwrap_or("") {
+            "__TOTAL__" => total.as_str(),
+            "__MAX_DAYS__" => max_days.as_str(),
+            "__UPDATED_AT__" | "__GENERATED_AT__" => escaped_refresh.as_ref(),
+            "__QUOTE_AT__" => escaped_quote.as_ref(),
+            "__DATA_JSON__" => data_json.as_str(),
+            "__INDUSTRIES_JSON__" => industries_json.as_str(),
+            "__RETAIL_MIN__" | "__RETAIL_MAX__" => "",
+            "__HL_RETAIL_MAX__" => hl_retail.as_str(),
+            "__HL_TODAY_TURN_MAX__" => hl_turn.as_str(),
+            "__HL_AVG_PCT_MIN__" => hl_avg.as_str(),
+            _ => "",
+        }
+    })
+    .into_owned()
 }
 
 /// 把前端本地生成的 xlsx 写入用户选择的路径，或移动端应用导出目录。
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub fn write_xlsx_export(base: &Path, path: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     if bytes.len() < 4 || bytes.len() > 4_000_000 || &bytes[..4] != b"PK\x03\x04" {
         return Err("不是有效的 Excel 文件".into());
@@ -187,18 +295,14 @@ pub fn write_xlsx_export(base: &Path, path: &str, bytes: &[u8]) -> Result<PathBu
     if !name.to_ascii_lowercase().ends_with(".xlsx") {
         return Err("只能保存 .xlsx 文件".into());
     }
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|err| format!("无法创建导出目录: {err}"))?;
-        }
-    }
-    fs::write(&dest, bytes).map_err(|err| format!("写入 Excel 失败: {err}"))?;
+    fsutil::write_atomic_fast(&dest, bytes).map_err(|err| format!("写入 Excel 失败: {err}"))?;
     Ok(dest)
 }
 
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
     let raw = input.trim();
-    if raw.is_empty() || raw.len() % 2 != 0 || raw.len() > 8_000_000 {
+    if raw.is_empty() || !raw.len().is_multiple_of(2) || raw.len() > 8_000_000 {
         return Err("导出内容无效".into());
     }
     let mut out = Vec::with_capacity(raw.len() / 2);
@@ -213,6 +317,7 @@ pub fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 fn hex_value(byte: u8) -> Result<u8, String> {
     match byte {
         b'0'..=b'9' => Ok(byte - b'0'),
@@ -222,26 +327,114 @@ fn hex_value(byte: u8) -> Result<u8, String> {
     }
 }
 
+fn is_windows_reserved_stem(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 /// 绝对路径原样使用；相对路径只取文件名并放到 `base`（应用文档目录）。
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub fn join_export_path(base: &Path, path: &str) -> Result<PathBuf, String> {
     let raw = path.trim();
-    if raw.is_empty() {
+    if raw.is_empty() || raw.chars().any(|ch| ch.is_control()) {
         return Err("导出路径为空".into());
     }
     let p = PathBuf::from(raw);
     if p.is_absolute() {
+        if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return Err("导出路径不能包含上级目录跳转".into());
+        }
         return Ok(p);
     }
-    let file = p
-        .file_name()
-        .filter(|name| !name.is_empty() && *name != "." && *name != "..")
-        .ok_or_else(|| "导出文件名不合法".to_string())?;
-    Ok(base.join(file))
+    safe_web_export_path(base, raw)
+}
+
+/// Web/移动端严格沙箱：无论客户端传什么路径，都只允许写出到 `base` 下的单层安全文件名。
+#[cfg_attr(not(any(feature = "web", feature = "desktop")), allow(dead_code))]
+pub fn safe_web_export_path(base: &Path, path: &str) -> Result<PathBuf, String> {
+    let raw = path.trim();
+    if raw.is_empty() || raw.chars().any(|ch| ch.is_control()) {
+        return Err("导出路径为空".into());
+    }
+    let name = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || name.ends_with(' ')
+        || name.len() > 120
+        || name.contains([':', '*', '?', '"', '<', '>', '|'])
+        || is_windows_reserved_stem(name)
+    {
+        return Err("导出文件名不合法".into());
+    }
+    let candidate = Path::new(name);
+    let mut comps = candidate.components();
+    if !matches!(comps.next(), Some(std::path::Component::Normal(_))) || comps.next().is_some() {
+        return Err("导出文件名不合法".into());
+    }
+    Ok(base.join(name))
+}
+
+#[cfg_attr(not(feature = "web"), allow(dead_code))]
+pub fn prune_exports_dir(base: &Path, max_files: usize) {
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            Some((modified, e.path()))
+        })
+        .collect();
+    if files.len() <= max_files {
+        return;
+    }
+    files.sort_by_key(|(ts, _)| *ts);
+    let remove_count = files.len().saturating_sub(max_files);
+    for (_, path) in files.into_iter().take(remove_count) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snapshot;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -313,5 +506,52 @@ mod tests {
         assert!(decode_hex("zz").is_err());
         assert_eq!(decode_hex("504b").unwrap(), b"PK");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn safe_web_export_path_sandboxes_to_base_dir() {
+        let base = PathBuf::from("/tmp/gp-web-exports");
+        assert_eq!(
+            safe_web_export_path(&base, "/etc/passwd").unwrap(),
+            base.join("passwd")
+        );
+        assert_eq!(
+            safe_web_export_path(&base, "../evil.html").unwrap(),
+            base.join("evil.html")
+        );
+        assert_eq!(
+            safe_web_export_path(&base, r"sub\dir\out.csv").unwrap(),
+            base.join("out.csv")
+        );
+        assert!(safe_web_export_path(&base, "").is_err());
+        assert!(safe_web_export_path(&base, ".hidden").is_err());
+        assert!(safe_web_export_path(&base, "..").is_err());
+        assert!(safe_web_export_path(&base, "bad\0name.csv").is_err());
+        assert!(safe_web_export_path(&base, "C:evil.json").is_err());
+        assert!(safe_web_export_path(&base, "CON.csv").is_err());
+        assert!(safe_web_export_path(&base, "a.csv:ads").is_err());
+        assert!(safe_web_export_path(&base, &format!("{}.csv", "a".repeat(125))).is_err());
+    }
+
+    #[test]
+    fn html_export_escapes_script_breakout_and_csv_escapes_cr() {
+        let mut row = StockRow::new();
+        row.insert("股票代码".into(), "000001".into());
+        row.insert(
+            "股票简称".into(),
+            "测试</script><script>alert(1)</script>__DATA_JSON__".into(),
+        );
+        let snap = snapshot::build_snapshot(vec![row], Some("2026-09-11\" onclick=\"x".into()));
+        let html = generate_html_content(&snap);
+        assert!(html.contains(r"\u003c/script\u003e\u003cscript\u003ealert(1)\u003c/script\u003e"));
+        assert!(!html.contains("</script><script>alert(1)</script>"));
+        assert!(!html.contains("\" onclick=\"x"));
+        assert!(html.contains("&quot; onclick=&quot;x"));
+        assert_eq!(escape_csv("line1\rline2"), "\"line1\rline2\"");
+        assert_eq!(escape_csv("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
+        assert_eq!(escape_csv("+1+1"), "'+1+1");
+        assert_eq!(escape_csv("@SUM(A1)"), "'@SUM(A1)");
+        assert_eq!(escape_csv("-6.20%"), "-6.20%");
+        assert_eq!(escape_csv("-12.3"), "-12.3");
     }
 }

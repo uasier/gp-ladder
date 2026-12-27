@@ -61,7 +61,9 @@ export function normalizeReleases(payload, options = {}) {
       seen.add(row.tag_name);
       return true;
     })
-    .map((row) => ({
+    .map((row) => {
+      const seenAssets = new Set();
+      return {
       tag_name: row.tag_name,
       name: String(row.name || row.tag_name),
       body: String(row.body || ""),
@@ -72,18 +74,23 @@ export function normalizeReleases(payload, options = {}) {
         .filter((asset) => {
           if (!asset || !isSafeAssetName(asset.name) || (asset.state && asset.state !== "uploaded"))
             return false;
+          if (seenAssets.has(asset.name)) return false;
           const sourceUrl = String(asset.browser_download_url || "");
-          if ((options.allowLocalDownloads || options.localDownloads) &&
-            sourceUrl === localDownloadUrl(row.tag_name, asset.name))
-            return true;
-          try {
-            const url = new URL(sourceUrl);
-            return url.origin === "https://github.com" && !url.username && !url.password &&
-              !url.search && !url.hash && decodeURIComponent(url.pathname) ===
-                `/uasier/gp-ladder/releases/download/${row.tag_name}/${asset.name}`;
-          } catch {
-            return false;
-          }
+          const valid =
+            (options.localDownloads && sourceUrl === localDownloadUrl(row.tag_name, asset.name)) ||
+            (() => {
+              try {
+                const url = new URL(sourceUrl);
+                return url.origin === "https://github.com" && !url.username && !url.password &&
+                  !url.search && !url.hash && decodeURIComponent(url.pathname) ===
+                    `/uasier/gp-ladder/releases/download/${row.tag_name}/${asset.name}`;
+              } catch {
+                return false;
+              }
+            })();
+          if (!valid) return false;
+          seenAssets.add(asset.name);
+          return true;
         })
         .map((asset) => ({
           name: asset.name,
@@ -93,7 +100,8 @@ export function normalizeReleases(payload, options = {}) {
           size: Number(asset.size) || 0,
           digest: /^sha256:[a-f\d]{64}$/.test(asset.digest || "") ? asset.digest : null,
         })),
-    }))
+      };
+    })
     .sort(
       (a, b) =>
         (Date.parse(b.published_at) || 0) - (Date.parse(a.published_at) || 0),
@@ -129,12 +137,25 @@ export function escapeHtml(value) {
   );
 }
 
+function formatInlineNote(raw) {
+  const parts = String(raw).split(/(`[^`]+`)/g);
+  return parts
+    .map((part) => {
+      if (part.length >= 2 && part.startsWith("`") && part.endsWith("`")) {
+        return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
+      }
+      return escapeHtml(part).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    })
+    .join("");
+}
+
 // Release notes are untrusted Markdown. Render text, headings, lists and code only.
 export function renderNotes(text) {
+  const source = String(text ?? "").trim() || "暂无更新说明。";
   let inList = false;
   let inCode = false;
   let html = "";
-  for (const line of String(text || "暂无更新说明。").split(/\r?\n/)) {
+  for (const line of source.split(/\r?\n/)) {
     if (/^\s*```/.test(line)) {
       if (inList) {
         html += "</ul>";
@@ -157,11 +178,10 @@ export function renderNotes(text) {
       html += "<ul>";
       inList = true;
     }
-    const content = escapeHtml(line.replace(/^\s*(?:#{1,6}\s+|[-*]\s+)/, ""))
-      .replace(/`([^`]+)`/g, "<code>$1</code>")
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    const heading = /^\s*#{1,6}\s+/.test(line);
+    const content = formatInlineNote(line.replace(/^\s*(?:#{1,6}\s+|[-*]\s+)/, ""));
     if (bullet) html += `<li>${content}</li>`;
-    else if (/^#{1,6}\s+/.test(line)) html += `<h4>${content}</h4>`;
+    else if (heading) html += `<h4>${content}</h4>`;
     else if (line.trim()) html += `<p>${content}</p>`;
   }
   return html + (inList ? "</ul>" : "") + (inCode ? "</code></pre>" : "");

@@ -19,6 +19,7 @@ export type RefreshSnapshot = {
   progress: string
   error: string | null
   seq: number
+  board?: BoardKind
 }
 
 export type RefreshEvent = {
@@ -26,6 +27,7 @@ export type RefreshEvent = {
   phase: string
   progress: string
   error: string | null
+  board?: BoardKind
 }
 
 export type SettingsView = {
@@ -165,6 +167,24 @@ export type DailyQuotes = {
   source: string
   missingOhlc: number
   rows: DailyQuote[]
+}
+
+export type KlineBar = {
+  date: string
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number
+  changePct: number | null
+  turnover: number | null
+}
+
+export type StockKlineView = {
+  code: string
+  name: string
+  source: string
+  bars: KlineBar[]
 }
 
 export type HighlightRule = {

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 import {
   androidVersionCode,
+  compareBuildToolsVersion,
   expectedReleaseCert,
   parseSignerSha256,
   parseVersionCode,
@@ -57,5 +58,25 @@ describe("android release signing", () => {
     expect(workflow).toContain("scripts/verify-android-apk.mjs")
     expect(workflow).not.toContain("keytool -genkeypair")
     expect(workflow).not.toContain("debug.keystore")
+  })
+
+  it("sorts Android build-tools versions numerically instead of lexicographically", () => {
+    expect(compareBuildToolsVersion("34.0.0", "9.0.0")).toBeGreaterThan(0)
+    expect(compareBuildToolsVersion("35.0.0", "34.0.1")).toBeGreaterThan(0)
+    expect(compareBuildToolsVersion("34.0.0", "34.0.0")).toBe(0)
+  })
+
+  it("rejects multi-signer APKs and overflowing semver minor/patch segments", () => {
+    const cert = "a".repeat(64)
+    expect(() =>
+      verifyAndroidApk({
+        version: "0.2.7",
+        cert,
+        signerText: `Signer #1 certificate SHA-256 digest: ${cert}\nSigner #2 certificate SHA-256 digest: ${"b".repeat(64)}`,
+        badging: "package: name='com.gp.ladder.app' versionCode='2007'",
+      }),
+    ).toThrow(/多个签名证书/)
+    expect(() => androidVersionCode("0.1.1000")).toThrow(/0\.\.999/)
+    expect(() => androidVersionCode("0.1000.1")).toThrow(/0\.\.999/)
   })
 })

@@ -32,17 +32,25 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Assemble site
         run: |
+          set -euo pipefail
           mkdir -p _site/screenshots
           cp -R site/. _site/
           cp public/og.png public/app-icon.png public/favicon.png public/apple-touch-icon.png _site/
           cp public/robots.txt public/sitemap.xml public/manifest.webmanifest _site/
           cp docs/screenshots/*.jpg _site/screenshots/
+          rel_hash="$(sha256sum _site/releases.js | cut -c1-12)"
+          sed -i "s|\"./releases.js\"|\"./releases.js?v=${rel_hash}\"|g" _site/app.js
+          css_hash="$(sha256sum _site/styles.css | cut -c1-12)"
+          js_hash="$(sha256sum _site/app.js | cut -c1-12)"
+          sed -i "s|./styles.css\"|./styles.css?v=${css_hash}\"|g" _site/index.html
+          sed -i "s|./app.js\"|./app.js?v=${js_hash}\"|g" _site/index.html
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

@@ -24,11 +24,29 @@ export function allowLocalPackage(env = process.env) {
   return env.GP_LOCAL_BUILD === "1"
 }
 
+const FLAGS_WITH_VALUE = new Set(["-c", "--config", "-t", "--target", "-b", "--bundles", "-f", "--features", "-r", "--runner"])
+
+function skipLeadingFlags(args, start) {
+  let i = start
+  while (i < args.length && args[i].startsWith("-")) {
+    const flag = args[i]
+    i += 1
+    if (FLAGS_WITH_VALUE.has(flag) && i < args.length && !args[i].startsWith("-")) {
+      i += 1
+    }
+  }
+  return i
+}
+
 /** 是否为本机会生成 src-tauri/target 安装包的命令 */
 export function isPackageBuildArgv(argv) {
-  const a = (argv || []).filter((x) => x != null && String(x).trim() !== "")
-  if (a[0] === "build") return true
-  if (a[0] === "android" && a[1] === "build") return true
+  const a = (argv || []).map((x) => (x == null ? "" : String(x).trim())).filter(Boolean)
+  let i = skipLeadingFlags(a, 0)
+  if (a[i] === "build" || a[i] === "bundle") return true
+  if (a[i] === "android" || a[i] === "ios") {
+    i = skipLeadingFlags(a, i + 1)
+    if (a[i] === "build") return true
+  }
   return false
 }
 
@@ -59,7 +77,13 @@ export function main(argv = process.argv.slice(2), env = process.env) {
     console.error(localBuildHint(argv))
     return 1
   }
-  const entry = tauriCliEntry()
+  let entry
+  try {
+    entry = tauriCliEntry()
+  } catch {
+    console.error("未找到 @tauri-apps/cli，请先 npm install")
+    return 1
+  }
   const r = spawnSync(process.execPath, [entry, ...argv], {
     cwd: root,
     stdio: "inherit",

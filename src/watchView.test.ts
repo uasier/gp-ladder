@@ -9,6 +9,7 @@ import {
   toggleColumn,
   visibleColumns,
   watchCell,
+  watchGroupOptions,
   type WatchQuery,
 } from "./watchView"
 
@@ -65,6 +66,19 @@ describe("watch filters", () => {
     expect(watchCell("price", entry({ code: "300750" }), undefined).kind).toBe("empty")
     expect(watchCell("price", items[0], quotes["000001"])).toMatchObject({ kind: "number", value: 0 })
     expect(watchCell("riseDays", items[0], quotes["000001"])).toMatchObject({ kind: "number", value: 0 })
+  })
+
+  it("filters by group, ungrouped, and triggered price alerts", () => {
+    const groupedItems = [
+      entry({ code: "600519", group: "核心龙头", targetPrice: 1600, stopPrice: 1400 }),
+      entry({ code: "000001", group: "低吸观察", targetPrice: 12, stopPrice: 8 }),
+      entry({ code: "300750", group: "" }),
+    ]
+    expect(watchGroupOptions(groupedItems)).toEqual(["低吸观察", "核心龙头"])
+    expect(applyWatchQuery(groupedItems, quotes, query({ group: "核心龙头" })).items.map((i) => i.code)).toEqual(["600519"])
+    expect(applyWatchQuery(groupedItems, quotes, query({ group: "__ungrouped__" })).items.map((i) => i.code)).toEqual(["300750"])
+    expect(applyWatchQuery(groupedItems, quotes, query({ onlyAlerts: true })).items.map((i) => i.code)).toEqual(["600519"])
+    expect(watchCell("alert", groupedItems[0], quotes["600519"])).toMatchObject({ kind: "text" })
   })
 })
 

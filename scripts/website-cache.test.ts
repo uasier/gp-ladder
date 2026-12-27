@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ReleaseCache } from "../deploy/website/release-cache.mjs";
+import { createWebsiteServer } from "../deploy/website/server.mjs";
 import { parseRange } from "../deploy/website/ranges.mjs";
 
 const temporary: string[] = [];
@@ -114,13 +116,169 @@ describe("persistent website release mirror", () => {
     expect(await cache.refresh()).toBe(true);
     expect(await readFile((await cache.getDownload("v0.2.5", "installer-0.dmg")).filename, "utf8")).toBe("installer one");
   });
+
+  it("recovers from corrupted non-object assets.json and flags invalid updatedAt as stale", async () => {
+    const { cache, options } = await setup();
+    await cache.refresh();
+    await writeFile(cache.indexPath, "null");
+    const recoveredFromNull = new ReleaseCache(options);
+    expect(await recoveredFromNull.init()).toBe(true);
+    await writeFile(cache.indexPath, "[]");
+    const recoveredFromArray = new ReleaseCache(options);
+    expect(await recoveredFromArray.init()).toBe(true);
+
+    const manifest = JSON.parse(await readFile(cache.manifestPath, "utf8"));
+    manifest.updatedAt = "not-a-date";
+    await writeFile(cache.manifestPath, JSON.stringify(manifest));
+    const staleCache = new ReleaseCache(options);
+    expect(await staleCache.init()).toBe(true);
+    expect(staleCache.publicManifest().stale).toBe(true);
+  });
+
+  it("prunes replaced asset digests from disk after publishing a new manifest", async () => {
+    const { cache, bodies, setReleases } = await setup();
+    await cache.refresh();
+    const oldAsset = await cache.getDownload("v0.2.5", "installer-0.dmg");
+    expect(existsSync(oldAsset.filename)).toBe(true);
+
+    const next = release("v0.2.6", ["fresh installer"]);
+    bodies.set(next.assets[0].browser_download_url, "fresh installer");
+    setReleases([next]);
+    expect(await cache.refresh()).toBe(true);
+    expect(existsSync(oldAsset.filename)).toBe(false);
+    const fresh = await cache.getDownload("v0.2.6", "installer-0.dmg");
+    expect(await readFile(fresh.filename, "utf8")).toBe("fresh installer");
+  });
+
+  it("serves downloads with HTTP 206, clean 416, If-Range, ETag 304, and rejects bad requests", async () => {
+    const { cache, options } = await setup();
+    await cache.refresh();
+    const siteDir = await mkdtemp(path.join(tmpdir(), "gp-site-http-"));
+    temporary.push(siteDir);
+    await writeFile(path.join(siteDir, "index.html"), "<!doctype html><h1>ok</h1>");
+    const server = createWebsiteServer({ root: siteDir, cache });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const health = await fetch(`${base}/healthz`);
+      expect(health.status).toBe(200);
+      expect((await health.json()).assetsReady).toBe(true);
+
+      const partial = await fetch(`${base}/downloads/v0.2.5/installer-0.dmg`, {
+        headers: { Range: "BYTES=0-4" },
+      });
+      expect(partial.status).toBe(206);
+      expect(partial.headers.get("content-range")).toBe("bytes 0-4/13");
+      expect(partial.headers.get("content-disposition")).toContain('filename="installer-0.dmg"');
+      expect(partial.headers.get("content-disposition")).toContain("filename*=UTF-8''installer-0.dmg");
+      expect(await partial.text()).toBe("insta");
+      const etag = partial.headers.get("etag")!;
+
+      const apiRes = await fetch(`${base}/api/releases`);
+      expect(apiRes.status).toBe(200);
+      const apiEtag = apiRes.headers.get("etag")!;
+      expect(apiEtag).toMatch(/^W\/"[0-9a-f]{24}"$/);
+      expect((await fetch(`${base}/api/releases`, { headers: { "If-None-Match": apiEtag } })).status).toBe(304);
+
+      await writeFile(path.join(siteDir, "app.js"), "console.log('ok');");
+      const immutableAsset = await fetch(`${base}/app.js?v=0123456789ab`);
+      expect(immutableAsset.status).toBe(200);
+      expect(immutableAsset.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+      const plainAsset = await fetch(`${base}/app.js`);
+      expect(plainAsset.headers.get("cache-control")).toBe("no-cache");
+
+      const notModified = await fetch(`${base}/downloads/v0.2.5/installer-0.dmg`, {
+        headers: { "If-None-Match": `  ${etag}  ` },
+      });
+      expect(notModified.status).toBe(304);
+
+      const mismatchRange = await fetch(`${base}/downloads/v0.2.5/installer-0.dmg`, {
+        headers: { Range: "bytes=0-4", "If-Range": '"sha256:other"' },
+      });
+      expect(mismatchRange.status).toBe(200);
+      expect(await mismatchRange.text()).toBe("installer one");
+
+      const invalidRange = await fetch(`${base}/downloads/v0.2.5/installer-0.dmg`, {
+        headers: { Range: "bytes=999-" },
+      });
+      expect(invalidRange.status).toBe(416);
+      expect(invalidRange.headers.get("cache-control")).toBe("no-store");
+      expect(invalidRange.headers.get("content-disposition")).toBeNull();
+
+      const home = await fetch(`${base}/`);
+      const homeEtag = home.headers.get("etag")!;
+      expect(home.status).toBe(200);
+      expect((await fetch(`${base}/`, { headers: { "If-None-Match": homeEtag } })).status).toBe(304);
+      expect((await fetch(`${base}/%E0%A4%A`)).status).toBe(400);
+      expect((await fetch(`${base}/.hidden`)).status).toBe(404);
+      expect((await fetch(`${base}/`, { method: "POST" })).status).toBe(405);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      void options;
+    }
+  });
+
+  it("negotiates br/gzip compression with Vary header and persists warm-start asset fingerprints", async () => {
+    const { cache, options } = await setup();
+    await cache.refresh();
+    const indexJson = JSON.parse(await readFile(cache.indexPath, "utf8"));
+    const entries = Object.values(indexJson) as Array<{ fingerprint?: string }>;
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.every((e) => typeof e.fingerprint === "string" && e.fingerprint.includes(":"))).toBe(true);
+
+    // Cold-start instance trusts matching inode/mtime fingerprint, yet detects content tamper
+    const warm = new ReleaseCache(options);
+    expect(await warm.init()).toBe(true);
+    const dl = await warm.getDownload("v0.2.5", "installer-0.dmg");
+    expect(dl).not.toBeNull();
+    await writeFile(dl!.filename, "tampered data");
+    expect(await warm.getDownload("v0.2.5", "installer-0.dmg")).toBeNull();
+
+    // Restore valid file and verify br/gzip response negotiation on API & static files
+    await cache.refresh();
+    const siteDir = await mkdtemp(path.join(tmpdir(), "gp-site-comp-"));
+    temporary.push(siteDir);
+    const bigHtml = `<!doctype html><main>${"连涨天梯".repeat(200)}</main>`;
+    await writeFile(path.join(siteDir, "index.html"), bigHtml);
+    const server = createWebsiteServer({ root: siteDir, cache });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const apiBr = await fetch(`${base}/api/releases`, { headers: { "Accept-Encoding": "br, gzip" } });
+      expect(apiBr.status).toBe(200);
+      expect(apiBr.headers.get("vary")).toBe("Accept-Encoding");
+      expect(apiBr.headers.get("content-encoding")).toBe("br");
+      expect((await apiBr.json()).latest).toBe("v0.2.5");
+
+      const pageGz = await fetch(`${base}/`, { headers: { "Accept-Encoding": "gzip" } });
+      expect(pageGz.status).toBe(200);
+      expect(pageGz.headers.get("vary")).toBe("Accept-Encoding");
+      expect(pageGz.headers.get("content-encoding")).toBe("gzip");
+      expect(await pageGz.text()).toBe(bigHtml);
+
+      // Second request served from warm static memory cache with br encoding
+      const pageBr = await fetch(`${base}/`, { headers: { "Accept-Encoding": "br" } });
+      expect(pageBr.status).toBe(200);
+      expect(pageBr.headers.get("content-encoding")).toBe("br");
+      expect(await pageBr.text()).toBe(bigHtml);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
 
 describe("download byte ranges", () => {
   it.each([
-    ["bytes=0-4", { start: 0, end: 4 }], ["bytes=8-", { start: 8, end: 9 }],
+    ["bytes=0-4", { start: 0, end: 4 }], ["BYTES=0-4", { start: 0, end: 4 }], ["  bytes=0-4  ", { start: 0, end: 4 }], ["bytes=8-", { start: 8, end: 9 }],
     ["bytes=-3", { start: 7, end: 9 }], ["bytes=-30", { start: 0, end: 9 }],
-    ["bytes=7-99", { start: 7, end: 9 }], ["bytes=10-", "invalid"],
+    ["bytes=7-99", { start: 7, end: 9 }],
+    ["bytes=0-18446744073709551615", { start: 0, end: 9 }],
+    ["bytes=-18446744073709551615", { start: 0, end: 9 }],
+    ["bytes=18446744073709551615-", "invalid"],
+    ["bytes=10-", "invalid"],
     ["bytes=5-4", "invalid"], ["bytes=-0", "invalid"],
     ["bytes=-", null], ["bytes=0-1,4-5", null], [undefined, null],
   ])("handles %s", (range, expected) => { expect(parseRange(range, 10)).toEqual(expected); });

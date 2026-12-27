@@ -105,11 +105,16 @@
     html, body {
       margin: 0;
       background: var(--bg);
-      background-image: var(--bg-gradient);
-      background-attachment: fixed;
       color: var(--text);
       min-height: 100vh;
-      transition: background-color 0.25s ease, color 0.25s ease;
+    }
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background-image: var(--bg-gradient);
     }
     body {
       font: 14px/1.5 var(--font-sans);
@@ -299,7 +304,7 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      transition: all var(--transition-fast);
+      transition: color var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast);
     }
     .theme-toggle-btn:hover {
       color: var(--text);
@@ -379,9 +384,7 @@
       padding: 8px 12px;
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
-      background: var(--surface-bar);
-      backdrop-filter: blur(20px);
-      -webkit-backdrop-filter: blur(20px);
+      background: var(--surface);
       box-shadow: var(--shadow-md);
       margin-bottom: 12px;
       transition: border-color var(--transition-fast);
@@ -409,7 +412,7 @@
       padding: 7px 34px 7px 32px;
       outline: none;
       color: var(--text);
-      transition: all var(--transition-fast);
+      transition: border-color var(--transition-fast), box-shadow var(--transition-fast), background-color var(--transition-fast);
     }
     .search-box input[type="search"]:focus {
       border-color: var(--accent);
@@ -434,7 +437,7 @@
       padding: 7px 10px;
       outline: none;
       color: var(--text);
-      transition: all var(--transition-fast);
+      transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
     }
     .bar select {
       min-width: 130px;
@@ -747,6 +750,7 @@
        ========================================================= */
     .group {
       margin-bottom: 32px;
+      contain: layout style;
     }
     .group-h {
       display: flex;
@@ -798,11 +802,23 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
+      content-visibility: auto;
+      contain-intrinsic-size: auto 184px;
       box-shadow: var(--shadow-sm);
       transition: transform var(--transition-fast),
                   border-color var(--transition-fast),
                   box-shadow var(--transition-fast),
                   background var(--transition-fast);
+    }
+    button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, tr[tabindex]:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
     }
     .stock-card:hover {
       background: var(--surface-card-hover);
@@ -938,6 +954,7 @@
     table.list {
       width: 100%;
       border-collapse: collapse;
+      table-layout: fixed;
       font-size: 13px;
     }
     table.list th {
@@ -955,10 +972,18 @@
       padding: 11px 14px;
       border-bottom: 1px solid var(--border);
       color: var(--text-sub);
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
+    table.list td.col-hero { font-weight: 700; font-size: 14px; }
+    table.list td.col-price { font-weight: 600; color: var(--text); }
+    table.list td.col-semi { font-weight: 600; }
+    .col-day-num { font-weight: 700; color: var(--gold); }
+    .badge-sm { font-size: 10px; padding: 1px 6px; }
+    .tag-compact { margin: 0; }
     table.list tr {
       cursor: pointer;
-      transition: background var(--transition-fast);
+      transition: background-color var(--transition-fast);
     }
     table.list tbody tr:hover {
       background: var(--surface-card-hover);
@@ -1021,7 +1046,9 @@
       border-left: 1px solid var(--border);
       z-index: 60;
       transform: translateX(100%);
-      transition: transform var(--transition-normal);
+      visibility: hidden;
+      contain: layout style;
+      transition: transform var(--transition-normal), visibility var(--transition-normal);
       padding: 22px;
       overflow-y: auto;
       box-shadow: var(--shadow-lg);
@@ -1031,20 +1058,21 @@
     }
     .drawer.open {
       transform: none;
+      visibility: visible;
     }
     .mask {
       position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.45);
-      backdrop-filter: blur(2px);
-      -webkit-backdrop-filter: blur(2px);
+      background: rgba(0, 0, 0, 0.5);
       z-index: 50;
       opacity: 0;
+      visibility: hidden;
       pointer-events: none;
-      transition: opacity var(--transition-fast);
+      transition: opacity var(--transition-fast), visibility var(--transition-fast);
     }
     .mask.open {
       opacity: 1;
+      visibility: visible;
       pointer-events: auto;
     }
     .drawer-header {
@@ -1155,7 +1183,7 @@
       width: 40px;
       height: 40px;
       border-radius: 50%;
-      background: var(--surface-bar);
+      background: var(--surface);
       border: 1px solid var(--border);
       color: var(--text);
       display: flex;
@@ -1166,7 +1194,7 @@
       opacity: 0;
       transform: translateY(10px);
       pointer-events: none;
-      transition: all var(--transition-fast);
+      transition: opacity var(--transition-fast), transform var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast);
       z-index: 35;
     }
     .back-to-top.visible {
@@ -1225,7 +1253,7 @@
             <span class="refresh-btn-label">刷新实时数据</span>
           </button>
         </div>
-        <button type="button" class="theme-toggle-btn" id="themeToggleBtn" title="切换深色/浅色主题">
+        <button type="button" class="theme-toggle-btn" id="themeToggleBtn" title="切换深色/浅色主题" aria-label="切换深色/浅色主题">
           <!-- 太阳图标 (浅色模式显示) -->
           <svg class="sun-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
         </button>
@@ -1274,13 +1302,13 @@
         <span class="search-icon">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
         </span>
-        <input id="keywordInput" type="search" placeholder="名称 / 代码" />
+        <input id="keywordInput" type="search" placeholder="名称 / 代码" aria-label="搜索股票名称或代码" />
         <span class="search-kbd">/ 聚焦</span>
       </div>
 
-      <select id="industrySelect"></select>
+      <select id="industrySelect" aria-label="所属行业筛选"></select>
 
-      <select id="sortSelect">
+      <select id="sortSelect" aria-label="排序方式">
         <option value="days">连涨天数（高→低）</option>
         <option value="pct">累计涨跌幅（高→低）</option>
         <option value="todayPct">今日涨跌幅（高→低）</option>
@@ -1291,13 +1319,13 @@
         <option value="close">收盘价（高→低）</option>
       </select>
 
-      <div class="seg" id="viewSeg">
-        <button type="button" data-view="cards" class="on" title="按 1 快捷切换卡片">
-          <svg viewBox="0 0 24 24"><path d="M4 5h6v6H4zm10 0h6v6h-6zM4 15h6v6H4zm10 0h6v6h-6z"/></svg>
+      <div class="seg" id="viewSeg" role="group" aria-label="视图模式">
+        <button type="button" data-view="cards" class="on" aria-pressed="true" title="按 1 快捷切换卡片">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6v6H4zm10 0h6v6h-6zM4 15h6v6H4zm10 0h6v6h-6z"/></svg>
           卡片
         </button>
-        <button type="button" data-view="list" title="按 2 快捷切换列表">
-          <svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z"/></svg>
+        <button type="button" data-view="list" aria-pressed="false" title="按 2 快捷切换列表">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z"/></svg>
           列表
         </button>
       </div>
@@ -1351,7 +1379,7 @@
       </summary>
       <section class="filters">
         <div class="filter-item">
-          <label>平均涨幅区间</label>
+          <label for="pctRange">平均涨幅区间</label>
           <select id="pctRange">
             <option value="all">全部平均涨幅</option>
             <option value="0-5">0% - 5%</option>
@@ -1361,7 +1389,7 @@
           </select>
         </div>
         <div class="filter-item">
-          <label>平均换手率区间</label>
+          <label for="turnoverRange">平均换手率区间</label>
           <select id="turnoverRange">
             <option value="all">全部平均换手率</option>
             <option value="0-5">0% - 5%</option>
@@ -1371,7 +1399,7 @@
           </select>
         </div>
         <div class="filter-item">
-          <label>量比区间（倍）</label>
+          <label for="volumeRatioMin">量比区间（倍）</label>
           <div class="filter-range" role="group" aria-label="量比区间">
             <input id="volumeRatioMin" type="number" step="0.01" min="0" placeholder="最小量比" aria-label="最小量比" />
             <span>～</span>
@@ -1381,23 +1409,23 @@
           <small class="up" id="volumeRatioError" role="status" hidden>最小量比不能大于最大量比</small>
         </div>
         <div class="filter-item">
-          <label>累计涨跌幅区间（%）</label>
-          <div class="filter-range">
-            <input id="pctTotalMin" type="number" step="0.1" placeholder="最小" />
+          <label for="pctTotalMin">累计涨跌幅区间（%）</label>
+          <div class="filter-range" role="group" aria-label="累计涨跌幅区间">
+            <input id="pctTotalMin" type="number" step="0.1" placeholder="最小" aria-label="最小累计涨跌幅" />
             <span>～</span>
-            <input id="pctTotalMax" type="number" step="0.1" placeholder="最大" />
+            <input id="pctTotalMax" type="number" step="0.1" placeholder="最大" aria-label="最大累计涨跌幅" />
           </div>
         </div>
         <div class="filter-item">
-          <label>今日涨跌幅区间（%）</label>
-          <div class="filter-range">
-            <input id="todayPctMin" type="number" step="0.1" placeholder="最小" />
+          <label for="todayPctMin">今日涨跌幅区间（%）</label>
+          <div class="filter-range" role="group" aria-label="今日涨跌幅区间">
+            <input id="todayPctMin" type="number" step="0.1" placeholder="最小" aria-label="最小今日涨跌幅" />
             <span>～</span>
-            <input id="todayPctMax" type="number" step="0.1" placeholder="最大" />
+            <input id="todayPctMax" type="number" step="0.1" placeholder="最大" aria-label="最大今日涨跌幅" />
           </div>
         </div>
         <div class="filter-item">
-          <label>当前股价区间</label>
+          <label for="priceRange">当前股价区间</label>
           <select id="priceRange">
             <option value="all">全部股价</option>
             <option value="0-10">10 元以下</option>
@@ -1408,23 +1436,23 @@
           </select>
         </div>
         <div class="filter-item">
-          <label>当前股价自定义（元）</label>
-          <div class="filter-range">
-            <input id="priceMin" type="number" step="0.01" min="0" placeholder="最低价" />
+          <label for="priceMin">当前股价自定义（元）</label>
+          <div class="filter-range" role="group" aria-label="当前股价自定义区间">
+            <input id="priceMin" type="number" step="0.01" min="0" placeholder="最低价" aria-label="最低股价" />
             <span>～</span>
-            <input id="priceMax" type="number" step="0.01" min="0" placeholder="最高价" />
+            <input id="priceMax" type="number" step="0.01" min="0" placeholder="最高价" aria-label="最高股价" />
           </div>
         </div>
         <div class="filter-item">
-          <label>累计换手率区间（%）</label>
-          <div class="filter-range">
-            <input id="turnTotalMin" type="number" step="0.1" placeholder="最小" />
+          <label for="turnTotalMin">累计换手率区间（%）</label>
+          <div class="filter-range" role="group" aria-label="累计换手率区间">
+            <input id="turnTotalMin" type="number" step="0.1" placeholder="最小" aria-label="最小累计换手率" />
             <span>～</span>
-            <input id="turnTotalMax" type="number" step="0.1" placeholder="最大" />
+            <input id="turnTotalMax" type="number" step="0.1" placeholder="最大" aria-label="最大累计换手率" />
           </div>
         </div>
         <div class="filter-item">
-          <label>散户指数</label>
+          <label for="retailRange">散户指数</label>
           <select id="retailRange">
             <option value="all">全部散户指数</option>
             <option value="out">净流出（&lt; 0%）</option>
@@ -1436,28 +1464,28 @@
           </select>
         </div>
         <div class="filter-item">
-          <label>散户指数自定义区间（%）</label>
-          <div class="filter-range">
-            <input id="retailMin" type="number" step="0.1" placeholder="最小" value="__RETAIL_MIN__" />
+          <label for="retailMin">散户指数自定义区间（%）</label>
+          <div class="filter-range" role="group" aria-label="散户指数自定义区间">
+            <input id="retailMin" type="number" step="0.1" placeholder="最小" aria-label="最小散户指数" value="__RETAIL_MIN__" />
             <span>～</span>
-            <input id="retailMax" type="number" step="0.1" placeholder="最大" value="__RETAIL_MAX__" />
+            <input id="retailMax" type="number" step="0.1" placeholder="最大" aria-label="最大散户指数" value="__RETAIL_MAX__" />
           </div>
         </div>
         <div class="filter-item filter-wide">
-          <label>精选条件</label>
+          <label for="retailHLMax">精选条件</label>
           <div class="filter-range" style="margin-top: 6px;">
             <span>散户指数 &lt;</span>
-            <input id="retailHLMax" type="number" step="0.1" value="__HL_RETAIL_MAX__" />
+            <input id="retailHLMax" type="number" step="0.1" aria-label="精选散户指数上限" value="__HL_RETAIL_MAX__" />
             <span>%</span>
           </div>
           <div class="filter-range" style="margin-top: 8px;">
             <span>当日换手率 &lt;</span>
-            <input id="todayTurnHLMax" type="number" step="0.1" value="__HL_TODAY_TURN_MAX__" />
+            <input id="todayTurnHLMax" type="number" step="0.1" aria-label="精选当日换手率上限" value="__HL_TODAY_TURN_MAX__" />
             <span>%</span>
           </div>
           <div class="filter-range" style="margin-top: 8px;">
             <span>平均日涨幅 &gt;</span>
-            <input id="avgPctMin" type="number" step="0.1" value="__HL_AVG_PCT_MIN__" />
+            <input id="avgPctMin" type="number" step="0.1" aria-label="精选平均日涨幅下限" value="__HL_AVG_PCT_MIN__" />
             <span>%</span>
           </div>
         </div>
@@ -1474,7 +1502,7 @@
   <aside class="drawer" id="drawer" aria-hidden="true"></aside>
 
   <!-- 回到顶部浮球 -->
-  <button type="button" class="back-to-top" id="backToTop" title="回到顶部">
+  <button type="button" class="back-to-top" id="backToTop" title="回到顶部" aria-label="回到顶部">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"></polyline></svg>
   </button>
 
@@ -1486,13 +1514,17 @@
     // ==========================================
     const THEME_KEY = 'gp_theme_pref';
     function getPreferredTheme() {
-      const saved = localStorage.getItem(THEME_KEY);
-      if (saved) return saved;
+      try {
+        const saved = localStorage.getItem(THEME_KEY);
+        if (saved === 'dark' || saved === 'light') return saved;
+      } catch {}
       return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
     }
     function setTheme(theme) {
       document.documentElement.setAttribute('data-theme', theme);
-      localStorage.setItem(THEME_KEY, theme);
+      try {
+        localStorage.setItem(THEME_KEY, theme);
+      } catch {}
       updateThemeIcon(theme);
     }
     function updateThemeIcon(theme) {
@@ -1527,9 +1559,11 @@
       if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`;
       return `${Math.floor(seconds / 86400)} 天前`;
     }
+    const refreshedTimeEls = [...document.querySelectorAll('[data-refreshed-at]')];
     function updateRelativeTimes() {
+      if (document.hidden) return;
       const now = Date.now();
-      document.querySelectorAll('[data-refreshed-at]').forEach(el => {
+      refreshedTimeEls.forEach(el => {
         const value = el.dataset.refreshedAt || '';
         const timestamp = parseTimestamp(value);
         el.textContent = formatTimeAgo(value, now);
@@ -1540,7 +1574,7 @@
     }
     updateRelativeTimes();
     window.setInterval(updateRelativeTimes, 30000);
-    document.addEventListener('visibilitychange', updateRelativeTimes);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) updateRelativeTimes(); });
     window.addEventListener('focus', updateRelativeTimes);
 
     let refreshing = false;
@@ -1626,7 +1660,11 @@
       }
     }
     const refreshBtn = document.getElementById('refreshBtn');
-    if (refreshBtn) refreshBtn.addEventListener('click', startRefresh);
+    const isOfflineFile = location.protocol === 'file:';
+    if (refreshBtn) {
+      if (isOfflineFile) refreshBtn.hidden = true;
+      else refreshBtn.addEventListener('click', startRefresh);
+    }
 
     // ==========================================
     // 基础数据与元素引用
@@ -1669,6 +1707,80 @@
     let viewMode = 'cards';
     let exactDay = null;
     let selectedCode = null;
+    let activeRowEl = null;
+    let lastFocusedEl = null;
+    let defaultOnlyHighlight = true;
+    let rowByCode = new Map();
+    let allDays = [];
+    let inputDebounceTimer = 0;
+
+    function parseMetricNumber(value) {
+      if (value == null) return null;
+      if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+      let text = String(value).trim();
+      if (!text) return null;
+      if (text.charCodeAt(text.length - 1) === 37 && text.indexOf('%') === text.length - 1) {
+        text = text.slice(0, -1).trim();
+      } else if (text.includes('%')) {
+        text = text.replace(/%/g, '').trim();
+      }
+      if (text.includes(',')) text = text.replace(/,/g, '').trim();
+      if (!text || text === '-' || text === '--' || text === 'None' || text === 'null') return null;
+      const num = Number(text);
+      return Number.isFinite(num) ? num : null;
+    }
+    function normalizeNumber(value) {
+      return parseMetricNumber(value) ?? 0;
+    }
+    function toNullableNumber(value) {
+      const text = String(value ?? '').trim();
+      if (!text) return null;
+      const num = Number(text);
+      return Number.isFinite(num) ? num : null;
+    }
+    function isStStock(name) {
+      return !!(name && name.toUpperCase().includes('ST'));
+    }
+    function indexRows(rows) {
+      const byCode = new Map();
+      const daySet = new Set();
+      for (let i = 0; i < rows.length; i++) {
+        const item = rows[i];
+        const days = Number(item['连涨天数']) || 0;
+        const safeDays = Math.max(1, days);
+        const pctTotal = parseMetricNumber(item['连续涨跌幅']);
+        const turnTotal = parseMetricNumber(item['累计换手率']);
+        const annAvgPct = parseMetricNumber(item['平均涨幅/天']);
+        const annAvgTurn = parseMetricNumber(item['平均换手/天']);
+        const livePrice = parseMetricNumber(item['现价']);
+        const closePrice = parseMetricNumber(item['收盘价(元)']);
+        const vrRaw = parseMetricNumber(item['量比']);
+        const nameRaw = String(item['股票简称'] || '');
+        const codeRaw = String(item['股票代码'] || '');
+        item._m = {
+          days,
+          pctTotal,
+          turnTotal,
+          avgPct: annAvgPct !== null ? annAvgPct : (pctTotal === null ? null : pctTotal / safeDays),
+          avgTurn: annAvgTurn !== null ? annAvgTurn : (turnTotal === null ? null : turnTotal / safeDays),
+          todayPct: parseMetricNumber(item['今日涨跌幅']),
+          todayTurn: parseMetricNumber(item['今日换手率']),
+          vr: vrRaw !== null && vrRaw >= 0 ? vrRaw : null,
+          price: livePrice !== null ? livePrice : closePrice,
+          closePrice,
+          retail: parseMetricNumber(item['散户指数']),
+          ind: item['所属行业'] || '未知',
+          nameU: nameRaw.toUpperCase(),
+          codeU: codeRaw.toUpperCase(),
+          isSt: isStStock(nameRaw),
+        };
+        byCode.set(codeRaw, item);
+        daySet.add(days);
+      }
+      rowByCode = byCode;
+      allDays = [...daySet].sort((a, b) => b - a);
+    }
+    indexRows(data);
 
     function getParams() {
       const source = location.search || (location.hash ? '?' + location.hash.substring(1) : '');
@@ -1772,19 +1884,38 @@
     }
 
     function syncChips() {
-      document.getElementById('excludeStChip').classList.toggle('on', excludeStCheckbox.checked);
-      document.getElementById('onlyHighlightChip').classList.toggle('on', onlyHighlightCheckbox.checked);
-      document.getElementById('onlyHighlightChip').classList.toggle('gold', onlyHighlightCheckbox.checked);
-      document.getElementById('todayUpChip').classList.toggle('on', todayPctMinInput.value === '0');
-      document.getElementById('retailOutChip').classList.toggle('on', retailRangeSelect.value === 'out');
+      const excludeStChip = document.getElementById('excludeStChip');
+      const onlyHighlightChip = document.getElementById('onlyHighlightChip');
+      const todayUpChip = document.getElementById('todayUpChip');
+      const retailOutChip = document.getElementById('retailOutChip');
+      excludeStChip.classList.toggle('on', excludeStCheckbox.checked);
+      excludeStChip.setAttribute('aria-pressed', String(excludeStCheckbox.checked));
+      onlyHighlightChip.classList.toggle('on', onlyHighlightCheckbox.checked);
+      onlyHighlightChip.classList.toggle('gold', onlyHighlightCheckbox.checked);
+      onlyHighlightChip.setAttribute('aria-pressed', String(onlyHighlightCheckbox.checked));
+      const todayUpOn = todayPctMinInput.value === '0';
+      todayUpChip.classList.toggle('on', todayUpOn);
+      todayUpChip.setAttribute('aria-pressed', String(todayUpOn));
+      const retailOutOn = retailRangeSelect.value === 'out';
+      retailOutChip.classList.toggle('on', retailOutOn);
+      retailOutChip.setAttribute('aria-pressed', String(retailOutOn));
       document.querySelectorAll('.price-chip').forEach(chip => {
-        chip.classList.toggle('on', priceRangeSelect && priceRangeSelect.value === chip.dataset.price);
+        const on = Boolean(priceRangeSelect && priceRangeSelect.value === chip.dataset.price);
+        chip.classList.toggle('on', on);
+        chip.setAttribute('aria-pressed', String(on));
       });
 
       const hasFilter = !excludeStCheckbox.checked ||
-        !onlyHighlightCheckbox.checked ||
+        onlyHighlightCheckbox.checked !== defaultOnlyHighlight ||
+        pctTotalMinInput.value !== '' ||
+        pctTotalMaxInput.value !== '' ||
         todayPctMinInput.value !== '' ||
+        todayPctMaxInput.value !== '' ||
+        turnTotalMinInput.value !== '' ||
+        turnTotalMaxInput.value !== '' ||
         retailRangeSelect.value !== 'all' ||
+        retailMinInput.value !== '' ||
+        retailMaxInput.value !== '' ||
         industrySelect.value !== 'all' ||
         keywordInput.value.trim() !== '' ||
         exactDay !== null ||
@@ -1821,7 +1952,7 @@
       if (priceMinInput) priceMinInput.value = '';
       if (priceMaxInput) priceMaxInput.value = '';
       excludeStCheckbox.checked = true;
-      onlyHighlightCheckbox.checked = true;
+      onlyHighlightCheckbox.checked = defaultOnlyHighlight;
       daysRange.value = '0';
       daysValue.textContent = '0';
       exactDay = null;
@@ -1829,23 +1960,38 @@
       handleChange();
     }
 
+    function escHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, ch => (
+        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+      ));
+    }
+
     function initFilters() {
-      industrySelect.innerHTML = ['<option value="all">全部行业</option>', ...industries.map(item => `<option value="${item}">${item}</option>`)].join('');
-      const onChange = () => { syncChips(); handleChange(); };
-      [keywordInput, industrySelect, pctRangeSelect, turnoverRangeSelect, retailRangeSelect, sortSelect, priceRangeSelect].forEach(el => {
-        if (el) el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change', onChange);
+      industrySelect.innerHTML = ['<option value="all">全部行业</option>', ...industries.map(item => `<option value="${escHtml(item)}">${escHtml(item)}</option>`)].join('');
+      const onChange = () => {
+        window.clearTimeout(inputDebounceTimer);
+        syncChips();
+        handleChange();
+      };
+      const onDebouncedInput = () => {
+        syncChips();
+        window.clearTimeout(inputDebounceTimer);
+        inputDebounceTimer = window.setTimeout(handleChange, 120);
+      };
+      [industrySelect, pctRangeSelect, turnoverRangeSelect, retailRangeSelect, sortSelect, priceRangeSelect].forEach(el => {
+        if (el) el.addEventListener('change', onChange);
       });
-      [pctTotalMinInput, pctTotalMaxInput, todayPctMinInput, todayPctMaxInput, turnTotalMinInput, turnTotalMaxInput, retailMinInput, retailMaxInput, priceMinInput, priceMaxInput, volumeRatioMinInput, volumeRatioMaxInput].forEach(el => {
-        if (el) el.addEventListener('input', onChange);
+      [keywordInput, pctTotalMinInput, pctTotalMaxInput, todayPctMinInput, todayPctMaxInput, turnTotalMinInput, turnTotalMaxInput, retailMinInput, retailMaxInput, priceMinInput, priceMaxInput, volumeRatioMinInput, volumeRatioMaxInput].forEach(el => {
+        if (el) el.addEventListener('input', onDebouncedInput);
       });
       excludeStCheckbox.addEventListener('change', onChange);
       onlyHighlightCheckbox.addEventListener('change', onChange);
-      daysRange.addEventListener('input', () => { daysValue.textContent = daysRange.value; onChange(); });
+      daysRange.addEventListener('input', () => { daysValue.textContent = daysRange.value; onDebouncedInput(); });
       applyHighlightRuleFromParams();
       applyRetailFilterFromParams();
       applyPriceFilterFromParams();
       syncHighlightInputsFromRule();
-      const onHLChange = () => { updateHighlightRuleFromInputs(); onChange(); };
+      const onHLChange = () => { updateHighlightRuleFromInputs(); onDebouncedInput(); };
       [avgPctMinInput, todayTurnHLMaxInput, retailHLMaxInput].forEach(el => {
         if (el) el.addEventListener('input', onHLChange);
       });
@@ -1880,15 +2026,25 @@
         const btn = e.target.closest('button');
         if (!btn) return;
         viewMode = btn.dataset.view;
-        document.querySelectorAll('#viewSeg button').forEach(b => b.classList.toggle('on', b === btn));
+        document.querySelectorAll('#viewSeg button').forEach(b => {
+          const active = b === btn;
+          b.classList.toggle('on', active);
+          b.setAttribute('aria-pressed', String(active));
+        });
         handleChange();
       });
 
+      if (data.length > 0 && onlyHighlightCheckbox.checked && !data.some(shouldHighlight)) {
+        defaultOnlyHighlight = false;
+        onlyHighlightCheckbox.checked = false;
+      }
+
+      let backTopVisible = false;
       window.addEventListener('scroll', () => {
-        if (window.scrollY > 280) {
-          backToTop.classList.add('visible');
-        } else {
-          backToTop.classList.remove('visible');
+        const next = window.scrollY > 280;
+        if (next !== backTopVisible) {
+          backTopVisible = next;
+          backToTop.classList.toggle('visible', next);
         }
       }, { passive: true });
       backToTop.addEventListener('click', () => {
@@ -1896,36 +2052,28 @@
       });
     }
 
-    function normalizeNumber(value) {
-      if (!value) return 0;
-      const num = Number(String(value).replace('%', ''));
-      return Number.isNaN(num) ? 0 : num;
-    }
-    function toNullableNumber(value) {
-      const text = String(value ?? '').trim();
-      if (!text) return null;
-      const num = Number(text);
-      return Number.isNaN(num) ? null : num;
-    }
-    function getPctRange(rangeValue) {
-      const mapping = { '0-5': { min: 0, max: 5 }, '5-10': { min: 5, max: 10 }, '10-15': { min: 10, max: 15 }, '15+': { min: 15, max: null } };
-      return mapping[rangeValue] || { min: null, max: null };
-    }
-    function getTurnoverRange(rangeValue) {
-      const mapping = { '0-5': { min: 0, max: 5 }, '5-10': { min: 5, max: 10 }, '10-20': { min: 10, max: 20 }, '20+': { min: 20, max: null } };
-      return mapping[rangeValue] || { min: null, max: null };
-    }
-    function getRetailPresetRange(rangeValue) {
-      const mapping = {
-        out: { min: null, max: 0, maxExclusive: true },
-        in: { min: 0, max: null, minExclusive: true },
-        '-5-0': { min: -5, max: 0 },
-        '0-5': { min: 0, max: 5 },
-        '5-10': { min: 5, max: 10 },
-        '10+': { min: 10, max: null },
-      };
-      return mapping[rangeValue] || { min: null, max: null };
-    }
+    const PCT_RANGES = { '0-5': { min: 0, max: 5 }, '5-10': { min: 5, max: 10 }, '10-15': { min: 10, max: 15 }, '15+': { min: 15, max: null } };
+    const TURNOVER_RANGES = { '0-5': { min: 0, max: 5 }, '5-10': { min: 5, max: 10 }, '10-20': { min: 10, max: 20 }, '20+': { min: 20, max: null } };
+    const RETAIL_RANGES = {
+      out: { min: null, max: 0, maxExclusive: true },
+      in: { min: 0, max: null, minExclusive: true },
+      '-5-0': { min: -5, max: 0 },
+      '0-5': { min: 0, max: 5 },
+      '5-10': { min: 5, max: 10 },
+      '10+': { min: 10, max: null },
+    };
+    const PRICE_RANGES = {
+      '0-10': { min: 0, max: 10 },
+      '10-20': { min: 10, max: 20 },
+      '20-50': { min: 20, max: 50 },
+      '50-100': { min: 50, max: 100 },
+      '100+': { min: 100, max: null },
+    };
+    const EMPTY_RANGE = { min: null, max: null };
+    function getPctRange(v) { return PCT_RANGES[v] || EMPTY_RANGE; }
+    function getTurnoverRange(v) { return TURNOVER_RANGES[v] || EMPTY_RANGE; }
+    function getRetailPresetRange(v) { return RETAIL_RANGES[v] || EMPTY_RANGE; }
+    function getPriceRange(v) { return PRICE_RANGES[v] || EMPTY_RANGE; }
 
     const HIGHLIGHT_RULE = {
       retailMax: __HL_RETAIL_MAX__,
@@ -1933,71 +2081,40 @@
       avgPctMin: __HL_AVG_PCT_MIN__,
     };
 
-    function getAvgTurnover(item) {
-      const days = Math.max(1, Number(item['连涨天数']) || 0);
-      return normalizeNumber(item['累计换手率']) / days;
-    }
-    function getAvgPct(item) {
-      const days = Math.max(1, Number(item['连涨天数']) || 0);
-      return normalizeNumber(item['连续涨跌幅']) / days;
-    }
-    function getRetailIndex(item) {
-      const text = String(item['散户指数'] ?? '').trim();
-      if (!text) return null;
-      return normalizeNumber(text);
-    }
-    function getTodayPct(item) {
-      const text = String(item['今日涨跌幅'] ?? '').trim();
-      if (!text) return null;
-      return normalizeNumber(text);
-    }
-    function getTodayTurnover(item) {
-      const text = String(item['今日换手率'] ?? '').trim();
-      if (!text) return null;
-      return normalizeNumber(text);
-    }
-    function getVolumeRatio(item) {
-      const text = String(item['量比'] ?? '').trim();
-      if (!text) return null;
-      const value = Number(text);
-      return Number.isFinite(value) && value >= 0 ? value : null;
-    }
+    function getAvgTurnover(item) { return item._m ? item._m.avgTurn : null; }
+    function getAvgPct(item) { return item._m ? item._m.avgPct : null; }
+    function getRetailIndex(item) { return item._m ? item._m.retail : null; }
+    function getTodayPct(item) { return item._m ? item._m.todayPct : null; }
+    function getTodayTurnover(item) { return item._m ? item._m.todayTurn : null; }
+    function getVolumeRatio(item) { return item._m ? item._m.vr : null; }
     function formatVolumeRatio(item) {
       const value = getVolumeRatio(item);
       return value === null ? '--' : `${value.toFixed(2)} 倍`;
     }
-    function getPrice(item) {
-      const live = String(item['现价'] ?? '').trim();
-      if (live) return normalizeNumber(live);
-      const close = String(item['收盘价(元)'] ?? '').trim();
-      if (close) return normalizeNumber(close);
-      return null;
-    }
-    function getPriceRange(rangeValue) {
-      const mapping = {
-        '0-10': { min: 0, max: 10 },
-        '10-20': { min: 10, max: 20 },
-        '20-50': { min: 20, max: 50 },
-        '50-100': { min: 50, max: 100 },
-        '100+': { min: 100, max: null },
-      };
-      return mapping[rangeValue] || { min: null, max: null };
-    }
+    function getPrice(item) { return item._m ? item._m.price : null; }
     function shouldHighlight(item) {
-      const retail = getRetailIndex(item);
-      const todayTurnover = getTodayTurnover(item);
-      const avgPct = getAvgPct(item);
-      if (retail === null || retail >= HIGHLIGHT_RULE.retailMax) return false;
-      if (todayTurnover === null || todayTurnover >= HIGHLIGHT_RULE.todayTurnoverMax) return false;
-      if (avgPct <= HIGHLIGHT_RULE.avgPctMin) return false;
+      const m = item._m;
+      if (!m) return false;
+      if (m.retail === null || m.retail >= HIGHLIGHT_RULE.retailMax) return false;
+      if (m.todayTurn === null || m.todayTurn >= HIGHLIGHT_RULE.todayTurnoverMax) return false;
+      if (m.avgPct === null || m.avgPct <= HIGHLIGHT_RULE.avgPctMin) return false;
       return true;
-    }
-    function isStStock(name) {
-      return !!(name && name.toUpperCase().includes('ST'));
     }
     function pctClass(v) { return v > 0 ? 'up' : v < 0 ? 'down' : 'flat'; }
 
-    function filterData() {
+    const cmpDesc = (a, b) => (a === null && b === null ? 0 : a === null ? 1 : b === null ? -1 : b - a);
+    const SORTERS = {
+      days: (a, b) => b._m.days - a._m.days,
+      pct: (a, b) => cmpDesc(a._m.pctTotal, b._m.pctTotal),
+      todayPct: (a, b) => cmpDesc(a._m.todayPct, b._m.todayPct),
+      avgPct: (a, b) => cmpDesc(a._m.avgPct, b._m.avgPct),
+      avgTurnover: (a, b) => cmpDesc(a._m.avgTurn, b._m.avgTurn),
+      retail: (a, b) => cmpDesc(a._m.retail, b._m.retail),
+      price: (a, b) => cmpDesc(a._m.price, b._m.price),
+      close: (a, b) => cmpDesc(a._m.closePrice, b._m.closePrice),
+    };
+
+    function filterAndFacet() {
       const keyword = keywordInput.value.trim().toUpperCase();
       const industry = industrySelect.value;
       const pctRange = pctRangeSelect.value;
@@ -2017,6 +2134,7 @@
       const turnTotalMin = toNullableNumber(turnTotalMinInput.value);
       const turnTotalMax = toNullableNumber(turnTotalMaxInput.value);
       const retailPreset = retailRangeSelect ? retailRangeSelect.value : 'all';
+      const retailPresetRange = retailPreset && retailPreset !== 'all' ? getRetailPresetRange(retailPreset) : null;
       const retailMin = toNullableNumber(retailMinInput && retailMinInput.value);
       const retailMax = toNullableNumber(retailMaxInput && retailMaxInput.value);
       const minDays = Number(daysRange.value);
@@ -2027,82 +2145,80 @@
       const { min: turnoverMin, max: turnoverMax } = getTurnoverRange(turnoverRange);
       const { min: presetPriceMin, max: presetPriceMax } = getPriceRange(pricePreset);
 
-      let filtered = data.filter(item => {
-        const day = Number(item['连涨天数']) || 0;
-        const pct = normalizeNumber(item['连续涨跌幅']);
-        const turnover = normalizeNumber(item['累计换手率']);
-        const avgPct = getAvgPct(item);
-        const avgTurnover = getAvgTurnover(item);
-        if (exactDay !== null && day !== exactDay) return false;
-        if (day < minDays) return false;
-        if (industry !== 'all' && item['所属行业'] !== industry) return false;
-        if (pctTotalMin !== null && pct < pctTotalMin) return false;
-        if (pctTotalMax !== null && pct > pctTotalMax) return false;
-        const todayPct = getTodayPct(item);
+      const filtered = [];
+      const dayCounts = {};
+      let dayTotal = 0;
+      const indCounts = {};
+
+      for (let i = 0; i < data.length; i++) {
+        const item = data[i];
+        const m = item._m;
+        if (m.days < minDays) continue;
+        if (excludeSt && m.isSt) continue;
+        if (onlyHighlight && !shouldHighlight(item)) continue;
+        if (keyword && !m.nameU.includes(keyword) && !m.codeU.includes(keyword)) continue;
+        if (pctTotalMin !== null || pctTotalMax !== null) {
+          if (m.pctTotal === null) continue;
+          if (pctTotalMin !== null && m.pctTotal < pctTotalMin) continue;
+          if (pctTotalMax !== null && m.pctTotal > pctTotalMax) continue;
+        }
         if (todayPctMin !== null || todayPctMax !== null) {
-          if (todayPct === null) return false;
-          if (todayPctMin !== null && todayPct < todayPctMin) return false;
-          if (todayPctMax !== null && todayPct > todayPctMax) return false;
+          if (m.todayPct === null) continue;
+          if (todayPctMin !== null && m.todayPct < todayPctMin) continue;
+          if (todayPctMax !== null && m.todayPct > todayPctMax) continue;
         }
         if (volumeRatioMin !== null || volumeRatioMax !== null) {
-          const volumeRatio = getVolumeRatio(item);
-          if (volumeRatio === null) return false;
-          if (volumeRatioMin !== null && volumeRatio < volumeRatioMin) return false;
-          if (volumeRatioMax !== null && volumeRatio > volumeRatioMax) return false;
+          if (m.vr === null) continue;
+          if (volumeRatioMin !== null && m.vr < volumeRatioMin) continue;
+          if (volumeRatioMax !== null && m.vr > volumeRatioMax) continue;
         }
-        const price = getPrice(item);
-        if (pricePreset && pricePreset !== 'all') {
-          if (price === null) return false;
-          if (presetPriceMin !== null && price < presetPriceMin) return false;
-          if (presetPriceMax !== null && price >= presetPriceMax) return false;
+        if ((pricePreset && pricePreset !== 'all') || priceMin !== null || priceMax !== null) {
+          if (m.price === null) continue;
+          if (pricePreset && pricePreset !== 'all') {
+            if (presetPriceMin !== null && m.price < presetPriceMin) continue;
+            if (presetPriceMax !== null && m.price >= presetPriceMax) continue;
+          }
+          if (priceMin !== null && m.price < priceMin) continue;
+          if (priceMax !== null && m.price > priceMax) continue;
         }
-        if (priceMin !== null || priceMax !== null) {
-          if (price === null) return false;
-          if (priceMin !== null && price < priceMin) return false;
-          if (priceMax !== null && price > priceMax) return false;
+        if (turnTotalMin !== null || turnTotalMax !== null) {
+          if (m.turnTotal === null) continue;
+          if (turnTotalMin !== null && m.turnTotal < turnTotalMin) continue;
+          if (turnTotalMax !== null && m.turnTotal > turnTotalMax) continue;
         }
-        if (turnTotalMin !== null && turnover < turnTotalMin) return false;
-        if (turnTotalMax !== null && turnover > turnTotalMax) return false;
-        const retail = getRetailIndex(item);
-        if (retailPreset && retailPreset !== 'all') {
-          const preset = getRetailPresetRange(retailPreset);
-          if (retail === null) return false;
-          if (preset.min !== null && (preset.minExclusive ? retail <= preset.min : retail < preset.min)) return false;
-          if (preset.max !== null && (preset.maxExclusive ? retail >= preset.max : retail > preset.max)) return false;
-        }
-        if (retailMin !== null || retailMax !== null) {
-          if (retail === null) return false;
-          if (retailMin !== null && retail < retailMin) return false;
-          if (retailMax !== null && retail > retailMax) return false;
+        if (retailPresetRange || retailMin !== null || retailMax !== null) {
+          if (m.retail === null) continue;
+          if (retailPresetRange) {
+            if (retailPresetRange.min !== null && (retailPresetRange.minExclusive ? m.retail <= retailPresetRange.min : m.retail < retailPresetRange.min)) continue;
+            if (retailPresetRange.max !== null && (retailPresetRange.maxExclusive ? m.retail >= retailPresetRange.max : m.retail > retailPresetRange.max)) continue;
+          }
+          if (retailMin !== null && m.retail < retailMin) continue;
+          if (retailMax !== null && m.retail > retailMax) continue;
         }
         if (pctRange !== 'all') {
-          if (pctMin !== null && avgPct < pctMin) return false;
-          if (pctMax !== null && avgPct >= pctMax) return false;
+          if (m.avgPct === null) continue;
+          if (pctMin !== null && m.avgPct < pctMin) continue;
+          if (pctMax !== null && m.avgPct >= pctMax) continue;
         }
         if (turnoverRange !== 'all') {
-          if (turnoverMin !== null && avgTurnover < turnoverMin) return false;
-          if (turnoverMax !== null && avgTurnover >= turnoverMax) return false;
+          if (m.avgTurn === null) continue;
+          if (turnoverMin !== null && m.avgTurn < turnoverMin) continue;
+          if (turnoverMax !== null && m.avgTurn >= turnoverMax) continue;
         }
-        if (excludeSt && isStStock(item['股票简称'])) return false;
-        if (onlyHighlight && !shouldHighlight(item)) return false;
-        if (keyword) {
-          const name = String(item['股票简称'] || '').toUpperCase();
-          const code = String(item['股票代码'] || '').toUpperCase();
-          return name.includes(keyword) || code.includes(keyword);
+
+        const matchDay = exactDay === null || m.days === exactDay;
+        const matchInd = industry === 'all' || m.ind === industry;
+        if (matchDay && matchInd) filtered.push(item);
+        if (matchInd) {
+          dayCounts[m.days] = (dayCounts[m.days] || 0) + 1;
+          dayTotal += 1;
         }
-        return true;
-      });
-      const sorters = {
-        days: (a, b) => (Number(b['连涨天数']) || 0) - (Number(a['连涨天数']) || 0),
-        pct: (a, b) => normalizeNumber(b['连续涨跌幅']) - normalizeNumber(a['连续涨跌幅']),
-        todayPct: (a, b) => (getTodayPct(b) ?? Number.NEGATIVE_INFINITY) - (getTodayPct(a) ?? Number.NEGATIVE_INFINITY),
-        avgPct: (a, b) => getAvgPct(b) - getAvgPct(a),
-        avgTurnover: (a, b) => getAvgTurnover(b) - getAvgTurnover(a),
-        retail: (a, b) => (getRetailIndex(b) ?? Number.NEGATIVE_INFINITY) - (getRetailIndex(a) ?? Number.NEGATIVE_INFINITY),
-        price: (a, b) => (getPrice(b) ?? Number.NEGATIVE_INFINITY) - (getPrice(a) ?? Number.NEGATIVE_INFINITY),
-        close: (a, b) => normalizeNumber(b['收盘价(元)']) - normalizeNumber(a['收盘价(元)']),
-      };
-      return filtered.sort(sorters[sort]);
+        if (matchDay) {
+          indCounts[m.ind] = (indCounts[m.ind] || 0) + 1;
+        }
+      }
+      filtered.sort(SORTERS[sort] || SORTERS.days);
+      return { filtered, dayCounts, dayTotal, indCounts };
     }
 
     function groupByDays(list) {
@@ -2113,9 +2229,15 @@
       }, {});
     }
     function buildDetailUrl(code) {
-      if (!code) return '#';
-      const trimmed = code.trim();
-      return `https://quote.eastmoney.com/${trimmed.startsWith('6') ? 'sh' : 'sz'}${trimmed}.html`;
+      const digits = String(code ?? '').replace(/\D+/g, '');
+      if (!digits) return '#';
+      const normalized = digits.length <= 6 ? digits.padStart(6, '0') : digits.slice(-6);
+      const market = normalized.startsWith('6') || normalized.startsWith('5') || normalized.startsWith('900')
+        ? 'sh'
+        : normalized.startsWith('92') || normalized.startsWith('4') || normalized.startsWith('8')
+          ? 'bj'
+          : 'sz';
+      return `https://quote.eastmoney.com/${market}${encodeURIComponent(normalized)}.html`;
     }
 
     function cardHtml(item) {
@@ -2123,59 +2245,51 @@
       const todayPct = getTodayPct(item);
       const retail = getRetailIndex(item);
       const hl = shouldHighlight(item);
-      const retailClass = retail === null ? 'flat' : retail > 0 ? 'in' : 'out';
-      const retailIcon = retail === null ? '' : retail > 0 ? '▲ 净流入' : '▼ 净流出';
+      const retailClass = retail === null || retail === 0 ? 'flat' : retail > 0 ? 'in' : 'out';
+      const retailIcon = retail === null || retail === 0 ? '' : retail > 0 ? '▲ 净流入' : '▼ 净流出';
       const active = selectedCode === item['股票代码'] ? ' active' : '';
       return `
-        <button type="button" class="stock-card${hl ? ' highlight' : ''}${active}" data-code="${item['股票代码']}">
+        <button type="button" class="stock-card${hl ? ' highlight' : ''}${active}" data-code="${escHtml(item['股票代码'])}">
           <div class="card-top">
             <div>
               <div class="code-wrap">
-                <span class="code">${item['股票代码'] || ''}</span>
+                <span class="code">${escHtml(item['股票代码'] || '')}</span>
               </div>
-              <div class="name">${item['股票简称']}</div>
+              <div class="name">${escHtml(item['股票简称'])}</div>
             </div>
             ${hl ? '<span class="badge">⭐️ 精选</span>' : ''}
           </div>
           <div class="card-main-stat">
             <span class="pct-label">连涨累计</span>
-            <span class="pct-value ${pctClass(pctValue)}">${item['连续涨跌幅'] || '--'}</span>
+            <span class="pct-value ${pctClass(pctValue)}">${escHtml(item['连续涨跌幅'] || '--')}</span>
           </div>
           <div class="quote-row">
-            <div>现价 <span class="quote-price">${item['现价'] || '--'}</span></div>
-            <div class="quote-today ${pctClass(todayPct ?? 0)}">今 ${item['今日涨跌幅'] || '--'}</div>
+            <div>现价 <span class="quote-price">${escHtml(item['现价'] || '--')}</span></div>
+            <div class="quote-today ${pctClass(todayPct ?? 0)}">今 ${escHtml(item['今日涨跌幅'] || '--')}</div>
           </div>
           <div class="tags">
-            <span class="tag">${item['所属行业'] || '未知'}</span>
-            <span class="tag">量比 ${formatVolumeRatio(item)}</span>
-            <span class="tag ${retailClass}">散户 ${item['散户指数'] || '--'} ${retailIcon}</span>
+            <span class="tag">${escHtml(item['所属行业'] || '未知')}</span>
+            <span class="tag">量比 ${escHtml(formatVolumeRatio(item))}</span>
+            <span class="tag ${retailClass}">散户 ${escHtml(item['散户指数'] || '--')} ${retailIcon}</span>
           </div>
         </button>`;
     }
 
-    function renderDayPills(list) {
-      const days = [...new Set(data.map(i => Number(i['连涨天数']) || 0))].sort((a,b) => b - a);
-      const counts = {};
-      list.forEach(i => { const d = Number(i['连涨天数']) || 0; counts[d] = (counts[d] || 0) + 1; });
-      document.getElementById('dayPills').innerHTML = ['<button type="button" class="day-chip' + (exactDay===null?' on':'') + '" data-day="">全部天数 <span class="badge-count">' + list.length + '</span></button>']
-        .concat(days.map(d => {
+    function renderDayPills(counts, total) {
+      document.getElementById('dayPills').innerHTML = ['<button type="button" class="day-chip' + (exactDay===null?' on':'') + '" data-day="">全部天数 <span class="badge-count">' + total + '</span></button>']
+        .concat(allDays.map(d => {
           const isTopTier = d >= 4;
           return `<button type="button" class="day-chip${isTopTier ? ' top-tier' : ''}${exactDay===d?' on':''}" data-day="${d}">${d} 天 <span class="badge-count">${counts[d] || 0}</span></button>`;
         }))
         .join('');
     }
 
-    function renderIndustryPills() {
-      const counts = {};
-      data.forEach(item => {
-        const name = item['所属行业'] || '未知';
-        counts[name] = (counts[name] || 0) + 1;
-      });
+    function renderIndustryPills(counts) {
       const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 12).map(entry => entry[0]);
       const current = industrySelect.value;
       document.getElementById('industryPills').innerHTML =
         `<button type="button" class="ind-chip${current === 'all' ? ' on' : ''}" data-ind="all">全部行业</button>` +
-        top.map(name => `<button type="button" class="ind-chip${current === name ? ' on' : ''}" data-ind="${name}">${name} <span class="badge-count">${counts[name]}</span></button>`).join('');
+        top.map(name => `<button type="button" class="ind-chip${current === name ? ' on' : ''}" data-ind="${escHtml(name)}">${escHtml(name)} <span class="badge-count">${counts[name]}</span></button>`).join('');
     }
 
     function render(list) {
@@ -2195,8 +2309,10 @@
           <div class="empty">
             <div class="empty-icon">🔍</div>
             <p>暂无符合条件的股票</p>
-            <button type="button" onclick="resetAllFilters()">重置筛选</button>
+            <button type="button" id="emptyResetBtn">重置筛选</button>
           </div>`;
+        const resetBtn = document.getElementById('emptyResetBtn');
+        if (resetBtn) resetBtn.addEventListener('click', resetAllFilters);
         return;
       }
       if (viewMode === 'list') {
@@ -2206,23 +2322,23 @@
           const active = selectedCode === item['股票代码'] ? ' class="active"' : '';
           const hl = shouldHighlight(item);
           const retail = getRetailIndex(item);
-          const retailColor = retail === null ? 'flat' : retail > 0 ? 'up' : 'down';
-          return `<tr${active} data-code="${item['股票代码']}">
+          const retailColor = retail === null || retail === 0 ? 'flat' : retail > 0 ? 'up' : 'down';
+          return `<tr${active} tabindex="0" data-code="${escHtml(item['股票代码'])}">
             <td>
               <div class="table-stock-name">
-                <span>${item['股票简称']}</span>
-                ${hl ? '<span class="badge" style="font-size:10px; padding:1px 6px;">⭐️ 精选</span>' : ''}
+                <span>${escHtml(item['股票简称'])}</span>
+                ${hl ? '<span class="badge badge-sm">⭐️ 精选</span>' : ''}
               </div>
-              <span class="code">${item['股票代码']}</span>
+              <span class="code">${escHtml(item['股票代码'])}</span>
             </td>
-            <td class="num"><span style="font-weight:700; color:var(--gold);">${item['连涨天数']}</span> 天</td>
-            <td class="num ${pctClass(pctValue)}" style="font-weight:700; font-size:14px;">${item['连续涨跌幅'] || '--'}</td>
-            <td class="num" style="font-weight:600; color:var(--text);">${item['现价'] || '--'}</td>
-            <td class="num ${pctClass(todayPct ?? 0)}" style="font-weight:600;">${item['今日涨跌幅'] || '--'}</td>
-            <td class="num ${retailColor}">${item['散户指数'] || '--'}</td>
-            <td class="num">${item['今日换手率'] || '--'}</td>
-            <td class="num">${formatVolumeRatio(item)}</td>
-            <td><span class="tag" style="margin:0;">${item['所属行业'] || ''}</span></td>
+            <td class="num"><span class="col-day-num">${escHtml(item['连涨天数'])}</span> 天</td>
+            <td class="num col-hero ${pctClass(pctValue)}">${escHtml(item['连续涨跌幅'] || '--')}</td>
+            <td class="num col-price">${escHtml(item['现价'] || '--')}</td>
+            <td class="num col-semi ${pctClass(todayPct ?? 0)}">${escHtml(item['今日涨跌幅'] || '--')}</td>
+            <td class="num ${retailColor}">${escHtml(item['散户指数'] || '--')}</td>
+            <td class="num">${escHtml(item['今日换手率'] || '--')}</td>
+            <td class="num">${escHtml(formatVolumeRatio(item))}</td>
+            <td><span class="tag tag-compact">${escHtml(item['所属行业'] || '')}</span></td>
           </tr>`;
         }).join('');
         container.innerHTML = `
@@ -2258,44 +2374,47 @@
         </section>`).join('');
     }
 
-    function openDrawer(code) {
-      const item = data.find(i => i['股票代码'] === code);
+    function openDrawer(code, sourceEl) {
+      const item = rowByCode.get(code);
       if (!item) return;
+      if (!drawer.classList.contains('open')) {
+        lastFocusedEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      }
       selectedCode = code;
       const avgPct = getAvgPct(item);
       const avgTurnover = getAvgTurnover(item);
       const todayPct = getTodayPct(item);
       const hl = shouldHighlight(item);
       const retail = getRetailIndex(item);
-      const retailTrend = retail === null ? '' : retail > 0 ? '(主力流出/散户追高)' : '(主力吸筹/散户离场)';
+      const retailTrend = retail === null || retail === 0 ? '' : retail > 0 ? '(主力流出/散户追高)' : '(主力吸筹/散户离场)';
 
       drawer.innerHTML = `
         <div class="drawer-header">
           <div>
             <div class="code-wrap">
-              <span class="code" style="font-size:13px;">${item['股票代码']}</span>
+              <span class="code" style="font-size:13px;">${escHtml(item['股票代码'])}</span>
             </div>
-            <h2>${item['股票简称']}</h2>
+            <h2>${escHtml(item['股票简称'])}</h2>
             <div style="display:flex; gap:6px; align-items:center; margin-top:4px;">
-              <span class="tag">${item['所属行业'] || '行业未知'}</span>
-              <span class="tag" style="color:var(--gold); border-color:var(--gold-border); background:var(--gold-bg);">${item['连涨天数']} 连涨天</span>
+              <span class="tag">${escHtml(item['所属行业'] || '行业未知')}</span>
+              <span class="tag" style="color:var(--gold); border-color:var(--gold-border); background:var(--gold-bg);">${escHtml(item['连涨天数'])} 连涨天</span>
               ${hl ? '<span class="badge">⭐️ 精选标的</span>' : ''}
             </div>
           </div>
-          <button type="button" class="drawer-close" id="drawerCloseBtn" title="关闭 (Esc)">✕</button>
+          <button type="button" class="drawer-close" id="drawerCloseBtn" title="关闭 (Esc)" aria-label="关闭详情">✕</button>
         </div>
 
         <div>
           <div class="drawer-section-title">今日行情</div>
           <div class="kv-card">
-            <div class="kv-item"><span>现价</span><b>${item['现价'] || '--'} 元</b></div>
-            <div class="kv-item"><span>今日涨跌幅</span><b class="${pctClass(todayPct ?? 0)}">${item['今日涨跌幅'] || '--'}</b></div>
-            <div class="kv-item"><span>今日换手率</span><b>${item['今日换手率'] || '--'}</b></div>
-            <div class="kv-item"><span>量比</span><b>${formatVolumeRatio(item)}</b></div>
-            <div class="kv-item"><span>成交额</span><b>${item['成交额'] || '--'}</b></div>
+            <div class="kv-item"><span>现价</span><b>${escHtml(item['现价'] || '--')} 元</b></div>
+            <div class="kv-item"><span>今日涨跌幅</span><b class="${pctClass(todayPct ?? 0)}">${escHtml(item['今日涨跌幅'] || '--')}</b></div>
+            <div class="kv-item"><span>今日换手率</span><b>${escHtml(item['今日换手率'] || '--')}</b></div>
+            <div class="kv-item"><span>量比</span><b>${escHtml(formatVolumeRatio(item))}</b></div>
+            <div class="kv-item"><span>成交额</span><b>${escHtml(item['成交额'] || '--')}</b></div>
             <div class="kv-item" style="grid-column: 1 / -1;">
               <span>今开 / 最高 / 最低</span>
-              <b>${item['今开'] || '--'} / ${item['今高'] || '--'} / ${item['今低'] || '--'}</b>
+              <b>${escHtml(item['今开'] || '--')} / ${escHtml(item['今高'] || '--')} / ${escHtml(item['今低'] || '--')}</b>
             </div>
           </div>
         </div>
@@ -2303,11 +2422,11 @@
         <div>
           <div class="drawer-section-title">连涨数据</div>
           <div class="kv-card">
-            <div class="kv-item"><span>连涨天数</span><b style="color:var(--gold);">${item['连涨天数']} 天</b></div>
-            <div class="kv-item"><span>连涨累计</span><b class="${pctClass(normalizeNumber(item['连续涨跌幅']))}">${item['连续涨跌幅'] || '--'}</b></div>
-            <div class="kv-item"><span>平均涨幅/天</span><b>${avgPct.toFixed(2)}%</b></div>
-            <div class="kv-item"><span>平均换手/天</span><b>${avgTurnover.toFixed(2)}%</b></div>
-            <div class="kv-item" style="grid-column: 1 / -1;"><span>榜单收盘价</span><b>${item['收盘价(元)'] || '--'} 元</b></div>
+            <div class="kv-item"><span>连涨天数</span><b style="color:var(--gold);">${escHtml(item['连涨天数'])} 天</b></div>
+            <div class="kv-item"><span>连涨累计</span><b class="${pctClass(normalizeNumber(item['连续涨跌幅']))}">${escHtml(item['连续涨跌幅'] || '--')}</b></div>
+            <div class="kv-item"><span>平均涨幅/天</span><b>${avgPct === null ? '--' : `${avgPct.toFixed(2)}%`}</b></div>
+            <div class="kv-item"><span>平均换手/天</span><b>${avgTurnover === null ? '--' : `${avgTurnover.toFixed(2)}%`}</b></div>
+            <div class="kv-item" style="grid-column: 1 / -1;"><span>榜单收盘价</span><b>${escHtml(item['收盘价(元)'] || '--')} 元</b></div>
           </div>
         </div>
 
@@ -2316,20 +2435,20 @@
           <div class="kv-card">
             <div class="kv-item">
               <span>散户指数 (小单占比)</span>
-              <b class="${pctClass(retail ?? 0)}">${item['散户指数'] || '--'}</b>
+              <b class="${pctClass(retail ?? 0)}">${escHtml(item['散户指数'] || '--')}</b>
             </div>
             <div class="kv-item">
               <span>散户净额</span>
-              <b>${item['散户净额'] || '--'}</b>
+              <b>${escHtml(item['散户净额'] || '--')}</b>
             </div>
-            <div class="kv-item"><span>市盈率 (PE)</span><b>${item['市盈率'] || '--'}</b></div>
-            <div class="kv-item"><span>行情更新时刻</span><b>${item['行情时间'] || '--'}</b></div>
+            <div class="kv-item"><span>市盈率 (PE)</span><b>${escHtml(item['市盈率'] || '--')}</b></div>
+            <div class="kv-item"><span>行情更新时刻</span><b>${escHtml(item['行情时间'] || '--')}</b></div>
             ${retailTrend ? `<div class="kv-item" style="grid-column:1 / -1;"><span style="color:var(--text-sub);">${retailTrend}</span></div>` : ''}
           </div>
         </div>
 
         <div class="acts">
-          <a class="primary" href="${buildDetailUrl(item['股票代码'])}" target="_blank" rel="noopener">
+          <a class="primary" href="${escHtml(buildDetailUrl(item['股票代码']))}" target="_blank" rel="noopener noreferrer">
             打开东财行情
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           </a>
@@ -2339,65 +2458,103 @@
 
       drawer.classList.add('open');
       mask.classList.add('open');
+      drawer.setAttribute('role', 'dialog');
+      drawer.setAttribute('aria-modal', 'true');
       drawer.setAttribute('aria-hidden', 'false');
 
       const closeBtn = document.getElementById('drawerCloseBtn');
-      if (closeBtn) closeBtn.onclick = closeDrawer;
+      if (closeBtn) {
+        closeBtn.onclick = closeDrawer;
+        closeBtn.focus();
+      }
 
       const copyBtn = document.getElementById('copyCodeBtn');
       if (copyBtn) copyBtn.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(item['股票代码']);
-          copyBtn.textContent = '✓ 已复制';
-          setTimeout(() => { if (copyBtn) copyBtn.textContent = '复制代码'; }, 1800);
-        } catch {
-          copyBtn.textContent = item['股票代码'];
+        const text = String(item['股票代码'] || '');
+        let ok = false;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          try { await navigator.clipboard.writeText(text); ok = true; } catch {}
         }
+        if (!ok) {
+          const area = document.createElement('textarea');
+          area.value = text;
+          area.setAttribute('readonly', '');
+          area.style.cssText = 'position:fixed;left:-9999px;opacity:0;';
+          document.body.appendChild(area);
+          try { area.select(); ok = document.execCommand('copy'); } catch {}
+          area.remove();
+        }
+        copyBtn.textContent = ok ? '✓ 已复制' : text;
+        if (ok) setTimeout(() => { if (copyBtn) copyBtn.textContent = '复制代码'; }, 1800);
       };
 
-      document.querySelectorAll('[data-code]').forEach(el => el.classList.toggle('active', el.getAttribute('data-code') === code));
+      if (activeRowEl && activeRowEl.isConnected) activeRowEl.classList.remove('active');
+      activeRowEl = sourceEl || container.querySelector(`[data-code="${CSS.escape(code)}"]`);
+      if (activeRowEl) activeRowEl.classList.add('active');
     }
 
     function closeDrawer() {
+      const wasOpen = drawer.classList.contains('open');
       selectedCode = null;
       drawer.classList.remove('open');
       mask.classList.remove('open');
       drawer.setAttribute('aria-hidden', 'true');
-      document.querySelectorAll('[data-code]').forEach(el => el.classList.remove('active'));
+      if (activeRowEl && activeRowEl.isConnected) activeRowEl.classList.remove('active');
+      activeRowEl = null;
+      if (wasOpen && lastFocusedEl && lastFocusedEl.isConnected) {
+        lastFocusedEl.focus();
+      }
+      lastFocusedEl = null;
     }
 
     function handleChange() {
-      const filtered = filterData();
+      const { filtered, dayCounts, dayTotal, indCounts } = filterAndFacet();
       if (resultCount) {
         resultCount.innerHTML = `符合条件 <b>${filtered.length}</b> / ${data.length} 只`;
       }
-      renderDayPills(filtered);
-      renderIndustryPills();
+      renderDayPills(dayCounts, dayTotal);
+      renderIndustryPills(indCounts);
       render(filtered);
+      activeRowEl = selectedCode ? container.querySelector(`[data-code="${CSS.escape(selectedCode)}"]`) : null;
     }
 
     function applySnapshot(payload) {
       data = Array.isArray(payload.rows) ? payload.rows : [];
+      indexRows(data);
       industries = Array.isArray(payload.industries) ? payload.industries : [];
-      const timeText = payload.updated_at || '尚未刷新';
+      const timeText = String(payload.updated_at ?? payload.updatedAt ?? '') || '尚未刷新';
+      const totalCount = Math.max(0, Math.trunc(Number(payload.count ?? data.length) || 0));
+      const maxDaysNum = Math.max(0, Math.trunc(Number(payload.max_days ?? payload.maxDays ?? 0) || 0));
+      const quoteAtText = String(payload.quote_at ?? payload.quoteAt ?? '') || '--';
       const refreshedAt = document.getElementById('refreshedAt');
       if (refreshedAt) {
         refreshedAt.dataset.refreshedAt = timeText;
         refreshedAt.classList.remove('just-updated');
-        void refreshedAt.offsetWidth;
-        refreshedAt.classList.add('just-updated');
+        window.requestAnimationFrame(() => refreshedAt.classList.add('just-updated'));
       }
       const kpiTotal = document.getElementById('kpiTotal');
-      if (kpiTotal) kpiTotal.innerHTML = `${payload.count || 0} <small>只</small>`;
+      if (kpiTotal) {
+        kpiTotal.textContent = '';
+        kpiTotal.append(document.createTextNode(`${totalCount} `));
+        const unit = document.createElement('small');
+        unit.textContent = '只';
+        kpiTotal.append(unit);
+      }
       const kpiMaxDays = document.getElementById('kpiMaxDays');
-      if (kpiMaxDays) kpiMaxDays.innerHTML = `${payload.max_days || 0} <small>天</small>`;
+      if (kpiMaxDays) {
+        kpiMaxDays.textContent = '';
+        kpiMaxDays.append(document.createTextNode(`${maxDaysNum} `));
+        const unit = document.createElement('small');
+        unit.textContent = '天';
+        kpiMaxDays.append(unit);
+      }
       const kpiQuoteAt = document.getElementById('kpiQuoteAt');
-      if (kpiQuoteAt) kpiQuoteAt.textContent = payload.quote_at || '--';
+      if (kpiQuoteAt) kpiQuoteAt.textContent = quoteAtText;
       const kpiGeneratedAt = document.getElementById('kpiGeneratedAt');
       if (kpiGeneratedAt) kpiGeneratedAt.dataset.refreshedAt = timeText;
       updateRelativeTimes();
       if (daysRange) {
-        daysRange.max = String(payload.max_days || 0);
+        daysRange.max = String(maxDaysNum);
         if (Number(daysRange.value) > Number(daysRange.max)) {
           daysRange.value = '0';
           if (daysValue) daysValue.textContent = '0';
@@ -2405,12 +2562,12 @@
       }
       if (industrySelect) {
         const current = industrySelect.value || 'all';
-        industrySelect.innerHTML = ['<option value="all">全部行业</option>', ...industries.map(item => `<option value="${item}">${item}</option>`)].join('');
+        industrySelect.innerHTML = ['<option value="all">全部行业</option>', ...industries.map(item => `<option value="${escHtml(item)}">${escHtml(item)}</option>`)].join('');
         industrySelect.value = current === 'all' || industries.includes(current) ? current : 'all';
       }
       handleChange();
       if (selectedCode) {
-        if (data.some(item => item['股票代码'] === selectedCode)) openDrawer(selectedCode);
+        if (rowByCode.has(selectedCode)) openDrawer(selectedCode);
         else closeDrawer();
       }
     }
@@ -2432,21 +2589,33 @@
     container.addEventListener('click', (e) => {
       const el = e.target.closest('[data-code]');
       if (!el) return;
-      openDrawer(el.getAttribute('data-code'));
+      openDrawer(el.getAttribute('data-code'), el);
+    });
+    container.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const el = e.target.closest('tr[data-code]');
+      if (!el || e.target !== el) return;
+      e.preventDefault();
+      openDrawer(el.getAttribute('data-code'), el);
     });
     mask.addEventListener('click', closeDrawer);
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeDrawer();
-      if (e.key === '/' && !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) {
+      if (e.key === 'Escape' && drawer.classList.contains('open')) {
+        closeDrawer();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const activeEl = document.activeElement;
+      const typing = activeEl && (['INPUT', 'SELECT', 'TEXTAREA'].includes(activeEl.tagName) || activeEl.isContentEditable);
+      if (typing) return;
+      if (e.key === '/') {
         e.preventDefault();
         keywordInput.focus();
         keywordInput.select();
-      }
-      if (e.key === '1' && !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) {
+      } else if (e.key === '1') {
         const btn = document.querySelector('#viewSeg button[data-view="cards"]');
         if (btn) btn.click();
-      }
-      if (e.key === '2' && !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) {
+      } else if (e.key === '2') {
         const btn = document.querySelector('#viewSeg button[data-view="list"]');
         if (btn) btn.click();
       }

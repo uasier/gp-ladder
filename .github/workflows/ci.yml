@@ -14,9 +14,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    runs-on: macos-latest
-    name: Test and version check
+  frontend-and-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    name: Frontend, website & Rust web
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,12 +30,14 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          key: ci-macos
+          key: ci-ubuntu-web
 
       - name: Install frontend deps
         run: npm ci
@@ -45,5 +48,42 @@ jobs:
       - name: Test frontend
         run: npm test
 
-      - name: Test rust
-        run: npm run test:rust
+      - name: Typecheck and build frontend
+        run: npm run build
+
+      - name: Build static website
+        run: npm run site:build
+
+      - name: Test rust (web)
+        run: npm run test:rust:web
+
+      - name: Clippy (web)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --features web --all-targets -- -D warnings
+
+  rust-desktop:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    name: Rust desktop test & clippy
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ci-macos-desktop
+
+      - name: Ensure frontendDist dir exists for tauri::generate_context!
+        run: mkdir -p dist
+
+      - name: Test rust (desktop)
+        run: cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1
+
+      - name: Clippy (desktop)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings

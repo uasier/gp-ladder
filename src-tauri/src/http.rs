@@ -1,21 +1,75 @@
-//! 内置 HTTP 客户端：不依赖本机 Python，请求直接由 App 发出。
+//! 内置 HTTP 客户端：复用连接池，不依赖本机 Python，请求直接由 App 发出。
 
-use encoding_rs::{Encoding, GBK, UTF_8};
+use encoding_rs::{Encoding, GBK};
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use std::io::Read;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 pub const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36";
 
-fn build_client(timeout: Duration, trust_env: bool) -> Result<Client, String> {
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_RESPONSE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PREALLOC_BYTES: usize = 4 * 1024 * 1024;
+
+fn build_pooled_client(trust_env: bool, http1_only: bool) -> Result<Client, String> {
     let mut builder = Client::builder()
-        .timeout(timeout)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+        .pool_max_idle_per_host(24)
+        .tcp_keepalive(Some(Duration::from_secs(30)))
         .user_agent(USER_AGENT)
-        .gzip(true);
+        .gzip(true)
+        .deflate(true);
     if !trust_env {
         builder = builder.no_proxy();
     }
+    if http1_only {
+        builder = builder.http1_only();
+    }
     builder.build().map_err(|e| format!("创建 HTTP 客户端失败: {e}"))
+}
+
+pub fn client(trust_env: bool) -> Result<&'static Client, String> {
+    static PROXY_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    static DIRECT_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    let slot = if trust_env {
+        &PROXY_CLIENT
+    } else {
+        &DIRECT_CLIENT
+    };
+    slot.get_or_init(|| build_pooled_client(trust_env, false))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+pub fn http1_client(trust_env: bool) -> Result<&'static Client, String> {
+    static PROXY_H1: OnceLock<Result<Client, String>> = OnceLock::new();
+    static DIRECT_H1: OnceLock<Result<Client, String>> = OnceLock::new();
+    let slot = if trust_env { &PROXY_H1 } else { &DIRECT_H1 };
+    slot.get_or_init(|| build_pooled_client(trust_env, true))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+pub fn trust_env_candidates() -> &'static [bool] {
+    let has_proxy = [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()));
+    if has_proxy {
+        &[true, false]
+    } else {
+        &[false]
+    }
 }
 
 fn header_map(pairs: &[(&str, &str)]) -> Result<HeaderMap, String> {
@@ -28,31 +82,45 @@ fn header_map(pairs: &[(&str, &str)]) -> Result<HeaderMap, String> {
     Ok(map)
 }
 
+pub(crate) fn read_bounded(response: reqwest::blocking::Response) -> Result<Vec<u8>, String> {
+    let prealloc = match response.content_length() {
+        Some(len) if len > MAX_RESPONSE_BYTES => {
+            return Err(format!("响应体过大（{len} 字节）"));
+        }
+        Some(len) => (len as usize).min(MAX_PREALLOC_BYTES),
+        None => 8 * 1024,
+    };
+    let mut buf = Vec::with_capacity(prealloc);
+    let limit = MAX_RESPONSE_BYTES + 1;
+    response
+        .take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取响应失败: {e}"))?;
+    if buf.len() as u64 > MAX_RESPONSE_BYTES {
+        return Err("响应体超过大小上限".into());
+    }
+    Ok(buf)
+}
+
 #[allow(dead_code)]
 fn decode_body(bytes: &[u8], content_type: Option<&str>) -> String {
     if let Some(ct) = content_type {
-        if let Some(charset) = ct.split("charset=").nth(1) {
-            let name = charset
-                .trim()
-                .trim_matches('"')
-                .split(';')
-                .next()
-                .unwrap_or("")
-                .trim();
-            if let Some(enc) = Encoding::for_label(name.as_bytes()) {
-                return enc.decode(bytes).0.into_owned();
+        for part in ct.split(';').skip(1) {
+            let trimmed = part.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("charset") {
+                    let name = v.trim().trim_matches('"');
+                    if let Some(enc) = Encoding::for_label(name.as_bytes()) {
+                        return enc.decode(bytes).0.into_owned();
+                    }
+                }
             }
         }
     }
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.to_string();
     }
-    let utf = UTF_8.decode(bytes).0.into_owned();
-    if utf.contains('\u{FFFD}') {
-        GBK.decode(bytes).0.into_owned()
-    } else {
-        utf
-    }
+    GBK.decode(bytes).0.into_owned()
 }
 
 #[allow(dead_code)]
@@ -62,12 +130,13 @@ pub fn get_bytes(
     timeout: Duration,
     trust_env: bool,
 ) -> Result<(Vec<u8>, Option<String>), String> {
-    let client = build_client(timeout, trust_env)?;
-    let response = client
+    let http_client = client(trust_env)?;
+    let response = http_client
         .get(url)
+        .timeout(timeout)
         .headers(header_map(headers)?)
         .send()
-        .map_err(|e| format!("请求失败: {e}"))?;
+        .map_err(|e| format!("请求失败: {}", e.without_url()))?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("HTTP {status}"));
@@ -77,14 +146,14 @@ pub fn get_bytes(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(ToOwned::to_owned);
-    let bytes = response.bytes().map_err(|e| format!("读取响应失败: {e}"))?;
-    Ok((bytes.to_vec(), content_type))
+    let bytes = read_bounded(response)?;
+    Ok((bytes, content_type))
 }
 
 #[allow(dead_code)]
 pub fn get_text(url: &str, headers: &[(&str, &str)], timeout: Duration) -> Result<String, String> {
     let mut last = String::new();
-    for trust_env in [true, false] {
+    for &trust_env in trust_env_candidates() {
         match get_bytes(url, headers, timeout, trust_env) {
             Ok((bytes, ct)) => return Ok(decode_body(&bytes, ct.as_deref())),
             Err(err) => last = err,
@@ -100,18 +169,30 @@ pub fn get_json(
     timeout: Duration,
     trust_env: bool,
 ) -> Result<serde_json::Value, String> {
-    let client = build_client(timeout, trust_env)?;
-    let response = client
+    let http_client = client(trust_env)?;
+    let response = http_client
         .get(url)
+        .timeout(timeout)
         .query(query)
         .headers(header_map(headers)?)
         .send()
-        .map_err(|e| format!("请求失败: {e}"))?;
+        .map_err(|e| format!("请求失败: {}", e.without_url()))?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("HTTP {status}"));
     }
-    response
-        .json()
-        .map_err(|e| format!("解析 JSON 失败: {e}"))
+    let bytes = read_bounded(response)?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("解析 JSON 失败: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_body_handles_case_insensitive_charset() {
+        let (gbk_bytes, _, _) = GBK.encode("连涨天梯");
+        let decoded = decode_body(&gbk_bytes, Some("text/html; CHARSET=\"GBK\""));
+        assert_eq!(decoded, "连涨天梯");
+    }
 }

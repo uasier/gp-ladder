@@ -1,7 +1,8 @@
+import { memo } from "react"
 import type { BoardKind, Snapshot } from "../types"
 import { RelativeTime } from "./RelativeTime"
 
-export function KpiGrid({ snapshot, board }: { snapshot: Snapshot; board: BoardKind }) {
+export const KpiGrid = memo(function KpiGrid({ snapshot, board }: { snapshot: Snapshot; board: BoardKind }) {
   const zt = board === "zt" || board === "jjzt"
   return (
     <section className="kpi-grid">
@@ -72,4 +73,4 @@ export function KpiGrid({ snapshot, board }: { snapshot: Snapshot; board: BoardK
       </div>
     </section>
   )
-}
+})

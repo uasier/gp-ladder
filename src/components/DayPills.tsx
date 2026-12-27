@@ -1,4 +1,4 @@
-import type { WheelEvent } from "react"
+import { memo, useEffect, useRef } from "react"
 
 type Props = {
   days: number[]
@@ -10,7 +10,7 @@ type Props = {
   onSelect: (day: number | null) => void
 }
 
-export function DayPills({
+export const DayPills = memo(function DayPills({
   days,
   counts,
   total,
@@ -19,18 +19,32 @@ export function DayPills({
   allLabel = "全部阶梯",
   onSelect,
 }: Props) {
-  const handleWheel = (e: WheelEvent<HTMLDivElement>) => {
-    if (e.deltaY !== 0 && !e.deltaX) {
-      e.currentTarget.scrollLeft += e.deltaY
+  const trackRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const el = trackRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0 || e.deltaX !== 0) return
+      const maxScroll = el.scrollWidth - el.clientWidth
+      if (maxScroll <= 1) return
+      const next = Math.max(0, Math.min(maxScroll, el.scrollLeft + e.deltaY))
+      if (next !== el.scrollLeft) {
+        e.preventDefault()
+        el.scrollLeft = next
+      }
     }
-  }
+    el.addEventListener("wheel", onWheel, { passive: false })
+    return () => el.removeEventListener("wheel", onWheel)
+  }, [])
 
   return (
     <div className="days-track-container" role="navigation" aria-label="天梯阶梯层级切换">
-      <div className="days" onWheel={handleWheel}>
+      <div className="days" ref={trackRef}>
         <button
           type="button"
           className={`day-chip ${exactDay === null ? "on" : ""}`}
+          aria-pressed={exactDay === null}
           onClick={() => onSelect(null)}
         >
           <span className="chip-text">{allLabel}</span>
@@ -43,6 +57,7 @@ export function DayPills({
               key={day}
               type="button"
               className={`day-chip ${isTopTier ? "top-tier" : ""} ${exactDay === day ? "on" : ""}`}
+              aria-pressed={exactDay === day}
               onClick={() => onSelect(day)}
               title={isTopTier ? `高度空间梯队 (${day}${unit})` : `${day}${unit}`}
             >
@@ -55,4 +70,4 @@ export function DayPills({
       </div>
     </div>
   )
-}
+})

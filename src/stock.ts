@@ -1,150 +1,252 @@
-import type { FilterState, HighlightRule, SortKey, StockRow } from "./types"
+import { DEFAULT_FILTERS, type FilterState, type HighlightRule, type SortKey, type StockRow } from "./types"
+
+type NumericRange = { min: number | null; max: number | null }
+type RetailRange = { min: number | null; max: number | null; minExclusive?: boolean; maxExclusive?: boolean }
+
+const EMPTY_RANGE: NumericRange = { min: null, max: null }
+
+const PCT_RANGES: Record<string, NumericRange> = {
+  "0-5": { min: 0, max: 5 },
+  "5-10": { min: 5, max: 10 },
+  "10-15": { min: 10, max: 15 },
+  "15+": { min: 15, max: null },
+}
+
+const TURNOVER_RANGES: Record<string, NumericRange> = {
+  "0-5": { min: 0, max: 5 },
+  "5-10": { min: 5, max: 10 },
+  "10-20": { min: 10, max: 20 },
+  "20+": { min: 20, max: null },
+}
+
+const RETAIL_RANGES: Record<string, RetailRange> = {
+  out: { min: null, max: 0, maxExclusive: true },
+  in: { min: 0, max: null, minExclusive: true },
+  "-5-0": { min: -5, max: 0, maxExclusive: true },
+  "0-5": { min: 0, max: 5, maxExclusive: true },
+  "5-10": { min: 5, max: 10, maxExclusive: true },
+  "10+": { min: 10, max: null },
+}
+
+const PRICE_RANGES: Record<string, NumericRange> = {
+  "0-10": { min: 0, max: 10 },
+  "10-20": { min: 10, max: 20 },
+  "20-50": { min: 20, max: 50 },
+  "50-100": { min: 50, max: 100 },
+  "100+": { min: 100, max: null },
+}
+
+export function parseMetricNumber(value: unknown): number | null {
+  if (value == null) return null
+  if (typeof value === "number") return Number.isFinite(value) ? value : null
+  let text = (typeof value === "string" ? value : String(value)).trim()
+  if (!text) return null
+  if (text.charCodeAt(text.length - 1) === 37 && text.indexOf("%") === text.length - 1) {
+    text = text.slice(0, -1).trim()
+  } else if (text.includes("%")) {
+    text = text.replace(/%/g, "").trim()
+  }
+  if (text.includes(",")) {
+    text = text.replace(/,/g, "").trim()
+  }
+  if (!text || text === "-" || text === "--" || text === "None" || text === "null") return null
+  const num = Number(text)
+  return Number.isFinite(num) ? num : null
+}
 
 export function normalizeNumber(value: unknown): number {
-  if (value == null || value === "") return 0
-  const num = Number(String(value).replace("%", "").replace(/,/g, "").trim())
-  return Number.isNaN(num) ? 0 : num
+  return parseMetricNumber(value) ?? 0
 }
 
 export function toNullableNumber(value: unknown): number | null {
   const text = String(value ?? "").trim()
   if (!text) return null
   const num = Number(text)
-  return Number.isNaN(num) ? null : num
+  return Number.isFinite(num) ? num : null
 }
 
-export function getPctRange(rangeValue: string) {
-  const mapping: Record<string, { min: number | null; max: number | null }> = {
-    "0-5": { min: 0, max: 5 },
-    "5-10": { min: 5, max: 10 },
-    "10-15": { min: 10, max: 15 },
-    "15+": { min: 15, max: null },
-  }
-  return mapping[rangeValue] || { min: null, max: null }
+export function getPctRange(rangeValue: string): NumericRange {
+  return PCT_RANGES[rangeValue] ?? EMPTY_RANGE
 }
 
-export function getTurnoverRange(rangeValue: string) {
-  const mapping: Record<string, { min: number | null; max: number | null }> = {
-    "0-5": { min: 0, max: 5 },
-    "5-10": { min: 5, max: 10 },
-    "10-20": { min: 10, max: 20 },
-    "20+": { min: 20, max: null },
-  }
-  return mapping[rangeValue] || { min: null, max: null }
+export function getTurnoverRange(rangeValue: string): NumericRange {
+  return TURNOVER_RANGES[rangeValue] ?? EMPTY_RANGE
 }
 
-export function getRetailPresetRange(rangeValue: string) {
-  const mapping: Record<
-    string,
-    { min: number | null; max: number | null; minExclusive?: boolean; maxExclusive?: boolean }
-  > = {
-    out: { min: null, max: 0, maxExclusive: true },
-    in: { min: 0, max: null, minExclusive: true },
-    "-5-0": { min: -5, max: 0 },
-    "0-5": { min: 0, max: 5 },
-    "5-10": { min: 5, max: 10 },
-    "10+": { min: 10, max: null },
-  }
-  return mapping[rangeValue] || { min: null, max: null }
+export function getRetailPresetRange(rangeValue: string): RetailRange {
+  return RETAIL_RANGES[rangeValue] ?? EMPTY_RANGE
 }
 
-export function getPriceRange(rangeValue: string) {
-  const mapping: Record<string, { min: number | null; max: number | null }> = {
-    "0-10": { min: 0, max: 10 },
-    "10-20": { min: 10, max: 20 },
-    "20-50": { min: 20, max: 50 },
-    "50-100": { min: 50, max: 100 },
-    "100+": { min: 100, max: null },
-  }
-  return mapping[rangeValue] || { min: null, max: null }
+export function getPriceRange(rangeValue: string): NumericRange {
+  return PRICE_RANGES[rangeValue] ?? EMPTY_RANGE
 }
 
-export function getAvgTurnover(item: StockRow): number {
-  const days = Math.max(1, Number(item["连涨天数"]) || 0)
-  return normalizeNumber(item["累计换手率"]) / days
+type RowMetrics = {
+  days: number
+  pctTotal: number | null
+  avgPct: number
+  avgTurnover: number
+  todayPct: number | null
+  openGainPct: number | null
+  bodyPct: number | null
+  todayTurnover: number | null
+  turnTotal: number | null
+  volumeRatio: number | null
+  price: number | null
+  closePrice: number | null
+  livePrice: number | null
+  liveHigh: number | null
+  snapHigh: number | null
+  retail: number | null
+  industry: string
+  nameUpper: string
+  codeUpper: string
+  isSt: boolean
+  normalizedCode: string
 }
 
-export function getAvgPct(item: StockRow): number {
-  const annotated = toNullableNumber(String(item["平均涨幅/天"] ?? "").replace("%", ""))
-  if (annotated != null) return annotated
-  const days = Math.max(1, Number(item["连涨天数"]) || 0)
-  return normalizeNumber(item["连续涨跌幅"]) / days
-}
+const rowMetricsCache = new WeakMap<StockRow, RowMetrics>()
 
-export function getRetailIndex(item: StockRow): number | null {
-  const text = String(item["散户指数"] ?? "").trim()
-  if (!text) return null
-  return normalizeNumber(text)
-}
-
-export function getTodayPct(item: StockRow): number | null {
-  const text = String(item["今日涨跌幅"] ?? "").trim()
-  if (!text) return null
-  return normalizeNumber(text)
-}
-
-export function getBodyPct(item: StockRow): number | null {
-  const text = String(item["实体涨幅"] ?? "").trim()
-  if (!text) return null
-  return normalizeNumber(text)
-}
-
-export function getTodayTurnover(item: StockRow): number | null {
-  const text = String(item["今日换手率"] ?? "").trim()
-  if (!text) return null
-  return normalizeNumber(text)
-}
-
-export function getVolumeRatio(item: StockRow): number | null {
-  const text = String(item["量比"] ?? "").trim()
+function parseVolumeRatioRaw(raw: string | undefined): number | null {
+  if (!raw) return null
+  const text = raw.trim()
   if (!text) return null
   const value = Number(text)
   return Number.isFinite(value) && value >= 0 ? value : null
 }
 
+function getRowMetrics(item: StockRow): RowMetrics {
+  const cached = rowMetricsCache.get(item)
+  if (cached) return cached
+
+  const days = Number(item["连涨天数"]) || 0
+  const safeDays = days > 1 ? days : 1
+  const pctTotal = parseMetricNumber(item["连续涨跌幅"])
+  const turnTotal = parseMetricNumber(item["累计换手率"])
+  const annotatedAvgPct = parseMetricNumber(item["平均涨幅/天"])
+  const avgPct = annotatedAvgPct !== null ? annotatedAvgPct : (pctTotal ?? 0) / safeDays
+  const annotatedAvgTurnover = parseMetricNumber(item["平均换手/天"])
+  const avgTurnover = annotatedAvgTurnover !== null ? annotatedAvgTurnover : (turnTotal ?? 0) / safeDays
+  const livePrice = parseMetricNumber(item["现价"])
+  const closePrice = parseMetricNumber(item["收盘价(元)"])
+  const nameRaw = String(item["股票简称"] || "")
+  const codeRaw = String(item["股票代码"] || "")
+
+  const metrics: RowMetrics = {
+    days,
+    pctTotal,
+    avgPct,
+    avgTurnover,
+    todayPct: parseMetricNumber(item["今日涨跌幅"]),
+    openGainPct: parseMetricNumber(item["今开涨幅"]),
+    bodyPct: parseMetricNumber(item["实体涨幅"]),
+    todayTurnover: parseMetricNumber(item["今日换手率"]),
+    turnTotal,
+    volumeRatio: parseVolumeRatioRaw(item["量比"]),
+    price: livePrice !== null ? livePrice : closePrice,
+    closePrice,
+    livePrice,
+    liveHigh: parseMetricNumber(item["今高"]),
+    snapHigh: parseMetricNumber(item["最高价(元)"]),
+    retail: parseMetricNumber(item["散户指数"]),
+    industry: item["所属行业"] || "未知",
+    nameUpper: nameRaw.toUpperCase(),
+    codeUpper: codeRaw.toUpperCase(),
+    isSt: isStStock(nameRaw),
+    normalizedCode: normalizeStockCode(codeRaw),
+  }
+  rowMetricsCache.set(item, metrics)
+  return metrics
+}
+
+export function getAvgTurnover(item: StockRow): number {
+  return getRowMetrics(item).avgTurnover
+}
+
+export function getAvgPct(item: StockRow): number {
+  return getRowMetrics(item).avgPct
+}
+
+export function getRetailIndex(item: StockRow): number | null {
+  return getRowMetrics(item).retail
+}
+
+export function getTodayPct(item: StockRow): number | null {
+  return getRowMetrics(item).todayPct
+}
+
+export function getOpenGainPct(item: StockRow): number | null {
+  return getRowMetrics(item).openGainPct
+}
+
+export function getBodyPct(item: StockRow): number | null {
+  return getRowMetrics(item).bodyPct
+}
+
+export function getTodayTurnover(item: StockRow): number | null {
+  return getRowMetrics(item).todayTurnover
+}
+
+export function getVolumeRatio(item: StockRow): number | null {
+  return getRowMetrics(item).volumeRatio
+}
+
 export function formatVolumeRatio(item: StockRow): string {
-  const value = getVolumeRatio(item)
+  const value = getRowMetrics(item).volumeRatio
   return value === null ? "--" : `${value.toFixed(2)} 倍`
 }
 
 export function getPrice(item: StockRow): number | null {
-  const live = String(item["现价"] ?? "").trim()
-  if (live) return normalizeNumber(live)
-  const close = String(item["收盘价(元)"] ?? "").trim()
-  if (close) return normalizeNumber(close)
-  return null
+  return getRowMetrics(item).price
 }
 
 export const NEAR_DAY_HIGH_RATIO = 0.005
 
 export function getHighPrice(item: StockRow): number | null {
-  const live = String(item["今高"] ?? "").trim()
-  if (live) return normalizeNumber(live)
-  const crawl = String(item["最高价(元)"] ?? "").trim()
-  if (crawl) return normalizeNumber(crawl)
-  return null
+  const m = getRowMetrics(item)
+  return m.liveHigh !== null ? m.liveHigh : m.snapHigh
 }
 
-/** 现价视为当日最高：与今高相差不超过 0.5%。缺行情时不算。 */
-export function isNearDayHigh(item: StockRow, ratio = NEAR_DAY_HIGH_RATIO): boolean {
-  const price = getPrice(item)
-  const high = getHighPrice(item)
+function isNearDayHighMetrics(m: RowMetrics, ratio: number): boolean {
+  let price: number | null
+  let high: number | null
+  if (m.livePrice !== null || m.liveHigh !== null) {
+    price = m.livePrice
+    high = m.liveHigh
+  } else {
+    price = m.closePrice
+    high = m.snapHigh
+  }
   if (price === null || high === null || high <= 0) return false
   return Math.abs(high - price) / high <= ratio + 1e-12
 }
 
-export function shouldHighlight(item: StockRow, rule: HighlightRule): boolean {
-  const retail = getRetailIndex(item)
-  const todayTurnover = getTodayTurnover(item)
-  const avgPct = getAvgPct(item)
-  if (retail === null || retail >= rule.retailMax) return false
-  if (todayTurnover === null || todayTurnover >= rule.todayTurnoverMax) return false
-  if (avgPct <= rule.avgPctMin) return false
+/** 现价视为当日最高：与今高相差不超过 0.5%。实时与快照口径成对匹配，缺行情时不算。 */
+export function isNearDayHigh(item: StockRow, ratio = NEAR_DAY_HIGH_RATIO): boolean {
+  return isNearDayHighMetrics(getRowMetrics(item), ratio)
+}
+
+function shouldHighlightMetrics(m: RowMetrics, rule: HighlightRule): boolean {
+  if (m.retail === null || m.retail >= rule.retailMax) return false
+  if (m.todayTurnover === null || m.todayTurnover >= rule.todayTurnoverMax) return false
+  if (m.avgPct <= rule.avgPctMin) return false
   return true
 }
 
+export function shouldHighlight(item: StockRow, rule: HighlightRule): boolean {
+  return shouldHighlightMetrics(getRowMetrics(item), rule)
+}
+
 export function isStStock(name: string | undefined): boolean {
-  return !!(name && name.toUpperCase().includes("ST"))
+  if (!name) return false
+  for (let i = 0; i < name.length - 1; i += 1) {
+    const c0 = name.charCodeAt(i)
+    if (c0 === 83 || c0 === 115) {
+      const c1 = name.charCodeAt(i + 1)
+      if (c1 === 84 || c1 === 116) return true
+    }
+  }
+  return false
 }
 
 export function pctClass(value: number | null | undefined): "up" | "down" | "flat" {
@@ -153,23 +255,41 @@ export function pctClass(value: number | null | undefined): "up" | "down" | "fla
 }
 
 export function buildDetailUrl(code: string | undefined): string {
-  if (!code) return "#"
-  const trimmed = code.trim()
-  return `https://quote.eastmoney.com/${trimmed.startsWith("6") ? "sh" : "sz"}${trimmed}.html`
+  const trimmed = normalizeStockCode(code)
+  if (!trimmed) return "#"
+  const market = trimmed.startsWith("92") || trimmed.startsWith("4") || trimmed.startsWith("8")
+    ? "bj"
+    : trimmed.startsWith("6") || trimmed.startsWith("5") || trimmed.startsWith("900")
+      ? "sh"
+      : "sz"
+  return `https://quote.eastmoney.com/${market}${trimmed}.html`
 }
 
 export function normalizeStockCode(code: string | undefined): string {
-  return String(code ?? "").match(/\d{6}/)?.[0] ?? ""
+  if (!code) return ""
+  if (code.length === 6) {
+    let allDigits = true
+    for (let i = 0; i < 6; i += 1) {
+      const c = code.charCodeAt(i)
+      if (c < 48 || c > 57) {
+        allDigits = false
+        break
+      }
+    }
+    if (allDigits) return code
+  }
+  return String(code).match(/\d{6}/)?.[0] ?? ""
 }
 
 /** 同花顺行情市场号：沪/科创 17，深/创业 33，北交所新代码 151，旧代码 145。 */
 export function tonghuashunMarketId(code: string | undefined): string | null {
   const trimmed = normalizeStockCode(code)
   if (!trimmed) return null
-  if (trimmed.startsWith("6")) return "17"
-  if (trimmed.startsWith("0") || trimmed.startsWith("3")) return "33"
+  const first = trimmed.charCodeAt(0)
+  if (first === 54) return "17"
+  if (first === 48 || first === 51) return "33"
   if (trimmed.startsWith("92")) return "151"
-  if (trimmed.startsWith("4") || trimmed.startsWith("8")) return "145"
+  if (first === 52 || first === 56) return "145"
   return null
 }
 
@@ -193,11 +313,15 @@ export function buildTonghuashunAppUrl(code: string | undefined): string {
 
 export function groupByDays(list: StockRow[]): { day: number; items: StockRow[] }[] {
   const grouped = new Map<number, StockRow[]>()
-  for (const item of list) {
-    const day = Number(item["连涨天数"]) || 0
-    const bucket = grouped.get(day) ?? []
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i]
+    const day = getRowMetrics(item).days
+    let bucket = grouped.get(day)
+    if (!bucket) {
+      bucket = []
+      grouped.set(day, bucket)
+    }
     bucket.push(item)
-    grouped.set(day, bucket)
   }
   return [...grouped.entries()]
     .sort((a, b) => b[0] - a[0])
@@ -205,13 +329,15 @@ export function groupByDays(list: StockRow[]): { day: number; items: StockRow[] 
 }
 
 export function uniqueDays(rows: StockRow[]): number[] {
-  return [...new Set(rows.map((item) => Number(item["连涨天数"]) || 0))].sort((a, b) => b - a)
+  const set = new Set<number>()
+  for (let i = 0; i < rows.length; i += 1) set.add(getRowMetrics(rows[i]).days)
+  return [...set].sort((a, b) => b - a)
 }
 
 export function countByDay(rows: StockRow[]): Record<number, number> {
   const counts: Record<number, number> = {}
-  for (const item of rows) {
-    const day = Number(item["连涨天数"]) || 0
+  for (let i = 0; i < rows.length; i += 1) {
+    const day = getRowMetrics(rows[i]).days
     counts[day] = (counts[day] ?? 0) + 1
   }
   return counts
@@ -223,16 +349,11 @@ export function daysFromCounts(counts: Record<number, number>, keep?: number | n
   return [...days].sort((a, b) => b - a)
 }
 
-export function topIndustries(
-  rows: StockRow[],
+export function topIndustriesFromCounts(
+  counts: ReadonlyMap<string, number>,
   limit = 12,
   keep?: string | null,
 ): { name: string; count: number }[] {
-  const counts = new Map<string, number>()
-  for (const item of rows) {
-    const name = item["所属行业"] || "未知"
-    counts.set(name, (counts.get(name) ?? 0) + 1)
-  }
   const ranked = [...counts.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, limit)
@@ -241,6 +362,19 @@ export function topIndustries(
     ranked.push({ name: keep, count: counts.get(keep) ?? 0 })
   }
   return ranked
+}
+
+export function topIndustries(
+  rows: StockRow[],
+  limit = 12,
+  keep?: string | null,
+): { name: string; count: number }[] {
+  const counts = new Map<string, number>()
+  for (let i = 0; i < rows.length; i += 1) {
+    const name = getRowMetrics(rows[i]).industry
+    counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  return topIndustriesFromCounts(counts, limit, keep)
 }
 
 /** 统计芯片数量时去掉自身条件，避免点开后变成 0。 */
@@ -252,11 +386,30 @@ export function filtersWithoutFacet(
   return { ...filters, industry: "all" }
 }
 
-export function hasActiveFilters(filters: FilterState): boolean {
+export function countMoreFilters(filters: FilterState): number {
+  let count = 0
+  if (filters.pctRange !== "all") count += 1
+  if (filters.turnoverRange !== "all") count += 1
+  if (filters.volumeRatioMin != null || filters.volumeRatioMax != null) count += 1
+  if (filters.pctTotalMin != null || filters.pctTotalMax != null) count += 1
+  if (filters.todayPctMin != null || filters.todayPctMax != null) count += 1
+  if (filters.priceRange !== "all") count += 1
+  if (filters.priceMin != null || filters.priceMax != null) count += 1
+  if (filters.turnTotalMin != null || filters.turnTotalMax != null) count += 1
+  if (filters.retailRange !== "all") count += 1
+  if (filters.retailMin != null || filters.retailMax != null) count += 1
+  return count
+}
+
+export function hasActiveFilters(
+  filters: FilterState,
+  defaults: FilterState = DEFAULT_FILTERS,
+): boolean {
   return (
-    !filters.excludeSt ||
-    !filters.onlyHighlight ||
+    filters.excludeSt !== defaults.excludeSt ||
+    filters.onlyHighlight !== defaults.onlyHighlight ||
     filters.todayPctMin !== null ||
+    filters.todayPctMax !== null ||
     filters.retailRange !== "all" ||
     filters.industry !== "all" ||
     filters.keyword.trim() !== "" ||
@@ -279,17 +432,236 @@ export function hasActiveFilters(filters: FilterState): boolean {
   )
 }
 
+function compareNullableDesc(a: number | null, b: number | null): number {
+  if (a === null && b === null) return 0
+  if (a === null) return 1
+  if (b === null) return -1
+  return b - a
+}
+
 const sorters: Record<SortKey, (a: StockRow, b: StockRow) => number> = {
-  days: (a, b) => (Number(b["连涨天数"]) || 0) - (Number(a["连涨天数"]) || 0),
-  pct: (a, b) => normalizeNumber(b["连续涨跌幅"]) - normalizeNumber(a["连续涨跌幅"]),
-  todayPct: (a, b) =>
-    (getTodayPct(b) ?? Number.NEGATIVE_INFINITY) - (getTodayPct(a) ?? Number.NEGATIVE_INFINITY),
-  avgPct: (a, b) => getAvgPct(b) - getAvgPct(a),
-  avgTurnover: (a, b) => getAvgTurnover(b) - getAvgTurnover(a),
-  retail: (a, b) =>
-    (getRetailIndex(b) ?? Number.NEGATIVE_INFINITY) - (getRetailIndex(a) ?? Number.NEGATIVE_INFINITY),
-  price: (a, b) => (getPrice(b) ?? Number.NEGATIVE_INFINITY) - (getPrice(a) ?? Number.NEGATIVE_INFINITY),
-  close: (a, b) => normalizeNumber(b["收盘价(元)"]) - normalizeNumber(a["收盘价(元)"]),
+  days: (a, b) => getRowMetrics(b).days - getRowMetrics(a).days,
+  pct: (a, b) => compareNullableDesc(getRowMetrics(a).pctTotal, getRowMetrics(b).pctTotal),
+  todayPct: (a, b) => compareNullableDesc(getRowMetrics(a).todayPct, getRowMetrics(b).todayPct),
+  avgPct: (a, b) => getRowMetrics(b).avgPct - getRowMetrics(a).avgPct,
+  avgTurnover: (a, b) => getRowMetrics(b).avgTurnover - getRowMetrics(a).avgTurnover,
+  retail: (a, b) => compareNullableDesc(getRowMetrics(a).retail, getRowMetrics(b).retail),
+  price: (a, b) => compareNullableDesc(getRowMetrics(a).price, getRowMetrics(b).price),
+  close: (a, b) => compareNullableDesc(getRowMetrics(a).closePrice, getRowMetrics(b).closePrice),
+}
+
+export type FilterCriteria = Omit<FilterState, "sort" | "viewMode">
+
+type CompiledCommonFilter = {
+  keyword: string
+  minDays: number
+  excludeSt: boolean
+  onlyHighlight: boolean
+  nearDayHigh: boolean
+  hasPctTotal: boolean
+  pctTotalMin: number | null
+  pctTotalMax: number | null
+  hasTodayPct: boolean
+  todayPctMin: number | null
+  todayPctMax: number | null
+  hasVolumeRatio: boolean
+  volumeRatioMin: number | null
+  volumeRatioMax: number | null
+  hasPriceFilter: boolean
+  hasPricePreset: boolean
+  presetPriceMin: number | null
+  presetPriceMax: number | null
+  priceMin: number | null
+  priceMax: number | null
+  hasTurnTotal: boolean
+  turnTotalMin: number | null
+  turnTotalMax: number | null
+  hasRetailFilter: boolean
+  retailPreset: RetailRange | null
+  retailMin: number | null
+  retailMax: number | null
+  hasPctRange: boolean
+  pctMin: number | null
+  pctMax: number | null
+  hasTurnoverRange: boolean
+  turnoverMin: number | null
+  turnoverMax: number | null
+}
+
+function compileCommonFilter(filters: FilterCriteria): CompiledCommonFilter {
+  const { min: pctMin, max: pctMax } = getPctRange(filters.pctRange)
+  const { min: turnoverMin, max: turnoverMax } = getTurnoverRange(filters.turnoverRange)
+  const { min: presetPriceMin, max: presetPriceMax } = getPriceRange(filters.priceRange)
+  const hasPricePreset = Boolean(filters.priceRange && filters.priceRange !== "all")
+  const retailPreset =
+    filters.retailRange && filters.retailRange !== "all"
+      ? getRetailPresetRange(filters.retailRange)
+      : null
+  return {
+    keyword: filters.keyword.trim().toUpperCase(),
+    minDays: filters.minDays,
+    excludeSt: filters.excludeSt,
+    onlyHighlight: filters.onlyHighlight,
+    nearDayHigh: filters.nearDayHigh,
+    hasPctTotal: filters.pctTotalMin !== null || filters.pctTotalMax !== null,
+    pctTotalMin: filters.pctTotalMin,
+    pctTotalMax: filters.pctTotalMax,
+    hasTodayPct: filters.todayPctMin !== null || filters.todayPctMax !== null,
+    todayPctMin: filters.todayPctMin,
+    todayPctMax: filters.todayPctMax,
+    hasVolumeRatio: filters.volumeRatioMin !== null || filters.volumeRatioMax !== null,
+    volumeRatioMin: filters.volumeRatioMin,
+    volumeRatioMax: filters.volumeRatioMax,
+    hasPriceFilter: hasPricePreset || filters.priceMin !== null || filters.priceMax !== null,
+    hasPricePreset,
+    presetPriceMin,
+    presetPriceMax,
+    priceMin: filters.priceMin,
+    priceMax: filters.priceMax,
+    hasTurnTotal: filters.turnTotalMin !== null || filters.turnTotalMax !== null,
+    turnTotalMin: filters.turnTotalMin,
+    turnTotalMax: filters.turnTotalMax,
+    hasRetailFilter: Boolean(retailPreset) || filters.retailMin !== null || filters.retailMax !== null,
+    retailPreset,
+    retailMin: filters.retailMin,
+    retailMax: filters.retailMax,
+    hasPctRange: filters.pctRange !== "all",
+    pctMin,
+    pctMax,
+    hasTurnoverRange: filters.turnoverRange !== "all",
+    turnoverMin,
+    turnoverMax,
+  }
+}
+
+function matchesCommon(m: RowMetrics, c: CompiledCommonFilter, rule: HighlightRule): boolean {
+  if (m.days < c.minDays) return false
+  if (c.excludeSt && m.isSt) return false
+  if (c.keyword && !m.nameUpper.includes(c.keyword) && !m.codeUpper.includes(c.keyword)) return false
+  if (c.hasPctTotal) {
+    if (m.pctTotal === null) return false
+    if (c.pctTotalMin !== null && m.pctTotal < c.pctTotalMin) return false
+    if (c.pctTotalMax !== null && m.pctTotal > c.pctTotalMax) return false
+  }
+  if (c.hasTodayPct) {
+    if (m.todayPct === null) return false
+    if (c.todayPctMin !== null && m.todayPct < c.todayPctMin) return false
+    if (c.todayPctMax !== null && m.todayPct > c.todayPctMax) return false
+  }
+  if (c.hasVolumeRatio) {
+    if (m.volumeRatio === null) return false
+    if (c.volumeRatioMin !== null && m.volumeRatio < c.volumeRatioMin) return false
+    if (c.volumeRatioMax !== null && m.volumeRatio > c.volumeRatioMax) return false
+  }
+  if (c.nearDayHigh && !isNearDayHighMetrics(m, NEAR_DAY_HIGH_RATIO)) return false
+  if (c.hasPriceFilter) {
+    if (m.price === null) return false
+    if (c.hasPricePreset) {
+      if (c.presetPriceMin !== null && m.price < c.presetPriceMin) return false
+      if (c.presetPriceMax !== null && m.price >= c.presetPriceMax) return false
+    }
+    if (c.priceMin !== null && m.price < c.priceMin) return false
+    if (c.priceMax !== null && m.price > c.priceMax) return false
+  }
+  if (c.hasTurnTotal) {
+    if (m.turnTotal === null) return false
+    if (c.turnTotalMin !== null && m.turnTotal < c.turnTotalMin) return false
+    if (c.turnTotalMax !== null && m.turnTotal > c.turnTotalMax) return false
+  }
+  if (c.hasRetailFilter) {
+    if (m.retail === null) return false
+    if (c.retailPreset) {
+      if (
+        c.retailPreset.min !== null &&
+        (c.retailPreset.minExclusive ? m.retail <= c.retailPreset.min : m.retail < c.retailPreset.min)
+      ) {
+        return false
+      }
+      if (
+        c.retailPreset.max !== null &&
+        (c.retailPreset.maxExclusive ? m.retail >= c.retailPreset.max : m.retail > c.retailPreset.max)
+      ) {
+        return false
+      }
+    }
+    if (c.retailMin !== null && m.retail < c.retailMin) return false
+    if (c.retailMax !== null && m.retail > c.retailMax) return false
+  }
+  if (c.hasPctRange) {
+    if (c.pctMin !== null && m.avgPct < c.pctMin) return false
+    if (c.pctMax !== null && m.avgPct >= c.pctMax) return false
+  }
+  if (c.hasTurnoverRange) {
+    if (c.turnoverMin !== null && m.avgTurnover < c.turnoverMin) return false
+    if (c.turnoverMax !== null && m.avgTurnover >= c.turnoverMax) return false
+  }
+  if (c.onlyHighlight && !shouldHighlightMetrics(m, rule)) return false
+  return true
+}
+
+export type FacetedFilterResult = {
+  filtered: StockRow[]
+  dayCounts: Record<number, number>
+  dayTotal: number
+  industryCounts: Map<string, number>
+}
+
+/** 单遍同时计算过滤结果、连涨天数分面计数与行业分面计数，省去 2 遍全量扫描和中间数组。 */
+export function filterAndCountFacets(
+  data: StockRow[],
+  filters: FilterCriteria,
+  rule: HighlightRule,
+  includeDayCounts = true,
+): FacetedFilterResult {
+  const common = compileCommonFilter(filters)
+  const filtered: StockRow[] = []
+  const dayCounts: Record<number, number> = {}
+  const industryCounts = new Map<string, number>()
+  let dayTotal = 0
+  const { exactDay, industry } = filters
+
+  for (let i = 0; i < data.length; i += 1) {
+    const item = data[i]
+    const m = getRowMetrics(item)
+    if (!matchesCommon(m, common, rule)) continue
+    const matchesDay = exactDay === null || m.days === exactDay
+    const matchesIndustry = industry === "all" || m.industry === industry
+    if (matchesDay && matchesIndustry) {
+      filtered.push(item)
+    }
+    if (includeDayCounts && matchesIndustry) {
+      dayCounts[m.days] = (dayCounts[m.days] ?? 0) + 1
+      dayTotal += 1
+    }
+    if (matchesDay) {
+      industryCounts.set(m.industry, (industryCounts.get(m.industry) ?? 0) + 1)
+    }
+  }
+
+  return { filtered, dayCounts, dayTotal, industryCounts }
+}
+
+export function filterRows(
+  data: StockRow[],
+  filters: FilterState,
+  rule: HighlightRule,
+): StockRow[] {
+  const common = compileCommonFilter(filters)
+  const { exactDay, industry } = filters
+  const out: StockRow[] = []
+  for (let i = 0; i < data.length; i += 1) {
+    const item = data[i]
+    const m = getRowMetrics(item)
+    if (exactDay !== null && m.days !== exactDay) continue
+    if (industry !== "all" && m.industry !== industry) continue
+    if (!matchesCommon(m, common, rule)) continue
+    out.push(item)
+  }
+  return out
+}
+
+export function sortRows(rows: StockRow[], sort: SortKey): StockRow[] {
+  return [...rows].sort(sorters[sort])
 }
 
 export function filterAndSort(
@@ -297,79 +669,5 @@ export function filterAndSort(
   filters: FilterState,
   rule: HighlightRule,
 ): StockRow[] {
-  const keyword = filters.keyword.trim().toUpperCase()
-  const { min: pctMin, max: pctMax } = getPctRange(filters.pctRange)
-  const { min: turnoverMin, max: turnoverMax } = getTurnoverRange(filters.turnoverRange)
-  const { min: presetPriceMin, max: presetPriceMax } = getPriceRange(filters.priceRange)
-  const filtered = data.filter((item) => {
-    const day = Number(item["连涨天数"]) || 0
-    const pct = normalizeNumber(item["连续涨跌幅"])
-    const turnover = normalizeNumber(item["累计换手率"])
-    const avgPct = getAvgPct(item)
-    const avgTurnover = getAvgTurnover(item)
-    if (filters.exactDay !== null && day !== filters.exactDay) return false
-    if (day < filters.minDays) return false
-    if (filters.industry !== "all" && item["所属行业"] !== filters.industry) return false
-    if (filters.pctTotalMin !== null && pct < filters.pctTotalMin) return false
-    if (filters.pctTotalMax !== null && pct > filters.pctTotalMax) return false
-    const todayPct = getTodayPct(item)
-    if (filters.todayPctMin !== null || filters.todayPctMax !== null) {
-      if (todayPct === null) return false
-      if (filters.todayPctMin !== null && todayPct < filters.todayPctMin) return false
-      if (filters.todayPctMax !== null && todayPct > filters.todayPctMax) return false
-    }
-    if (filters.volumeRatioMin !== null || filters.volumeRatioMax !== null) {
-      const volumeRatio = getVolumeRatio(item)
-      if (volumeRatio === null) return false
-      if (filters.volumeRatioMin !== null && volumeRatio < filters.volumeRatioMin) return false
-      if (filters.volumeRatioMax !== null && volumeRatio > filters.volumeRatioMax) return false
-    }
-    const price = getPrice(item)
-    if (filters.nearDayHigh && !isNearDayHigh(item)) return false
-    if (filters.priceRange && filters.priceRange !== "all") {
-      if (price === null) return false
-      if (presetPriceMin !== null && price < presetPriceMin) return false
-      if (presetPriceMax !== null && price >= presetPriceMax) return false
-    }
-    if (filters.priceMin !== null || filters.priceMax !== null) {
-      if (price === null) return false
-      if (filters.priceMin !== null && price < filters.priceMin) return false
-      if (filters.priceMax !== null && price > filters.priceMax) return false
-    }
-    if (filters.turnTotalMin !== null && turnover < filters.turnTotalMin) return false
-    if (filters.turnTotalMax !== null && turnover > filters.turnTotalMax) return false
-    const retail = getRetailIndex(item)
-    if (filters.retailRange && filters.retailRange !== "all") {
-      const preset = getRetailPresetRange(filters.retailRange)
-      if (retail === null) return false
-      if (preset.min !== null && (preset.minExclusive ? retail <= preset.min : retail < preset.min)) {
-        return false
-      }
-      if (preset.max !== null && (preset.maxExclusive ? retail >= preset.max : retail > preset.max)) {
-        return false
-      }
-    }
-    if (filters.retailMin !== null || filters.retailMax !== null) {
-      if (retail === null) return false
-      if (filters.retailMin !== null && retail < filters.retailMin) return false
-      if (filters.retailMax !== null && retail > filters.retailMax) return false
-    }
-    if (filters.pctRange !== "all") {
-      if (pctMin !== null && avgPct < pctMin) return false
-      if (pctMax !== null && avgPct >= pctMax) return false
-    }
-    if (filters.turnoverRange !== "all") {
-      if (turnoverMin !== null && avgTurnover < turnoverMin) return false
-      if (turnoverMax !== null && avgTurnover >= turnoverMax) return false
-    }
-    if (filters.excludeSt && isStStock(item["股票简称"])) return false
-    if (filters.onlyHighlight && !shouldHighlight(item, rule)) return false
-    if (keyword) {
-      const name = String(item["股票简称"] || "").toUpperCase()
-      const code = String(item["股票代码"] || "").toUpperCase()
-      return name.includes(keyword) || code.includes(keyword)
-    }
-    return true
-  })
-  return filtered.sort(sorters[filters.sort])
+  return filterRows(data, filters, rule).sort(sorters[filters.sort])
 }

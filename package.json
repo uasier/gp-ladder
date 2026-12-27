@@ -32,6 +32,8 @@
     "tauri": "node scripts/tauri-cli.mjs",
     "test": "vitest run",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1",
+    "test:rust:web": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features web -- --test-threads=1",
+    "lint:rust": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --features web --all-targets -- -D warnings",
     "tauri:build": "node scripts/build-on-github.mjs",
     "tauri:build:mac": "node scripts/build-on-github.mjs",
     "tauri:build:win": "node scripts/build-on-github.mjs",

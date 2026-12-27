@@ -1,23 +1,30 @@
 import { describe, expect, it } from "vitest"
-import { DEFAULT_FILTERS, DEFAULT_HIGHLIGHT, type StockRow } from "./types"
+import { DEFAULT_FILTERS, DEFAULT_HIGHLIGHT, ZT_FILTERS, type StockRow } from "./types"
 import {
   buildDetailUrl,
   buildTonghuashunAppUrl,
   buildTonghuashunPageUrl,
   countByDay,
+  countMoreFilters,
   daysFromCounts,
+  filterAndCountFacets,
   filterAndSort,
+  filterRows,
   filtersWithoutFacet,
   formatVolumeRatio,
   getAvgPct,
+  getAvgTurnover,
   getBodyPct,
   getPrice,
   getRetailIndex,
+  getTodayTurnover,
   getVolumeRatio,
   hasActiveFilters,
   isNearDayHigh,
+  parseMetricNumber,
   shouldHighlight,
   topIndustries,
+  topIndustriesFromCounts,
 } from "./stock"
 
 const qualified: StockRow = {
@@ -238,6 +245,136 @@ describe("helpers", () => {
       DEFAULT_HIGHLIGHT,
     )
     expect(filtered.map((r) => r["股票代码"])).toEqual(["1"])
+  })
+
+  it("builds detail URLs for BSE and prefixed stock codes", () => {
+    expect(buildDetailUrl("920027")).toBe("https://quote.eastmoney.com/bj920027.html")
+    expect(buildDetailUrl("830799")).toBe("https://quote.eastmoney.com/bj830799.html")
+    expect(buildDetailUrl("sh600519")).toBe("https://quote.eastmoney.com/sh600519.html")
+  })
+
+  it("matches 未知 industry filter against rows with blank industry", () => {
+    const rows = [
+      qualified,
+      { ...qualified, 股票代码: "2", 所属行业: "" },
+    ]
+    const filtered = filterAndSort(
+      rows,
+      { ...DEFAULT_FILTERS, onlyHighlight: false, industry: "未知" },
+      DEFAULT_HIGHLIGHT,
+    )
+    expect(filtered.map((r) => r["股票代码"])).toEqual(["2"])
+  })
+
+  it("compares active filters against board defaults and checks todayPctMax", () => {
+    expect(hasActiveFilters(ZT_FILTERS, ZT_FILTERS)).toBe(false)
+    expect(hasActiveFilters({ ...ZT_FILTERS, todayPctMax: 5 }, ZT_FILTERS)).toBe(true)
+    expect(
+      countMoreFilters({
+        ...DEFAULT_FILTERS,
+        todayPctMin: 2,
+        todayPctMax: 8,
+        retailMax: -5,
+        priceRange: "10-20",
+        volumeRatioMin: 1.5,
+      }),
+    ).toBe(4)
+  })
+
+  it("treats placeholder dashes as missing instead of zero", () => {
+    const dashed: StockRow = {
+      ...qualified,
+      现价: "--",
+      "收盘价(元)": "9.85",
+      散户指数: "--",
+      今日换手率: "-",
+    }
+    expect(getPrice(dashed)).toBeCloseTo(9.85)
+    expect(getRetailIndex(dashed)).toBeNull()
+    expect(getTodayTurnover(dashed)).toBeNull()
+    expect(shouldHighlight(dashed, DEFAULT_HIGHLIGHT)).toBe(false)
+  })
+
+  it("sorts missing values below negative numbers and excludes missing values from total range filters", () => {
+    const rows: StockRow[] = [
+      { ...qualified, 股票代码: "missing", 连续涨跌幅: "--", 累计换手率: "--" },
+      { ...qualified, 股票代码: "neg", 连续涨跌幅: "-2.50%", 累计换手率: "3.00%" },
+      { ...qualified, 股票代码: "pos", 连续涨跌幅: "5.00%", 累计换手率: "8.00%", "平均换手/天": "2.67%" },
+    ]
+    const sorted = filterAndSort(
+      rows,
+      { ...DEFAULT_FILTERS, onlyHighlight: false, sort: "pct" },
+      DEFAULT_HIGHLIGHT,
+    )
+    expect(sorted.map((r) => r["股票代码"])).toEqual(["pos", "neg", "missing"])
+
+    const ranged = filterAndSort(
+      rows,
+      { ...DEFAULT_FILTERS, onlyHighlight: false, pctTotalMin: -5, turnTotalMax: 5 },
+      DEFAULT_HIGHLIGHT,
+    )
+    expect(ranged.map((r) => r["股票代码"])).toEqual(["neg"])
+    expect(getAvgTurnover(rows[2])).toBeCloseTo(2.67)
+  })
+
+  it("pairs live price with intraday high, avoids retail bucket overlap, and routes SH ETF/B-share codes", () => {
+    expect(isNearDayHigh({ ...qualified, 现价: "", "收盘价(元)": "10.00", 今高: "10.00" })).toBe(false)
+    expect(buildDetailUrl("510300")).toBe("https://quote.eastmoney.com/sh510300.html")
+    expect(buildDetailUrl("900901")).toBe("https://quote.eastmoney.com/sh900901.html")
+
+    const bucketRows: StockRow[] = [
+      { ...qualified, 股票代码: "zero", 散户指数: "0.00%" },
+      { ...qualified, 股票代码: "five", 散户指数: "5.00%" },
+      { ...qualified, 股票代码: "neg", 散户指数: "-2.00%" },
+    ]
+    const negBucket = filterAndSort(
+      bucketRows,
+      { ...DEFAULT_FILTERS, onlyHighlight: false, retailRange: "-5-0" },
+      DEFAULT_HIGHLIGHT,
+    )
+    const zeroFive = filterAndSort(
+      bucketRows,
+      { ...DEFAULT_FILTERS, onlyHighlight: false, retailRange: "0-5" },
+      DEFAULT_HIGHLIGHT,
+    )
+    const fiveTen = filterAndSort(
+      bucketRows,
+      { ...DEFAULT_FILTERS, onlyHighlight: false, retailRange: "5-10" },
+      DEFAULT_HIGHLIGHT,
+    )
+    expect(negBucket.map((r) => r["股票代码"])).toEqual(["neg"])
+    expect(zeroFive.map((r) => r["股票代码"])).toEqual(["zero"])
+    expect(fiveTen.map((r) => r["股票代码"])).toEqual(["five"])
+  })
+
+  it("single-pass filterAndCountFacets matches multi-pass filterRows + facet helpers", () => {
+    const sample: StockRow[] = [
+      { ...qualified, 股票代码: "000001", 股票简称: "银行A", 所属行业: "银行", 连涨天数: "3", 现价: "10.00", 今高: "10.00", 量比: "1.5" },
+      { ...qualified, 股票代码: "000002", 股票简称: "白酒B", 所属行业: "白酒", 连涨天数: "4", 现价: "20.00", 今高: "20.05", 量比: "2.1" },
+      { ...qualified, 股票代码: "000003", 股票简称: "银行C", 所属行业: "银行", 连涨天数: "4", 现价: "15.00", 今高: "16.00", 量比: "1.8" },
+      { ...qualified, 股票代码: "000004", 股票简称: "ST芯片D", 所属行业: "半导体", 连涨天数: "5", 现价: "30.00", 今高: "30.00", 量比: "2.5" },
+    ]
+    const filters = {
+      ...DEFAULT_FILTERS,
+      onlyHighlight: false,
+      exactDay: 4,
+      industry: "银行",
+      volumeRatioMin: 1.2,
+    }
+    const res = filterAndCountFacets(sample, filters, DEFAULT_HIGHLIGHT, true)
+    expect(res.filtered).toEqual(filterRows(sample, filters, DEFAULT_HIGHLIGHT))
+    const expectedDayRows = filterRows(sample, filtersWithoutFacet(filters, "exactDay"), DEFAULT_HIGHLIGHT)
+    expect(res.dayCounts).toEqual(countByDay(expectedDayRows))
+    expect(res.dayTotal).toBe(expectedDayRows.length)
+    const expectedIndRows = filterRows(sample, filtersWithoutFacet(filters, "industry"), DEFAULT_HIGHLIGHT)
+    expect(topIndustriesFromCounts(res.industryCounts, 12, filters.industry)).toEqual(
+      topIndustries(expectedIndRows, 12, filters.industry),
+    )
+
+    expect(parseMetricNumber(12.5)).toBe(12.5)
+    expect(parseMetricNumber("1,234.50%")).toBeCloseTo(1234.5)
+    expect(parseMetricNumber(" -6.20 % ")).toBeCloseTo(-6.2)
+    expect(parseMetricNumber("NaN")).toBeNull()
   })
 })
 

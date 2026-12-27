@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react"
 import { parseAnalysis, type AnalysisBlock, type InlineSpan } from "../analysisView"
 
 function Inline({ spans }: { spans: InlineSpan[] }) {
@@ -88,8 +89,8 @@ function BlockView({ block }: { block: AnalysisBlock }) {
   )
 }
 
-export function AnalysisArticle({ text }: { text: string }) {
-  const blocks = parseAnalysis(text)
+export const AnalysisArticle = memo(function AnalysisArticle({ text }: { text: string }) {
+  const blocks = useMemo(() => parseAnalysis(text), [text])
   if (blocks.length === 0) {
     return <p className="an-p">没有返回分析内容</p>
   }
@@ -100,4 +101,4 @@ export function AnalysisArticle({ text }: { text: string }) {
       ))}
     </article>
   )
-}
+})

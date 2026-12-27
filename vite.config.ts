@@ -6,6 +6,19 @@ const host = process.env.TAURI_DEV_HOST
 export default defineConfig(async () => ({
   plugins: [react()],
   clearScreen: false,
+  build: {
+    target: "es2022",
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/react/") || id.includes("node_modules/react-dom/") || id.includes("node_modules/scheduler/")) {
+            return "vendor-react"
+          }
+          return undefined
+        },
+      },
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,
@@ -18,7 +31,7 @@ export default defineConfig(async () => ({
         }
       : undefined,
     watch: {
-      ignored: ["**/src-tauri/**", "**/src/gp/**"],
+      ignored: ["**/src-tauri/**", "**/src/gp/**", "**/.site-dist/**", "**/.gp-desktop-data/**"],
     },
   },
 }))

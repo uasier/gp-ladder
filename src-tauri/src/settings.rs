@@ -1,4 +1,6 @@
+use crate::applog;
 use crate::deepseek::{DEFAULT_ANALYSIS_PROMPT, DEFAULT_BASE_URL, DEFAULT_MODEL, DEFAULT_SCORE_PROMPT};
+use crate::fsutil;
 use crate::stock_pick::DEFAULT_STOCK_PICK_PROMPT;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -36,6 +38,9 @@ pub struct AppSettings {
     pub jjzt_score_prompt: Option<String>,
     #[serde(default = "default_stock_pick_prompt")]
     pub stock_pick_prompt: String,
+    /// 标记当前 API Key 是否仅来自环境变量，避免保存其他设置时落盘泄露。
+    #[serde(skip)]
+    pub deepseek_api_key_from_env: bool,
 }
 
 fn default_base_url() -> String {
@@ -69,6 +74,7 @@ impl Default for AppSettings {
             jjzt_analysis_prompt: None,
             jjzt_score_prompt: None,
             stock_pick_prompt: default_stock_pick_prompt(),
+            deepseek_api_key_from_env: false,
         }
     }
 }
@@ -111,38 +117,66 @@ pub struct SettingsPatch {
 }
 
 pub struct SettingsState {
-    inner: Mutex<AppSettings>,
+    inner: Mutex<std::sync::Arc<AppSettings>>,
 }
 
 impl SettingsState {
     pub fn new(settings: AppSettings) -> Self {
         Self {
-            inner: Mutex::new(settings),
+            inner: Mutex::new(std::sync::Arc::new(settings)),
         }
     }
 
-    pub fn get(&self) -> Result<AppSettings, String> {
-        self.inner
-            .lock()
-            .map(|g| g.clone())
-            .map_err(|e| format!("读取设置失败: {e}"))
+    pub fn get(&self) -> Result<std::sync::Arc<AppSettings>, String> {
+        Ok(std::sync::Arc::clone(
+            &self.inner.lock().unwrap_or_else(|e| e.into_inner()),
+        ))
     }
 
-    pub fn replace(&self, next: AppSettings) -> Result<(), String> {
-        let mut g = self
-            .inner
-            .lock()
-            .map_err(|e| format!("写入设置失败: {e}"))?;
-        *g = next;
-        Ok(())
+    pub fn update_and_save(
+        &self,
+        path: &Path,
+        patch: SettingsPatch,
+    ) -> Result<std::sync::Arc<AppSettings>, String> {
+        validate_patch(&patch)?;
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let next = std::sync::Arc::new(apply_patch(&guard, patch));
+        save_to_file(path, &next)?;
+        *guard = std::sync::Arc::clone(&next);
+        Ok(next)
     }
 }
 
 pub fn load_from_file(path: &Path) -> AppSettings {
     let mut settings = AppSettings::default();
-    if let Ok(raw) = fs::read_to_string(path) {
-        if let Ok(file) = serde_json::from_str::<AppSettings>(&raw) {
-            settings = file;
+    match fs::read_to_string(path) {
+        Ok(raw) => {
+            if !raw.trim().is_empty() {
+                match serde_json::from_str::<AppSettings>(&raw) {
+                    Ok(file) => settings = file,
+                    Err(err) => {
+                        let bak = path.with_extension("json.bak");
+                        let backed = fs::copy(path, &bak).is_ok();
+                        applog::warn(
+                            "settings",
+                            if backed {
+                                format!("配置文件解析失败，已备份到 settings.json.bak 并使用默认设置: {err}")
+                            } else {
+                                format!("配置文件解析失败，已使用默认设置: {err}")
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            let bak = path.with_extension("json.bak");
+            let _ = fs::copy(path, &bak);
+            applog::warn("settings", format!("配置文件编码损坏，已使用默认设置: {err}"));
+        }
+        Err(err) => {
+            applog::warn("settings", format!("读取配置文件失败: {err}"));
         }
     }
     migrate_legacy_prompts(&mut settings);
@@ -174,11 +208,12 @@ pub fn load_from_env() -> AppSettings {
 }
 
 pub fn save_to_file(path: &Path, settings: &AppSettings) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("无法创建配置目录: {e}"))?;
+    let mut to_save = settings.clone();
+    if to_save.deepseek_api_key_from_env {
+        to_save.deepseek_api_key.clear();
     }
-    let raw = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    fs::write(path, raw).map_err(|e| format!("写入设置失败: {e}"))
+    let raw = serde_json::to_string_pretty(&to_save).map_err(|e| e.to_string())?;
+    fsutil::write_atomic_mode(path, raw, Some(0o600)).map_err(|e| format!("写入设置失败: {e}"))
 }
 
 fn apply_env(settings: &mut AppSettings) {
@@ -195,6 +230,7 @@ fn apply_env(settings: &mut AppSettings) {
     if let Ok(v) = std::env::var("DEEPSEEK_API_KEY") {
         if !v.trim().is_empty() {
             settings.deepseek_api_key = v.trim().to_string();
+            settings.deepseek_api_key_from_env = true;
         }
     }
     if let Ok(v) = std::env::var("DEEPSEEK_BASE_URL") {
@@ -235,6 +271,7 @@ pub fn load(app: &AppHandle) -> AppSettings {
 }
 
 #[cfg(feature = "desktop")]
+#[allow(dead_code)]
 pub fn save(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
     save_to_file(&config_path(app)?, settings)
 }
@@ -306,6 +343,45 @@ pub fn view(settings: &AppSettings) -> SettingsView {
     }
 }
 
+const MAX_PROMPT_BYTES: usize = 24_000;
+
+pub fn validate_patch(patch: &SettingsPatch) -> Result<(), String> {
+    if let Some(key) = &patch.deepseek_api_key {
+        if key.trim().chars().any(|ch| ch.is_control()) {
+            return Err("DeepSeek API Key 包含非法控制字符".into());
+        }
+    }
+    if let Some(model) = &patch.deepseek_model {
+        let trimmed = model.trim();
+        if trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+            return Err("模型名称包含非法字符".into());
+        }
+    }
+    if let Some(url) = &patch.deepseek_base_url {
+        let trimmed = url.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            crate::deepseek::validate_base_url(trimmed)?;
+        }
+    }
+    for prompt in [
+        patch.analysis_prompt.as_deref(),
+        patch.score_prompt.as_deref(),
+        patch.zt_analysis_prompt.as_deref(),
+        patch.zt_score_prompt.as_deref(),
+        patch.jjzt_analysis_prompt.as_deref(),
+        patch.jjzt_score_prompt.as_deref(),
+        patch.stock_pick_prompt.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if prompt.len() > MAX_PROMPT_BYTES {
+            return Err(format!("提示词长度超过上限（{MAX_PROMPT_BYTES} 字节），请精简后保存"));
+        }
+    }
+    Ok(())
+}
+
 pub fn apply_patch(current: &AppSettings, patch: SettingsPatch) -> AppSettings {
     let mut next = current.clone();
     if let Some(pages) = patch.max_pages {
@@ -313,9 +389,10 @@ pub fn apply_patch(current: &AppSettings, patch: SettingsPatch) -> AppSettings {
     }
     if let Some(key) = patch.deepseek_api_key {
         next.deepseek_api_key = key.trim().to_string();
+        next.deepseek_api_key_from_env = false;
     }
     if let Some(url) = patch.deepseek_base_url {
-        let url = url.trim().to_string();
+        let url = url.trim().trim_end_matches('/').to_string();
         next.deepseek_base_url = if url.is_empty() { default_base_url() } else { url };
     }
     if let Some(model) = patch.deepseek_model {
@@ -384,8 +461,10 @@ mod tests {
 
     #[test]
     fn empty_prompt_patch_restores_default() {
-        let mut cur = AppSettings::default();
-        cur.analysis_prompt = "custom".into();
+        let cur = AppSettings {
+            analysis_prompt: "custom".into(),
+            ..Default::default()
+        };
         let next = apply_patch(
             &cur,
             SettingsPatch {
@@ -441,13 +520,45 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
-        let mut settings = AppSettings::default();
-        settings.max_pages = 3;
-        settings.stock_pick_prompt = "持久化选股偏好 {stocks}".into();
+        let settings = AppSettings {
+            max_pages: 3,
+            stock_pick_prompt: "持久化选股偏好 {stocks}".into(),
+            ..Default::default()
+        };
         save_to_file(&path, &settings).unwrap();
         let loaded = load_from_file(&path);
         assert_eq!(loaded.max_pages, 3);
         assert_eq!(loaded.stock_pick_prompt, settings.stock_pick_prompt);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_patch_rejects_control_chars_bad_url_and_oversized_prompt() {
+        assert!(validate_patch(&SettingsPatch {
+            deepseek_api_key: Some("sk-bad\nkey".into()),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(validate_patch(&SettingsPatch {
+            deepseek_model: Some("deepseek\rchat".into()),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(validate_patch(&SettingsPatch {
+            deepseek_base_url: Some("ftp://bad.invalid".into()),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(validate_patch(&SettingsPatch {
+            analysis_prompt: Some("a".repeat(25 * 1024)),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(validate_patch(&SettingsPatch {
+            deepseek_base_url: Some("https://api.deepseek.com".into()),
+            deepseek_model: Some("deepseek-chat".into()),
+            ..Default::default()
+        })
+        .is_ok());
     }
 }

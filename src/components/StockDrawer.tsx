@@ -1,20 +1,32 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import "./StockDrawer.css"
 import { isTauri } from "../api"
-import { isPhoneUi } from "../platform"
+import { useCopyFeedback } from "../hooks/useCopyFeedback"
+import { useDialogFocus } from "../hooks/useDialogFocus"
+import { useIsMobile } from "../hooks/useIsMobile"
 import { HolderCountCard } from "./HolderCountCard"
 import { StockCharacterCard } from "./StockCharacterCard"
+import { StockKlineCard } from "./StockKlineCard"
 import { TonghuashunButton } from "./TonghuashunButton"
 import type { HighlightRule, StockRow } from "../types"
-import { formatWatchPrice, sourceLabel, type WatchEntry } from "../watchlist"
+import {
+  formatAlertSummary,
+  formatWatchPrice,
+  sourceLabel,
+  watchAlertStatus,
+  type WatchEntry,
+} from "../watchlist"
 import {
   buildDetailUrl,
   formatVolumeRatio,
   getAvgPct,
   getAvgTurnover,
+  getPrice,
   getRetailIndex,
   getBodyPct,
   getTodayPct,
   normalizeNumber,
+  parseMetricNumber,
   pctClass,
   shouldHighlight,
 } from "../stock"
@@ -28,23 +40,41 @@ type Props = {
   watchEntry?: WatchEntry | null
   onWatch?: () => void
   onRemoveWatch?: () => void
+  lastAiRecord?: { score: number | null; scoreLabel?: string; createdAt: string } | null
+  onOpenAiHistory?: (code: string) => void
 }
 
-export function StockDrawer({ item, rule, onClose, onAnalyze, analyzeLabel = "AI 短线复盘", watchEntry = null, onWatch, onRemoveWatch }: Props) {
+export function StockDrawer({
+  item,
+  rule,
+  onClose,
+  onAnalyze,
+  analyzeLabel = "AI 短线复盘",
+  watchEntry = null,
+  onWatch,
+  onRemoveWatch,
+  lastAiRecord = null,
+  onOpenAiHistory,
+}: Props) {
   const [confirmRemove, setConfirmRemove] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const isMobile = useIsMobile()
+  const panelRef = useRef<HTMLElement>(null)
+  const closeBtnRef = useRef<HTMLButtonElement>(null)
   const itemCode = item?.["股票代码"]
+  const { copied, copy } = useCopyFeedback(1800, itemCode ?? null)
+
   useEffect(() => {
     setConfirmRemove(false)
   }, [itemCode, watchEntry?.code])
-  if (!item) {
-    return (
-      <>
-        <div className="mask" />
-        <aside className="drawer" aria-hidden="true" />
-      </>
-    )
-  }
+
+  useDialogFocus(Boolean(itemCode), panelRef, closeBtnRef)
+
+  if (!item) return null
+  const hasStreak = Boolean(item["连板天数"] || item["连涨天数"])
+  const hasStreakPct =
+    parseMetricNumber(item["平均涨幅/天"]) !== null || parseMetricNumber(item["连续涨跌幅"]) !== null
+  const hasStreakTurnover =
+    parseMetricNumber(item["平均换手/天"]) !== null || parseMetricNumber(item["累计换手率"]) !== null
   const avgPct = getAvgPct(item)
   const avgTurnover = getAvgTurnover(item)
   const todayPct = getTodayPct(item)
@@ -54,15 +84,16 @@ export function StockDrawer({ item, rule, onClose, onAnalyze, analyzeLabel = "AI
   const retailTrend =
     retail === null ? "" : retail > 0 ? "主力流出 / 散户追高" : "主力吸筹 / 散户离场"
   const code = item["股票代码"]
+  const livePrice = getPrice(item)
+  const watchAlert = watchEntry
+    ? watchAlertStatus(watchEntry, livePrice != null ? { code, name: watchEntry.name, price: livePrice, changePct: todayPct, quoteAt: "" } : null)
+    : null
+  const watchAlertText = watchEntry
+    ? formatAlertSummary(watchEntry, livePrice != null ? { code, name: watchEntry.name, price: livePrice, changePct: todayPct, quoteAt: "" } : null)
+    : ""
 
-  async function copyCode() {
-    try {
-      await navigator.clipboard.writeText(code)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
-    } catch {
-      setCopied(false)
-    }
+  function copyCode() {
+    void copy(code)
   }
 
   async function openQuote() {
@@ -77,13 +108,21 @@ export function StockDrawer({ item, rule, onClose, onAnalyze, analyzeLabel = "AI
     } catch {
       // 回退到浏览器
     }
-    window.open(url, "_blank", "noopener")
+    window.open(url, "_blank", "noopener,noreferrer")
   }
 
   return (
     <>
       <div className="mask open" onClick={onClose} />
-      <aside className="drawer open modern-drawer" aria-hidden="false">
+      <aside
+        ref={panelRef}
+        className="drawer open modern-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${item["股票简称"] || code} 标的详情`}
+        aria-hidden="false"
+        tabIndex={-1}
+      >
         <div className="drawer-handle" />
 
         {/* 抽屉头部 */}
@@ -95,13 +134,26 @@ export function StockDrawer({ item, rule, onClose, onAnalyze, analyzeLabel = "AI
             <h2>{item["股票简称"]}</h2>
             <div className="drawer-tag-row">
               <span className="modern-tag industry">{item["所属行业"] || "行业未知"}</span>
-              <span className="modern-tag stage">
-                {item["连板天数"] || item["连涨天数"]} {item["连板天数"] ? "连板" : "连涨天"}
-              </span>
+              {hasStreak ? (
+                <span className="modern-tag stage">
+                  {item["连板天数"] || item["连涨天数"]} {item["连板天数"] ? "连板" : "连涨天"}
+                </span>
+              ) : null}
               {hl ? <span className="gold-pill-star">⭐️ 精选标的</span> : null}
+              {lastAiRecord ? (
+                <button
+                  type="button"
+                  className="drawer-ai-badge"
+                  onClick={() => onOpenAiHistory?.(code)}
+                  title="查看该股票的历史 AI 复盘档案与多股对比"
+                >
+                  AI 评分 {lastAiRecord.score ?? "--"}
+                  {lastAiRecord.scoreLabel ? ` · ${lastAiRecord.scoreLabel}` : ""}
+                </button>
+              ) : null}
             </div>
           </div>
-          <button type="button" className="drawer-close-btn" onClick={onClose} title="关闭 (Esc)">
+          <button ref={closeBtnRef} type="button" className="drawer-close-btn" onClick={onClose} title="关闭 (Esc)" aria-label="关闭详情">
             ✕
           </button>
         </div>
@@ -122,6 +174,20 @@ export function StockDrawer({ item, rule, onClose, onAnalyze, analyzeLabel = "AI
                   <span className="kv-k">自选价格</span>
                   <span className="kv-v font-mono">{formatWatchPrice(watchEntry.addedPrice)}</span>
                 </div>
+                {watchEntry.group?.trim() ? (
+                  <div className="kv-box">
+                    <span className="kv-k">自选分组</span>
+                    <span className="kv-v">{watchEntry.group.trim()}</span>
+                  </div>
+                ) : null}
+                {watchAlertText ? (
+                  <div className="kv-box">
+                    <span className="kv-k">价格提醒</span>
+                    <span className={`kv-v font-mono ${watchAlert === "hit-target" ? "up" : watchAlert === "hit-stop" ? "down" : ""}`}>
+                      {watchAlertText}
+                    </span>
+                  </div>
+                ) : null}
                 <div className="kv-box full-col">
                   <span className="kv-k">自选原因</span>
                   <span className="kv-v watch-drawer-reason">{watchEntry.reason}</span>
@@ -131,7 +197,10 @@ export function StockDrawer({ item, rule, onClose, onAnalyze, analyzeLabel = "AI
                 {onWatch ? <button type="button" className="btn" onClick={onWatch}>编辑自选</button> : null}
                 {onRemoveWatch ? (
                   confirmRemove ? (
-                    <button type="button" className="btn danger" onClick={onRemoveWatch}>确认移除</button>
+                    <>
+                      <button type="button" className="btn danger" onClick={onRemoveWatch}>确认移除</button>
+                      <button type="button" className="btn" onClick={() => setConfirmRemove(false)}>取消</button>
+                    </>
                   ) : (
                     <button type="button" className="btn danger" onClick={() => setConfirmRemove(true)}>移出自选</button>
                   )
@@ -182,6 +251,7 @@ export function StockDrawer({ item, rule, onClose, onAnalyze, analyzeLabel = "AI
             </div>
           </div>
 
+          <StockKlineCard code={code} />
           <HolderCountCard code={code} />
           <StockCharacterCard code={code} />
 
@@ -197,7 +267,9 @@ export function StockDrawer({ item, rule, onClose, onAnalyze, analyzeLabel = "AI
               <div className="kv-box">
                 <span className="kv-k">{item["连板天数"] ? "连板身位" : "连涨天数"}</span>
                 <span className="kv-v gold font-mono">
-                  {item["连板天数"] || item["连涨天数"]} {item["连板天数"] ? "连板" : "天"}
+                  {hasStreak
+                    ? `${item["连板天数"] || item["连涨天数"]} ${item["连板天数"] ? "连板" : "天"}`
+                    : "--"}
                 </span>
               </div>
               <div className="kv-box">
@@ -208,11 +280,11 @@ export function StockDrawer({ item, rule, onClose, onAnalyze, analyzeLabel = "AI
               </div>
               <div className="kv-box">
                 <span className="kv-k">日均涨幅</span>
-                <span className="kv-v font-mono">{avgPct.toFixed(2)}%</span>
+                <span className="kv-v font-mono">{hasStreakPct ? `${avgPct.toFixed(2)}%` : "--"}</span>
               </div>
               <div className="kv-box">
                 <span className="kv-k">日均换手</span>
-                <span className="kv-v font-mono">{avgTurnover.toFixed(2)}%</span>
+                <span className="kv-v font-mono">{hasStreakTurnover ? `${avgTurnover.toFixed(2)}%` : "--"}</span>
               </div>
               {item["涨停统计"] && !item["首次封板"] ? (
                 <div className="kv-box full-col">
@@ -232,7 +304,7 @@ export function StockDrawer({ item, rule, onClose, onAnalyze, analyzeLabel = "AI
                   </div>
                   <div className="kv-box">
                     <span className="kv-k">盘中炸板次数</span>
-                    <span className={`kv-v font-mono ${item["炸板次数"] !== "0" ? "warn" : ""}`}>
+                    <span className={`kv-v font-mono ${item["炸板次数"] && item["炸板次数"] !== "0" ? "warn" : ""}`}>
                       {item["炸板次数"] || "0"} 次
                     </span>
                   </div>
@@ -253,7 +325,7 @@ export function StockDrawer({ item, rule, onClose, onAnalyze, analyzeLabel = "AI
                     <span className="kv-v gold font-mono">{item["今开涨幅"] || "--"}</span>
                   </div>
                   <div className="kv-box">
-                    <span className="kv-k">昨日封单资金</span>
+                    <span className="kv-k">昨日封板时刻</span>
                     <span className="kv-v font-mono">{item["昨日封板"] || "--"}</span>
                   </div>
                 </>
@@ -320,7 +392,9 @@ export function StockDrawer({ item, rule, onClose, onAnalyze, analyzeLabel = "AI
             <span>打开东财分时</span>
           </button>
 
-          <TonghuashunButton code={code} name={item["股票简称"]} label="打开同花顺" className="btn" />
+          {isMobile ? (
+            <TonghuashunButton code={code} name={item["股票简称"]} label="打开同花顺" className="btn" />
+          ) : null}
 
           {onAnalyze ? (
             <button
@@ -362,7 +436,7 @@ export function StockDrawer({ item, rule, onClose, onAnalyze, analyzeLabel = "AI
         </div>
 
         <div className="drawer-footer-hint">
-          {isPhoneUi() ? "向下滑动或点击遮罩关闭" : "按 Esc 键或点击遮罩关闭"}
+          {isMobile ? "点击遮罩或右上角关闭" : "按 Esc 键或点击遮罩关闭"}
         </div>
       </aside>
     </>

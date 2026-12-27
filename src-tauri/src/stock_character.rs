@@ -11,7 +11,7 @@ use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use chrono::{Datelike, Duration, TimeZone};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration as StdDuration, Instant};
 
 const WINDOW_DAYS: usize = 60;
@@ -33,6 +33,9 @@ const KLINE_URLS: &[&str] = &[
     "https://push2his.eastmoney.com/api/qt/stock/kline/get",
     "https://46.push2his.eastmoney.com/api/qt/stock/kline/get",
 ];
+const MAX_CACHE_ENTRIES: usize = 500;
+
+static KLINE_HOST: Mutex<Option<(&'static str, bool)>> = Mutex::new(None);
 
 const RULE_NOTE: &str = "这是本应用的规则评分，不是交易所、券商的官方股性指标，也没有用历史收益做过回测。分数高只表示这段时间更常收在板块涨停价、连涨更长、波动更大、换手更高，不表示这只股票更好，也不预测它还会上涨。权重是涨停 30、连涨 20、波动 30、成交活跃 20。涨停满分刻度是可判断交易日中有 10% 收在普通涨停价；连涨满分是最长 5 天且上涨日占 62%；波动满分是前复权日收益标准差 3%；活跃满分是平均换手率 5%。至少要有 40 个已收盘交易日，任一维度不足就不给总分。沪深主板没有历史 ST 名单，收在 5% 涨停价上的日期不计入涨停，也不当成没涨停。连涨和波动用前复权收盘价。成交活跃用换手率，不用成交额。";
 
@@ -73,9 +76,32 @@ pub struct CharacterView {
     pub rule_note: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KlineBar {
+    pub date: String,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+    pub change_pct: Option<f64>,
+    pub turnover: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StockKlineView {
+    pub code: String,
+    pub name: String,
+    pub source: String,
+    pub bars: Vec<KlineBar>,
+}
+
 #[derive(Debug, Clone)]
 struct ParsedBar {
     date: NaiveDate,
+    open: f64,
     close: f64,
     high: f64,
     low: f64,
@@ -122,20 +148,129 @@ enum LimitClass {
 
 struct CacheEntry {
     at: Instant,
-    view: CharacterView,
+    computed_on: NaiveDate,
+    view: Arc<CharacterView>,
 }
+
+type FlightWaiters = HashMap<String, Vec<mpsc::Sender<Result<Arc<CharacterView>, String>>>>;
 
 fn cache_store_map() -> &'static Mutex<HashMap<String, CacheEntry>> {
     static CACHE: OnceLock<Mutex<HashMap<String, CacheEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn flight_map() -> &'static Mutex<HashMap<String, Vec<mpsc::Sender<Result<CharacterView, String>>>>> {
-    static FLIGHT: OnceLock<Mutex<HashMap<String, Vec<mpsc::Sender<Result<CharacterView, String>>>>>> = OnceLock::new();
+fn flight_map() -> &'static Mutex<FlightWaiters> {
+    static FLIGHT: OnceLock<Mutex<FlightWaiters>> = OnceLock::new();
     FLIGHT.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn lookup_stock_character(code: &str) -> Result<CharacterView, String> {
+struct FlightGuard<'a> {
+    code: &'a str,
+    result: Option<Result<Arc<CharacterView>, String>>,
+}
+
+impl Drop for FlightGuard<'_> {
+    fn drop(&mut self) {
+        let waiters = {
+            let mut flights = flight_map().lock().unwrap_or_else(|err| err.into_inner());
+            flights.remove(self.code).unwrap_or_default()
+        };
+        let payload = self
+            .result
+            .take()
+            .unwrap_or_else(|| Err("股性计算没有完成".into()));
+        for waiter in waiters {
+            let _ = waiter.send(payload.clone());
+        }
+    }
+}
+
+struct KlineCacheEntry {
+    at: Instant,
+    view: Arc<StockKlineView>,
+}
+
+const KLINE_CACHE_TTL: StdDuration = StdDuration::from_secs(10 * 60);
+
+fn kline_cache_map() -> &'static Mutex<HashMap<String, KlineCacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, KlineCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_kline_bars(code: &str, name: &str, bars: &[ParsedBar]) -> Arc<StockKlineView> {
+    let converted: Vec<KlineBar> = bars
+        .iter()
+        .filter(|b| b.close.is_finite() && b.close > 0.0)
+        .map(|b| KlineBar {
+            date: b.date.format("%Y-%m-%d").to_string(),
+            open: if b.open.is_finite() && b.open > 0.0 { b.open } else { b.close },
+            high: if b.high.is_finite() && b.high > 0.0 { b.high } else { b.close },
+            low: if b.low.is_finite() && b.low > 0.0 { b.low } else { b.close },
+            close: b.close,
+            volume: if b.volume.is_finite() && b.volume >= 0.0 { b.volume } else { 0.0 },
+            change_pct: finite(b.pct),
+            turnover: finite(b.turnover).filter(|v| *v >= 0.0),
+        })
+        .collect();
+    let view = Arc::new(StockKlineView {
+        code: code.to_string(),
+        name: name.to_string(),
+        source: "东方财富前复权日K".into(),
+        bars: converted,
+    });
+    if let Ok(mut cache) = kline_cache_map().lock() {
+        if cache.len() >= MAX_CACHE_ENTRIES && !cache.contains_key(code) {
+            cache.retain(|_, entry| entry.at.elapsed() < KLINE_CACHE_TTL);
+            if cache.len() >= MAX_CACHE_ENTRIES {
+                if let Some(oldest) = cache.iter().min_by_key(|(_, e)| e.at).map(|(k, _)| k.clone()) {
+                    cache.remove(&oldest);
+                }
+            }
+        }
+        cache.insert(
+            code.to_string(),
+            KlineCacheEntry {
+                at: Instant::now(),
+                view: Arc::clone(&view),
+            },
+        );
+    }
+    view
+}
+
+pub fn lookup_stock_kline(code: &str, limit: usize) -> Result<StockKlineView, String> {
+    let code = normalize_code(code)?;
+    let take = limit.clamp(10, KLINE_LIMIT);
+    let cached = kline_cache_map()
+        .lock()
+        .ok()
+        .and_then(|cache| {
+            cache
+                .get(&code)
+                .filter(|entry| entry.at.elapsed() < KLINE_CACHE_TTL)
+                .map(|entry| Arc::clone(&entry.view))
+        });
+    let full = match cached {
+        Some(view) => view,
+        None => {
+            let secid = quote_secid(&code).ok_or_else(|| "暂不支持该股票代码".to_string())?;
+            let parsed = fetch_kline(&secid, 1)?;
+            if parsed.code != code {
+                return Err("日 K 返回的代码和请求不一致".into());
+            }
+            cache_kline_bars(&code, &parsed.name, &parsed.bars)
+        }
+    };
+    let start = full.bars.len().saturating_sub(take);
+    Ok(StockKlineView {
+        code: full.code.clone(),
+        name: full.name.clone(),
+        source: full.source.clone(),
+        bars: full.bars[start..].to_vec(),
+    })
+}
+
+pub fn lookup_stock_character(code: &str) -> Result<Arc<CharacterView>, String> {
     let code = normalize_code(code)?;
     lookup_cached(&code, || fetch_and_evaluate(&code))
 }
@@ -148,7 +283,7 @@ pub fn normalize_code(code: &str) -> Result<String, String> {
     }
 }
 
-fn lookup_cached(code: &str, fetch: impl Fn() -> Result<CharacterView, String>) -> Result<CharacterView, String> {
+fn lookup_cached(code: &str, fetch: impl Fn() -> Result<CharacterView, String>) -> Result<Arc<CharacterView>, String> {
     if let Some(view) = cache_fresh(code) {
         return Ok(view);
     }
@@ -166,40 +301,80 @@ fn lookup_cached(code: &str, fetch: impl Fn() -> Result<CharacterView, String>) 
     if !leader {
         return rx.recv().unwrap_or_else(|_| Err("股性计算没有完成".into()));
     }
+    let mut guard = FlightGuard { code, result: None };
     let result = if let Some(view) = cache_fresh(code) {
         Ok(view)
     } else {
-        fetch()
+        fetch().map(Arc::new)
     };
     if let Ok(view) = &result {
+        let now = shanghai_now(Utc::now());
         let mut cache = cache_store_map().lock().unwrap_or_else(|err| err.into_inner());
-        cache.insert(code.to_string(), CacheEntry { at: Instant::now(), view: view.clone() });
+        if cache.len() >= MAX_CACHE_ENTRIES && !cache.contains_key(code) {
+            cache.retain(|_, entry| is_entry_fresh(entry, now));
+            if cache.len() >= MAX_CACHE_ENTRIES {
+                if let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.at)
+                    .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&oldest);
+                }
+            }
+        }
+        cache.insert(
+            code.to_string(),
+            CacheEntry {
+                at: Instant::now(),
+                computed_on: now.date_naive(),
+                view: Arc::clone(view),
+            },
+        );
     }
-    let waiters = {
-        let mut flights = flight_map().lock().unwrap_or_else(|err| err.into_inner());
-        flights.remove(code).unwrap_or_default()
-    };
-    for waiter in waiters {
-        let _ = waiter.send(result.clone());
-    }
+    guard.result = Some(result.clone());
+    drop(guard);
     result
 }
 
-fn cache_fresh(code: &str) -> Option<CharacterView> {
+fn is_entry_fresh(entry: &CacheEntry, now: DateTime<FixedOffset>) -> bool {
+    if entry.at.elapsed() >= CACHE_TTL {
+        return false;
+    }
+    if entry.view.dropped_today && (!is_before_close(now) || now.date_naive() > entry.computed_on) {
+        return false;
+    }
+    true
+}
+
+fn cache_fresh(code: &str) -> Option<Arc<CharacterView>> {
+    let now = shanghai_now(Utc::now());
     let cache = cache_store_map().lock().unwrap_or_else(|err| err.into_inner());
-    cache.get(code).and_then(|entry| {
-        (entry.at.elapsed() < CACHE_TTL).then(|| entry.view.clone())
-    })
+    cache
+        .get(code)
+        .and_then(|entry| is_entry_fresh(entry, now).then(|| Arc::clone(&entry.view)))
 }
 
 fn fetch_and_evaluate(code: &str) -> Result<CharacterView, String> {
     let secid = quote_secid(code).ok_or_else(|| "暂不支持该股票代码".to_string())?;
-    let raw = fetch_kline(&secid, 0)?;
-    let adjusted = fetch_kline(&secid, 1)?;
+    let (raw, adjusted) = std::thread::scope(|scope| {
+        let raw_handle = scope.spawn(|| fetch_kline(&secid, 0));
+        let adj_handle = scope.spawn(|| fetch_kline(&secid, 1));
+        (
+            raw_handle
+                .join()
+                .unwrap_or_else(|_| Err("日 K 数据源暂时无法访问".into())),
+            adj_handle
+                .join()
+                .unwrap_or_else(|_| Err("日 K 数据源暂时无法访问".into())),
+        )
+    });
+    let raw = raw?;
+    let adjusted = adjusted?;
     if raw.code != code || adjusted.code != code {
         return Err("日 K 返回的代码和请求不一致".into());
     }
     let name = if !raw.name.is_empty() { raw.name } else { adjusted.name };
+    let _ = cache_kline_bars(code, &name, &adjusted.bars);
     let listing_start = raw.bars.len() < KLINE_LIMIT && adjusted.bars.len() < KLINE_LIMIT;
     let days = join_bars(&raw.bars, &adjusted.bars);
     if days.is_empty() {
@@ -210,28 +385,59 @@ fn fetch_and_evaluate(code: &str) -> Result<CharacterView, String> {
 }
 
 fn fetch_kline(secid: &str, fqt: u8) -> Result<ParsedKline, String> {
+    let mut candidates: Vec<(&'static str, bool)> = Vec::with_capacity(KLINE_URLS.len() * 2 + 1);
+    if let Ok(guard) = KLINE_HOST.lock() {
+        if let Some(pair) = *guard {
+            candidates.push(pair);
+        }
+    }
+    for &url in KLINE_URLS {
+        for &trust_env in http::trust_env_candidates() {
+            let pair = (url, trust_env);
+            if !candidates.contains(&pair) {
+                candidates.push(pair);
+            }
+        }
+    }
+    let query = [
+        ("secid", secid.to_string()),
+        ("klt", "101".into()),
+        ("fqt", fqt.to_string()),
+        ("lmt", KLINE_LIMIT.to_string()),
+        ("end", "20500101".into()),
+        ("fields1", "f1,f2,f3,f4,f5,f6".into()),
+        ("fields2", "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61".into()),
+    ];
+    let headers = [
+        ("User-Agent", USER_AGENT),
+        ("Referer", "https://quote.eastmoney.com/"),
+    ];
     let mut last = "日 K 数据源暂时无法访问".to_string();
-    for url in KLINE_URLS {
-        for trust_env in [true, false] {
-            let query = [
-                ("secid", secid.to_string()),
-                ("klt", "101".into()),
-                ("fqt", fqt.to_string()),
-                ("lmt", KLINE_LIMIT.to_string()),
-                ("end", "20500101".into()),
-                ("fields1", "f1,f2,f3,f4,f5,f6".into()),
-                ("fields2", "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61".into()),
-            ];
-            let headers = [
-                ("User-Agent", USER_AGENT),
-                ("Referer", "https://quote.eastmoney.com/"),
-            ];
-            match http::get_json(url, &query, &headers, StdDuration::from_secs(12), trust_env) {
-                Ok(payload) => match parse_kline_payload(&payload, secid) {
-                    Ok(parsed) => return Ok(parsed),
-                    Err(err) => last = err,
-                },
-                Err(err) => last = err,
+    for (url, trust_env) in candidates {
+        match http::get_json(url, &query, &headers, StdDuration::from_secs(12), trust_env) {
+            Ok(payload) => match parse_kline_payload(&payload, secid) {
+                Ok(parsed) => {
+                    if let Ok(mut guard) = KLINE_HOST.lock() {
+                        *guard = Some((url, trust_env));
+                    }
+                    return Ok(parsed);
+                }
+                Err(err) => {
+                    last = err;
+                    if let Ok(mut guard) = KLINE_HOST.lock() {
+                        if *guard == Some((url, trust_env)) {
+                            *guard = None;
+                        }
+                    }
+                }
+            },
+            Err(err) => {
+                last = err;
+                if let Ok(mut guard) = KLINE_HOST.lock() {
+                    if *guard == Some((url, trust_env)) {
+                        *guard = None;
+                    }
+                }
             }
         }
     }
@@ -271,21 +477,28 @@ fn parse_kline_payload(payload: &serde_json::Value, secid: &str) -> Result<Parse
 }
 
 fn parse_kline_line(line: &str) -> Option<ParsedBar> {
-    let parts: Vec<&str> = line.split(',').collect();
-    if parts.len() < 11 {
-        return None;
-    }
-    let date = NaiveDate::parse_from_str(parts[0], "%Y-%m-%d").ok()?;
-    let _open: f64 = parts[1].parse().ok()?;
+    let mut parts = line.split(',');
+    let date = NaiveDate::parse_from_str(parts.next()?, "%Y-%m-%d").ok()?;
+    let open: f64 = parts.next()?.parse().ok()?;
+    let close: f64 = parts.next()?.parse().ok()?;
+    let high: f64 = parts.next()?.parse().ok()?;
+    let low: f64 = parts.next()?.parse().ok()?;
+    let volume: f64 = parts.next()?.parse().ok()?;
+    let _amount = parts.next()?;
+    let _amp = parts.next()?;
+    let pct = parts.next()?.parse().ok();
+    let change = parts.next()?.parse().ok();
+    let turnover = parts.next()?.parse().ok();
     Some(ParsedBar {
         date,
-        close: parts[2].parse().ok()?,
-        high: parts[3].parse().ok()?,
-        low: parts[4].parse().ok()?,
-        volume: parts[5].parse().ok()?,
-        pct: parts[8].parse().ok(),
-        change: parts[9].parse().ok(),
-        turnover: parts[10].parse().ok(),
+        open,
+        close,
+        high,
+        low,
+        volume,
+        pct,
+        change,
+        turnover,
     })
 }
 
@@ -495,8 +708,16 @@ fn official_prev_fen(close_fen: i64, change: Option<f64>, pct: Option<f64>) -> O
         (prev > 0).then_some(prev)
     });
     match (from_change, from_pct) {
-        (Some(left), Some(right)) if (left - right).abs() > 2 => None,
-        (Some(left), _) => Some(left),
+        (Some(left), Some(right)) => {
+            // 东方财富涨跌幅仅保留两位小数（±0.005% 量化误差），高价股需按价位放宽交叉校验容差。
+            let tol = ((left as f64) * 0.0001).ceil() as i64 + 2;
+            if (left - right).abs() > tol {
+                None
+            } else {
+                Some(left)
+            }
+        }
+        (Some(left), None) => Some(left),
         (None, Some(right)) => Some(right),
         (None, None) => None,
     }
@@ -524,7 +745,8 @@ fn ipo_unjudged_bars(board: Board, first: Option<NaiveDate>) -> usize {
         return 0;
     };
     match board {
-        Board::Star | Board::Beijing => 5,
+        Board::Star => 5,
+        Board::Beijing => 1,
         Board::ChiNext if date >= reform_chinext() => 5,
         Board::Main if date >= registration_reform() => 5,
         _ => 1,
@@ -536,7 +758,7 @@ fn reform_chinext() -> NaiveDate {
 }
 
 fn registration_reform() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2023, 2, 17).unwrap()
+    NaiveDate::from_ymd_opt(2023, 4, 10).unwrap()
 }
 
 fn limit_fen(prev_fen: i64, rate_bps: i64) -> i64 {
@@ -680,7 +902,7 @@ fn round2(value: f64) -> f64 {
 fn board_of(code: &str) -> Option<Board> {
     if code.starts_with("688") || code.starts_with("689") {
         Some(Board::Star)
-    } else if code.starts_with("300") || code.starts_with("301") {
+    } else if code.starts_with("30") {
         Some(Board::ChiNext)
     } else if code.starts_with("92") || code.starts_with('4') || code.starts_with('8') {
         Some(Board::Beijing)
@@ -1023,5 +1245,54 @@ mod tests {
         });
         assert!(again.is_err());
         assert_eq!(seen.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn high_priced_stock_and_board_rules_and_intraday_cache_expiry() {
+        assert_eq!(board_of("302132"), Some(Board::ChiNext));
+        assert_eq!(board_of("920001"), Some(Board::Beijing));
+        assert_eq!(
+            ipo_unjudged_bars(Board::Beijing, Some(NaiveDate::from_ymd_opt(2024, 1, 2).unwrap())),
+            1
+        );
+        assert_eq!(
+            ipo_unjudged_bars(Board::Main, Some(NaiveDate::from_ymd_opt(2023, 4, 9).unwrap())),
+            1
+        );
+        assert_eq!(
+            ipo_unjudged_bars(Board::Main, Some(NaiveDate::from_ymd_opt(2023, 4, 10).unwrap())),
+            5
+        );
+
+        let start = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+        let mut maotai_days = Vec::new();
+        for index in 0..50 {
+            let date = weekday_on(start, index);
+            let prev = 1500.0 + index as f64 * 1.25;
+            let pct = 1.15;
+            let change = (prev * pct / 100.0 * 100.0).round() / 100.0;
+            let close = ((prev + change) * 100.0).round() / 100.0;
+            let mut day = quiet_day(date, close);
+            day.change = Some(change);
+            day.pct = Some(pct);
+            day.adj_close = close;
+            day.adj_high = Some(close + 8.0);
+            day.adj_low = Some(close - 6.0);
+            maotai_days.push(day);
+        }
+        let view = evaluate("600519", "贵州茅台", &maotai_days, shanghai(2026, 4, 1, 16, 0), false);
+        assert!(view.total.is_some(), "high-priced stock should not fail official_prev_fen check: {view:?}");
+        assert_eq!(view.limit_unknown_days, 0);
+
+        let mut intraday = blank_view("600519", "贵州茅台");
+        intraday.dropped_today = true;
+        let entry = CacheEntry {
+            at: Instant::now(),
+            computed_on: NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
+            view: Arc::new(intraday),
+        };
+        assert!(is_entry_fresh(&entry, shanghai(2026, 4, 1, 14, 50)));
+        assert!(!is_entry_fresh(&entry, shanghai(2026, 4, 1, 15, 6)));
+        assert!(!is_entry_fresh(&entry, shanghai(2026, 4, 2, 10, 0)));
     }
 }

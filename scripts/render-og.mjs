@@ -5,12 +5,19 @@
  *   node scripts/render-og.mjs --github  → docs/github-social.png（1280×640）
  */
 import { spawnSync } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, mkdirSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
-const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+const chromeCandidates = [
+  process.env.CHROME_PATH,
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+].filter(Boolean)
+const chrome = chromeCandidates.find((candidate) => existsSync(candidate))
 const target = process.argv.includes("--github") ? "github" : "og"
 const html = join(
   root,
@@ -19,10 +26,12 @@ const html = join(
 const out = join(root, target === "github" ? "docs/github-social.png" : "public/og.png")
 const size = target === "github" ? "1280,640" : "1200,630"
 
-if (!existsSync(chrome)) {
-  console.error("未找到 Google Chrome，无法渲染 OG 图")
+if (!chrome) {
+  console.error("未找到 Google Chrome / Chromium（可通过 CHROME_PATH 指定），无法渲染 OG 图")
   process.exit(1)
 }
+
+mkdirSync(dirname(out), { recursive: true })
 
 const result = spawnSync(
   chrome,
@@ -36,15 +45,18 @@ const result = spawnSync(
     `--screenshot=${out}`,
     pathToFileURL(html).href,
   ],
-  { stdio: "inherit" },
+  { stdio: "inherit", timeout: 30_000 },
 )
 
-if (result.status !== 0) {
+if (result.error || result.status !== 0) {
+  if (result.error) console.error(result.error.message)
   process.exit(result.status ?? 1)
 }
 
-const info = spawnSync("sips", ["-g", "pixelWidth", "-g", "pixelHeight", out], {
-  encoding: "utf8",
-})
-console.log(info.stdout.trim())
+if (process.platform === "darwin") {
+  const info = spawnSync("sips", ["-g", "pixelWidth", "-g", "pixelHeight", out], {
+    encoding: "utf8",
+  })
+  if (info.stdout) console.log(info.stdout.trim())
+}
 console.log(`已写入 ${out}`)

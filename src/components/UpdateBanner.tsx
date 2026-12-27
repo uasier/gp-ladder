@@ -1,3 +1,4 @@
+import { memo } from "react"
 import type { UpdateCheck } from "../types"
 
 type Props = {
@@ -8,7 +9,13 @@ type Props = {
   onLater: () => void
 }
 
-export function UpdateBanner({ info, installing, onView, onInstall, onLater }: Props) {
+export const UpdateBanner = memo(function UpdateBanner({
+  info,
+  installing,
+  onView,
+  onInstall,
+  onLater,
+}: Props) {
   if (!info?.available) return null
   return (
     <div className="refresh-banner is-visible update-banner" role="status">
@@ -29,4 +36,4 @@ export function UpdateBanner({ info, installing, onView, onInstall, onLater }: P
       </span>
     </div>
   )
-}
+})

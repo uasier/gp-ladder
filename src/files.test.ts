@@ -31,11 +31,28 @@ describe("rowsToCsv", () => {
     expect(data.map((line) => line.split(",")[column])).toEqual(["1.25", "0.00", ""])
     expect(JSON.parse(rowsToJson(rows))).toEqual(rows)
   })
+
+  it("quotes fields containing carriage returns", () => {
+    const csv = rowsToCsv([{ 股票代码: "000001", 股票简称: "测试\r换行" }])
+    expect(csv).toContain('"测试\r换行"')
+  })
+
+  it("neutralizes spreadsheet formulas while preserving negative numeric cells", () => {
+    const csv = rowsToCsv([
+      { 股票代码: "000001", 股票简称: "=CMD|' /C calc'!A0", 所属行业: "@SUM(A1)", 散户指数: "-6.20%", 今日涨跌幅: "-1.5" },
+    ])
+    expect(csv).toContain("'=CMD|' /C calc'!A0")
+    expect(csv).toContain("'@SUM(A1)")
+    expect(csv).toContain("-6.20%")
+    expect(csv).toContain("-1.5")
+    expect(csv).not.toContain("'-6.20%")
+  })
 })
 
 describe("timestampName", () => {
-  it("uses ranking prefix and extension", () => {
+  it("uses board prefix and extension", () => {
     expect(timestampName("html")).toMatch(/^lxsz_rankings_\d{8}_\d{6}\.html$/)
+    expect(timestampName("csv", "zt")).toMatch(/^zt_rankings_\d{8}_\d{6}\.csv$/)
     expect(timestampName("apk")).toMatch(/\.apk$/)
   })
 })

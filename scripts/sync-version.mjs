@@ -8,8 +8,8 @@
  */
 
 import { readFileSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -21,14 +21,30 @@ function write(rel, text) {
   writeFileSync(join(root, rel), text)
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const out = { check: false, set: null, tag: null }
   for (let i = 2; i < argv.length; i += 1) {
     const a = argv[i]
-    if (a === "--check") out.check = true
-    else if (a === "--set") out.set = argv[++i]
-    else if (a === "--tag") out.tag = argv[++i]
-    else if (!a.startsWith("-") && !out.set) out.set = a
+    if (a === "--check") {
+      out.check = true
+    } else if (a === "--set") {
+      const next = argv[++i]
+      if (!next || next.startsWith("-")) throw new Error("--set 缺少版本号参数")
+      out.set = next
+    } else if (a === "--tag") {
+      const next = argv[++i]
+      if (!next || next.startsWith("-")) throw new Error("--tag 缺少 tag 参数")
+      out.tag = next
+    } else if (a.startsWith("-")) {
+      throw new Error(`未知参数: ${a}`)
+    } else if (!out.set) {
+      out.set = a
+    } else {
+      throw new Error(`多余参数: ${a}`)
+    }
+  }
+  if (out.check && out.set) {
+    throw new Error("--check 不能与 --set 同时使用")
   }
   return out
 }
@@ -43,8 +59,8 @@ function valid(ver) {
   return /^\d+\.\d+\.\d+$/.test(ver)
 }
 
-function cargoPackageVersion(toml) {
-  const block = toml.match(/\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m)
+export function cargoPackageVersion(toml) {
+  const block = toml.match(/^\[package\](?:(?!^\[)[\s\S])*?^version\s*=\s*"([^"]+)"/m)
   if (!block) throw new Error("Cargo.toml 未找到 [package].version")
   return block[1]
 }
@@ -56,7 +72,7 @@ function readVersions() {
   const cargoToml = read("src-tauri/Cargo.toml")
   const cargoLock = read("src-tauri/Cargo.lock")
   const cargoLockMatch = cargoLock.match(
-    /\[\[package\]\]\nname = "gp-ladder"\nversion = "([^"]+)"/,
+    /\[\[package\]\]\r?\nname = "gp-ladder"\r?\nversion = "([^"]+)"/,
   )
   return {
     packageJson: pkg.version,
@@ -85,52 +101,72 @@ function assertSame(versions, expected) {
 }
 
 function setVersion(ver) {
-  const pkgPath = "package.json"
-  const pkg = JSON.parse(read(pkgPath))
+  const pkg = JSON.parse(read("package.json"))
   pkg.version = ver
-  write(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`)
+  const nextPkg = `${JSON.stringify(pkg, null, 2)}\n`
 
   const lock = JSON.parse(read("package-lock.json"))
   lock.version = ver
   if (lock.packages?.[""]) lock.packages[""].version = ver
-  write("package-lock.json", `${JSON.stringify(lock, null, 2)}\n`)
+  const nextLock = `${JSON.stringify(lock, null, 2)}\n`
 
   const tauri = JSON.parse(read("src-tauri/tauri.conf.json"))
   tauri.version = ver
-  write("src-tauri/tauri.conf.json", `${JSON.stringify(tauri, null, 2)}\n`)
+  const nextTauri = `${JSON.stringify(tauri, null, 2)}\n`
 
-  const cargoToml = read("src-tauri/Cargo.toml").replace(
-    /(\[package\][\s\S]*?^version\s*=\s*")[^"]+(")/m,
-    `$1${ver}$2`,
-  )
-  write("src-tauri/Cargo.toml", cargoToml)
+  const cargoTomlRaw = read("src-tauri/Cargo.toml")
+  const cargoTomlRe = /(^\[package\](?:(?!^\[)[\s\S])*?^version\s*=\s*")[^"]+(")/m
+  if (!cargoTomlRe.test(cargoTomlRaw)) {
+    throw new Error("Cargo.toml 未找到 [package].version")
+  }
+  const nextCargoToml = cargoTomlRaw.replace(cargoTomlRe, `$1${ver}$2`)
 
-  const cargoLock = read("src-tauri/Cargo.lock").replace(
-    /(\[\[package\]\]\nname = "gp-ladder"\nversion = ")[^"]+(")/,
-    `$1${ver}$2`,
-  )
-  write("src-tauri/Cargo.lock", cargoLock)
+  const cargoLockRaw = read("src-tauri/Cargo.lock")
+  const cargoLockRe = /(\[\[package\]\]\r?\nname = "gp-ladder"\r?\nversion = ")[^"]+(")/
+  if (!cargoLockRe.test(cargoLockRaw)) {
+    throw new Error("Cargo.lock 未找到 gp-ladder version")
+  }
+  const nextCargoLock = cargoLockRaw.replace(cargoLockRe, `$1${ver}$2`)
+
+  const planned = [
+    ["package.json", nextPkg],
+    ["package-lock.json", nextLock],
+    ["src-tauri/tauri.conf.json", nextTauri],
+    ["src-tauri/Cargo.toml", nextCargoToml],
+    ["src-tauri/Cargo.lock", nextCargoLock],
+  ]
+  for (const [rel, content] of planned) {
+    write(rel, content)
+  }
 }
 
-const args = parseArgs(process.argv)
-try {
-  if (args.set) {
-    const ver = normalize(args.set)
-    if (!valid(ver)) throw new Error(`非法版本号: ${args.set}（需要 x.y.z）`)
-    setVersion(ver)
-    const next = readVersions()
-    assertSame(next, ver)
-    console.log(`已将版本同步为 ${ver}`)
-  } else {
-    const versions = readVersions()
-    const expected = args.tag ? normalize(args.tag) : versions.packageJson
-    if (args.tag && !valid(expected)) {
-      throw new Error(`非法 tag: ${args.tag}（需要 vX.Y.Z 或 X.Y.Z）`)
+function isMain() {
+  const entry = process.argv[1]
+  if (!entry) return false
+  return import.meta.url === pathToFileURL(resolve(entry)).href
+}
+
+if (isMain()) {
+  try {
+    const args = parseArgs(process.argv)
+    if (args.set) {
+      const ver = normalize(args.set)
+      if (!valid(ver)) throw new Error(`非法版本号: ${args.set}（需要 x.y.z）`)
+      setVersion(ver)
+      const next = readVersions()
+      assertSame(next, ver)
+      console.log(`已将版本同步为 ${ver}`)
+    } else {
+      const versions = readVersions()
+      const expected = args.tag ? normalize(args.tag) : versions.packageJson
+      if (args.tag && !valid(expected)) {
+        throw new Error(`非法 tag: ${args.tag}（需要 vX.Y.Z 或 X.Y.Z）`)
+      }
+      assertSame(versions, expected)
+      console.log(`版本一致: ${expected}`)
     }
-    assertSame(versions, expected)
-    console.log(`版本一致: ${expected}`)
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : err)
+    process.exit(1)
   }
-} catch (err) {
-  console.error(err instanceof Error ? err.message : err)
-  process.exit(1)
 }

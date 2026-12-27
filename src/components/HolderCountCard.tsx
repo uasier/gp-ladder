@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react"
+import { memo, useEffect, useState } from "react"
 import { clearHolderCount, loadHolderCount, presentHolder, type HolderCount, type HolderPresentation } from "../holders"
+import { errorMessage } from "../storage"
 
 type Phase = { kind: "loading" } | { kind: "error"; message: string } | HolderCount
 
-export function HolderCountCard({ code }: { code: string }) {
+export const HolderCountCard = memo(function HolderCountCard({ code }: { code: string }) {
   const [attempt, setAttempt] = useState(0)
   const [phase, setPhase] = useState<Phase>({ kind: "loading" })
 
@@ -16,8 +17,7 @@ export function HolderCountCard({ code }: { code: string }) {
       },
       (error: unknown) => {
         if (!alive) return
-        const message = error instanceof Error ? error.message : "股东人数数据源暂时无法访问"
-        setPhase({ kind: "error", message })
+        setPhase({ kind: "error", message: errorMessage(error, "股东人数数据源暂时无法访问") })
       },
     )
     return () => {
@@ -37,7 +37,7 @@ export function HolderCountCard({ code }: { code: string }) {
       }} />
     </div>
   )
-}
+})
 
 function HolderBody({ view, onRetry }: { view: HolderPresentation; onRetry: () => void }) {
   if (view.kind === "ok") {

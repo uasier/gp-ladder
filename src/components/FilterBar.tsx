@@ -1,4 +1,4 @@
-import type { RefObject } from "react"
+import { memo, type RefObject } from "react"
 import type { FilterState, SortKey, ViewMode } from "../types"
 
 type Props = {
@@ -12,11 +12,15 @@ type Props = {
   keywordRef: RefObject<HTMLInputElement | null>
   onOpenMoreFilters?: () => void
   activeMoreCount?: number
+  onOpenSectorHeat?: () => void
+  canHistory?: boolean
+  historyDate?: string | null
+  onToggleHistory?: () => void
   showAllFilters: boolean
   onToggleAllFilters: () => void
 }
 
-export function FilterBar({
+export const FilterBar = memo(function FilterBar({
   filters,
   industries,
   visible,
@@ -27,6 +31,10 @@ export function FilterBar({
   keywordRef,
   onOpenMoreFilters,
   activeMoreCount,
+  onOpenSectorHeat,
+  canHistory = false,
+  historyDate = null,
+  onToggleHistory,
   showAllFilters,
   onToggleAllFilters,
 }: Props) {
@@ -46,6 +54,7 @@ export function FilterBar({
           <input
             ref={keywordRef}
             type="search"
+            aria-label="搜索股票简称或6位代码"
             placeholder="搜索股票简称 / 6位代码..."
             value={filters.keyword}
             onChange={(e) => onChange({ keyword: e.target.value })}
@@ -116,6 +125,7 @@ export function FilterBar({
           <div className="filter-select-group">
             <select
               className="modern-select"
+              aria-label="选择行业分类"
               value={filters.industry}
               onChange={(e) => onChange({ industry: e.target.value })}
               title="选择行业分类"
@@ -130,6 +140,7 @@ export function FilterBar({
 
             <select
               className="modern-select"
+              aria-label="选择排序方式"
               value={filters.sort}
               onChange={(e) => onChange({ sort: e.target.value as SortKey })}
               title="选择排序方式"
@@ -198,6 +209,37 @@ export function FilterBar({
             </button>
           ) : null}
 
+          {onOpenSectorHeat ? (
+            <button
+              type="button"
+              className="btn-more-filter"
+              onClick={onOpenSectorHeat}
+              title="聚合当前榜单的行业板块热度、最高梯队与领涨龙头"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                <path d="M12 20V10" />
+                <path d="M18 20V4" />
+                <path d="M6 20v-4" />
+              </svg>
+              <span>板块热度</span>
+            </button>
+          ) : null}
+
+          {canHistory && onToggleHistory ? (
+            <button
+              type="button"
+              className={`btn-more-filter${historyDate ? " is-active" : ""}`}
+              onClick={onToggleHistory}
+              title={historyDate ? `当前正在回溯 ${historyDate}，点击退出或切换` : "基于本机行情库回溯历史交易日天梯"}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                <circle cx="12" cy="12" r="9" />
+                <polyline points="12 7 12 12 15 14" />
+              </svg>
+              <span>{historyDate ? `回溯 ${historyDate.slice(5)}` : "历史回溯"}</span>
+            </button>
+          ) : null}
+
           {showReset ? (
             <button type="button" className="btn-reset-filter show" onClick={onReset} title="一键清空全部筛选条件">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
@@ -211,4 +253,4 @@ export function FilterBar({
       ) : null}
     </div>
   )
-}
+})

@@ -44,15 +44,37 @@ export function formatExcelNumber(value: number): string {
   if (Object.is(value, -0) || value === 0) return "0"
   const raw = String(value)
   if (!/[eE]/.test(raw)) return raw
-  return value.toFixed(10).replace(/\.?0+$/, "")
+  const abs = Math.abs(value)
+  if (abs >= 1e-10 && abs < 1) {
+    const fixed = value.toFixed(10).replace(/\.?0+$/, "")
+    return fixed === "" || fixed === "-" || fixed === "-0" ? "0" : fixed
+  }
+  return raw
+}
+
+function cellWidthSample(cell: XlsxCell | undefined): string {
+  if (!cell || cell.kind === "blank") return ""
+  if (cell.kind === "text") return cell.text
+  if (cell.kind === "date") return cell.iso
+  return cell.style === "integer" ? String(Math.trunc(cell.value)) : cell.value.toFixed(2)
 }
 
 function textSheet(sheet: XlsxSheet): Uint8Array {
   const columns = sheet.headers.length
   const last = columnName(columns)
   const endRow = sheet.rows.length + 1
-  const widths = sheet.headers.map((header, index) => sheet.widths?.[index] ?? columnWidth(header))
+  const sampleRows = sheet.rows.slice(0, 60)
+  const widths = sheet.headers.map((header, index) => {
+    if (sheet.widths?.[index] != null) return sheet.widths[index]
+    let best = columnWidth(header)
+    for (const row of sampleRows) {
+      const sample = cellWidthSample(row[index])
+      if (sample) best = Math.max(best, columnWidth(sample))
+    }
+    return best
+  })
   const cols = widths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join("")
+  const colsXml = columns > 0 ? `<cols>${cols}</cols>` : ""
   const header = sheet.headers.map((header, index) => inline(columnName(index + 1), 1, header)).join("")
   const body = sheet.rows.map((row, rowIndex) => {
     const cells = row.slice(0, columns).map((cell, index) => renderCell(columnName(index + 1), rowIndex + 2, cell)).filter(Boolean).join("")
@@ -62,7 +84,7 @@ function textSheet(sheet: XlsxSheet): Uint8Array {
   const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<worksheet xmlns="${XML}">` +
     `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>` +
-    `<cols>${cols}</cols>` +
+    colsXml +
     `<sheetData><row r="1">${header}</row>${body}</sheetData>` +
     filter +
     `</worksheet>`
@@ -83,18 +105,51 @@ function renderCell(column: string, row: number, cell: XlsxCell): string {
 }
 
 function inline(column: string, row: number, value: string): string {
-  return `<c r="${column}${row}" t="inlineStr"><is><t${preserve(value)}>${xmlText(value)}</t></is></c>`
+  const clean = stripInvalidXmlChars(value)
+  const escaped = escapeXmlChars(clean)
+  return `<c r="${column}${row}" t="inlineStr"><is><t${preserve(clean)}>${escaped}</t></is></c>`
 }
 
 function preserve(value: string): string {
-  return /^\s|\s$|\n|\t/.test(value) ? ` xml:space="preserve"` : ""
+  return /^\s|\s$|[\n\r\t]/.test(value) ? ` xml:space="preserve"` : ""
+}
+
+const INVALID_XML_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/
+const ESCAPE_XML_RE = /[&<>]/
+const textEncoder = new TextEncoder()
+
+function stripInvalidXmlChars(value: string): string {
+  if (!INVALID_XML_RE.test(value)) return value
+  return [...value]
+    .filter((char) => {
+      const code = char.codePointAt(0) ?? 0
+      if (code >= 0xd800 && code <= 0xdfff) return false
+      return code === 9 || code === 10 || code === 13 || (code >= 32 && code !== 0xfffe && code !== 0xffff)
+    })
+    .join("")
+}
+
+function escapeXmlChars(value: string): string {
+  if (!ESCAPE_XML_RE.test(value)) return value
+  return value.replace(/[&<>]/g, (char) => (char === "&" ? "&amp;" : char === "<" ? "&lt;" : "&gt;"))
 }
 
 function xmlText(value: string): string {
-  return [...value].filter((char) => {
-    const code = char.charCodeAt(0)
-    return code === 9 || code === 10 || code === 13 || code >= 32
-  }).join("").replace(/[&<>]/g, (char) => char === "&" ? "&amp;" : char === "<" ? "&lt;" : "&gt;")
+  return escapeXmlChars(stripInvalidXmlChars(value))
+}
+
+function sanitizeSheetName(name: string): string {
+  const cleaned = stripInvalidXmlChars(name)
+    .replace(/[\\/?*[\]:]/g, " ")
+    .trim()
+    .replace(/^'+|'+$/g, "")
+    .slice(0, 31)
+    .trim()
+  return cleaned || "Sheet1"
+}
+
+function xmlAttr(value: string): string {
+  return xmlText(value).replace(/"/g, "&quot;")
 }
 
 function columnName(index: number): string {
@@ -157,7 +212,7 @@ function textWorkbook(name: string): Uint8Array {
   return utf8(
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<workbook xmlns="${XML}" xmlns:r="${OFFICE_REL}">` +
-    `<sheets><sheet name="${xmlText(name) || "Sheet1"}" sheetId="1" r:id="rId1"/></sheets>` +
+    `<sheets><sheet name="${xmlAttr(sanitizeSheetName(name))}" sheetId="1" r:id="rId1"/></sheets>` +
     `</workbook>`,
   )
 }
@@ -173,7 +228,7 @@ function textWorkbookRels(): Uint8Array {
 }
 
 function utf8(value: string): Uint8Array {
-  return new TextEncoder().encode(value)
+  return textEncoder.encode(value)
 }
 
 type ZipItem = { name: string; data: Uint8Array }

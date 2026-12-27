@@ -1,17 +1,20 @@
 // A malformed/unsupported range is ignored; an unsatisfiable byte range yields 416.
 export function parseRange(value, size) {
-  if (typeof value !== "string" || !/^bytes=\d*-\d*$/.test(value)) return null;
-  const [first, last] = value.slice(6).split("-");
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!/^bytes=\d*-\d*$/i.test(trimmed)) return null;
+  const [first, last] = trimmed.slice(6).split("-");
   if (!first && !last) return null;
-  if (size === 0) return "invalid";
+  if (!Number.isSafeInteger(size) || size <= 0) return "invalid";
+  const maxEnd = BigInt(size - 1);
   if (!first) {
-    const length = Number(last);
-    if (!Number.isSafeInteger(length) || length <= 0) return "invalid";
-    return { start: Math.max(size - length, 0), end: size - 1 };
+    const length = BigInt(last);
+    if (length <= 0n) return "invalid";
+    const start = length >= BigInt(size) ? 0 : size - Number(length);
+    return { start, end: size - 1 };
   }
-  const start = Number(first);
-  const end = last ? Number(last) : size - 1;
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
-    start >= size || end < start) return "invalid";
-  return { start, end: Math.min(end, size - 1) };
+  const start = BigInt(first);
+  const end = last ? BigInt(last) : maxEnd;
+  if (start >= BigInt(size) || end < start) return "invalid";
+  return { start: Number(start), end: Number(end > maxEnd ? maxEnd : end) };
 }

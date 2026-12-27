@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react"
+import "./AnalyzeFloat.css"
+import { useCopyFeedback } from "../hooks/useCopyFeedback"
 import type { AnalyzeResult, BoardKind } from "../types"
 import { AnalysisArticle } from "./AnalysisArticle"
 
@@ -19,50 +21,61 @@ const SCENE_NAMES: Record<BoardKind, { name: string; tag: string }> = {
   jjzt: { name: "竞价弱转强模型", tag: "昨强今红" },
 }
 
+function clampPos(x: number, y: number) {
+  return {
+    x: Math.max(8, Math.min(Math.max(8, window.innerWidth - 120), x)),
+    y: Math.max(8, Math.min(Math.max(8, window.innerHeight - 80), y)),
+  }
+}
+
 export function AnalyzeFloat({ open, loading, error, result, title, board = "lxsz", onClose, onRetry }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x: 48, y: 72 })
-  const drag = useRef<{ dx: number; dy: number } | null>(null)
-  const [copied, setCopied] = useState(false)
+  const posRef = useRef(pos)
+  posRef.current = pos
+  const drag = useRef<{ pointerId: number; startX: number; startY: number; baseX: number; baseY: number; lastX: number; lastY: number } | null>(null)
+  const rafRef = useRef<number | null>(null)
+  const { copied, copy } = useCopyFeedback(2000, `${open}-${title}`)
 
   const sceneInfo = SCENE_NAMES[board] || SCENE_NAMES.lxsz
 
   useEffect(() => {
     if (!open) return
+    const width = Math.min(460, Math.max(280, window.innerWidth - 16))
     setPos({
-      x: Math.max(24, window.innerWidth - 480),
+      x: Math.max(8, window.innerWidth - width - 20),
       y: 72,
     })
   }, [open, title])
 
   useEffect(() => {
-    const onMove = (e: MouseEvent) => {
+    if (!open) return
+    const onResize = () => {
+      setPos((cur) => clampPos(cur.x, cur.y))
+    }
+    const finishDrag = () => {
       if (!drag.current) return
-      setPos({
-        x: Math.max(8, Math.min(window.innerWidth - 80, e.clientX - drag.current.dx)),
-        y: Math.max(8, Math.min(window.innerHeight - 80, e.clientY - drag.current.dy)),
-      })
-    }
-    const onUp = () => {
+      const final = clampPos(drag.current.lastX, drag.current.lastY)
       drag.current = null
+      if (rafRef.current != null) {
+        window.cancelAnimationFrame(rafRef.current)
+        rafRef.current = null
+      }
+      if (panel.current) panel.current.style.transform = ""
+      setPos(final)
     }
-    window.addEventListener("mousemove", onMove)
-    window.addEventListener("mouseup", onUp)
+    window.addEventListener("resize", onResize)
+    window.addEventListener("blur", finishDrag)
     return () => {
-      window.removeEventListener("mousemove", onMove)
-      window.removeEventListener("mouseup", onUp)
+      finishDrag()
+      window.removeEventListener("resize", onResize)
+      window.removeEventListener("blur", finishDrag)
     }
-  }, [])
+  }, [open])
 
-  async function handleCopy() {
+  function handleCopy() {
     if (!result?.analysis) return
-    try {
-      await navigator.clipboard.writeText(result.analysis)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 2000)
-    } catch {
-      setCopied(false)
-    }
+    void copy(result.analysis)
   }
 
   if (!open) return null
@@ -80,13 +93,64 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
     >
       <header
         className="analyze-float-bar"
-        onMouseDown={(e) => {
+        style={{ touchAction: "none" }}
+        onPointerDown={(e) => {
+          if (e.pointerType === "mouse" && e.button !== 0) return
           if ((e.target as HTMLElement).closest("button")) return
-          const rect = panel.current?.getBoundingClientRect()
+          e.preventDefault()
+          e.currentTarget.setPointerCapture(e.pointerId)
           drag.current = {
-            dx: e.clientX - (rect?.left ?? 0),
-            dy: e.clientY - (rect?.top ?? 0),
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            baseX: posRef.current.x,
+            baseY: posRef.current.y,
+            lastX: posRef.current.x,
+            lastY: posRef.current.y,
           }
+        }}
+        onPointerMove={(e) => {
+          const d = drag.current
+          if (!d || d.pointerId !== e.pointerId) return
+          const next = clampPos(d.baseX + (e.clientX - d.startX), d.baseY + (e.clientY - d.startY))
+          d.lastX = next.x
+          d.lastY = next.y
+          if (rafRef.current == null) {
+            rafRef.current = window.requestAnimationFrame(() => {
+              rafRef.current = null
+              const cur = drag.current
+              if (cur && panel.current) {
+                panel.current.style.transform = `translate3d(${cur.lastX - cur.baseX}px, ${cur.lastY - cur.baseY}px, 0)`
+              }
+            })
+          }
+        }}
+        onPointerUp={(e) => {
+          const d = drag.current
+          if (!d || d.pointerId !== e.pointerId) return
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId)
+          }
+          const final = clampPos(d.lastX, d.lastY)
+          drag.current = null
+          if (rafRef.current != null) {
+            window.cancelAnimationFrame(rafRef.current)
+            rafRef.current = null
+          }
+          if (panel.current) panel.current.style.transform = ""
+          setPos(final)
+        }}
+        onPointerCancel={(e) => {
+          const d = drag.current
+          if (!d || d.pointerId !== e.pointerId) return
+          const final = clampPos(d.lastX, d.lastY)
+          drag.current = null
+          if (rafRef.current != null) {
+            window.cancelAnimationFrame(rafRef.current)
+            rafRef.current = null
+          }
+          if (panel.current) panel.current.style.transform = ""
+          setPos(final)
         }}
       >
         <div>
@@ -104,7 +168,7 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
               type="button"
               className="btn"
               style={{ padding: "4px 8px", fontSize: 12 }}
-              onClick={() => void handleCopy()}
+              onClick={handleCopy}
               title="复制分析报告内容"
             >
               {copied ? (
@@ -163,7 +227,7 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
             <div className="an-loading-bar" />
           </div>
         ) : error ? (
-          <div className="analyze-error">
+          <div className="analyze-error" role="alert">
             <p>{error}</p>
             <button type="button" className="btn primary" onClick={onRetry}>
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">

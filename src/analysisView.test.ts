@@ -53,4 +53,26 @@ describe("parseAnalysis", () => {
     expect(blocks[0]).toEqual({ type: "h", text: "市场博弈与筹码" })
     expect(blocks[1].type).toBe("item")
   })
+
+  it("supports h4 / higher Chinese headings and preserves URLs inside list items", () => {
+    const blocks = parseAnalysis("#### 五、来源核对\n- https://example.com/notice")
+    expect(blocks[0]).toEqual({ type: "h", text: "五、来源核对" })
+    expect(blocks[1]).toMatchObject({ type: "item", title: undefined })
+    expect(inlineText(blocks[1].type === "item" ? blocks[1].text : [])).toBe("https://example.com/notice")
+  })
+
+  it("parses Chinese numbered lists without spaces, bold titles, and skips empty sections", () => {
+    const blocks = parseAnalysis(`## 操作要点
+## 一、筹码结构
+1、节奏：温和放量
+- **筹码结构**：底部集中
+## 短线风险提示
+`)
+    expect(blocks.some((b) => b.type === "focus")).toBe(false)
+    expect(blocks.some((b) => b.type === "risk")).toBe(false)
+    const items = blocks.filter((b) => b.type === "item")
+    expect(items).toHaveLength(2)
+    expect(items[0]).toMatchObject({ type: "item", index: "1", title: "节奏" })
+    expect(items[1]).toMatchObject({ type: "item", title: "筹码结构" })
+  })
 })

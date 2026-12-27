@@ -9,10 +9,11 @@ export type AnalysisBlock =
   | { type: "item"; index?: string; title?: string; text: InlineSpan[] }
   | { type: "risk"; items: InlineSpan[][] }
 
-const HEADING_RE = /^(?:#{1,3}\s+|[一二三四]、\s*)(.+)$/
+const HEADING_RE = /^(?:#{1,4}\s+|[一二三四五六七八九十]、\s*)(.+)$/
 const LIST_RE = /^[-*•]\s+(.+)$/
-const INDEX_RE = /^(\d{1,2})[.、．)]\s+(.+)$/
-const TITLE_RE = /^(.{2,18}?)[：:](.+)$/
+const INDEX_RE = /^(\d{1,2})(?:[、．]\s*|[.)]\s+)(.+)$/
+const BOLD_TITLE_RE = /^\*\*(.{2,18}?)[：:]?\*\*\s*[：:]?(?![/\\])\s*(.+)$/
+const TITLE_RE = /^(.{2,18}?)[：:](?![/\\])(.+)$/
 const RISK_RE = /短线风险提示|综合风险|风险提示|需要警惕/
 const LEAD_RE = /短线结论|核心结论|一句话结论|总体判断/
 const FOCUS_RE = /操作要点|重点关注|关键要点|先看这/
@@ -47,10 +48,8 @@ function stripWrap(text: string): string {
 }
 
 function lastFocus(blocks: AnalysisBlock[]): Extract<AnalysisBlock, { type: "focus" }> {
-  const existing = [...blocks].reverse().find((b) => b.type === "focus") as
-    | Extract<AnalysisBlock, { type: "focus" }>
-    | undefined
-  if (existing) return existing
+  const last = blocks[blocks.length - 1]
+  if (last?.type === "focus") return last
   const created: Extract<AnalysisBlock, { type: "focus" }> = { type: "focus", items: [] }
   blocks.push(created)
   return created
@@ -120,12 +119,10 @@ export function parseAnalysis(raw: string): AnalysisBlock[] {
       }
       if (FOCUS_RE.test(heading)) {
         mode = "focus"
-        lastFocus(blocks)
         continue
       }
       if (PLAN_RE.test(heading)) {
         mode = "plan"
-        lastPlan(blocks)
         continue
       }
       if (RISK_RE.test(heading)) {
@@ -162,12 +159,16 @@ export function parseAnalysis(raw: string): AnalysisBlock[] {
         lastRisk(blocks).items.push(parseInline(content))
         continue
       }
-      const titled = content.match(TITLE_RE)
+      const boldTitled = content.match(BOLD_TITLE_RE)
+      const titled = boldTitled ? null : content.match(TITLE_RE)
+      const rawTitle = boldTitled ? boldTitled[1] : titled ? titled[1] : undefined
+      const cleanTitle = rawTitle?.replace(/^\*\*|\*\*$/g, "").trim()
+      const bodyText = boldTitled ? boldTitled[2].trim() : titled ? titled[2].trim() : content
       blocks.push({
         type: "item",
         index: indexed ? indexed[1] : undefined,
-        title: titled ? titled[1].trim() : undefined,
-        text: parseInline(titled ? titled[2].trim() : content),
+        title: cleanTitle || undefined,
+        text: parseInline(bodyText),
       })
       continue
     }

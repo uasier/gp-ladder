@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest"
+import { buildKlineGeometry, computeMovingAverage } from "./kline"
+import type { KlineBar } from "./types"
+
+function sampleBars(count: number, withVolume = true): KlineBar[] {
+  return Array.from({ length: count }, (_, idx) => {
+    const base = 10 + idx * 0.5
+    return {
+      date: `2026-10-${String(idx + 1).padStart(2, "0")}`,
+      open: base,
+      close: base + (idx % 2 === 0 ? 0.4 : -0.2),
+      high: base + 0.8,
+      low: base - 0.5,
+      volume: withVolume ? 10000 + idx * 500 : 0,
+      turnover: 2.5 + idx * 0.1,
+      changePct: idx % 2 === 0 ? 3.5 : -1.5,
+    }
+  })
+}
+
+describe("kline math and geometry", () => {
+  it("computes sliding moving average accurately", () => {
+    const bars = sampleBars(6)
+    const closes = bars.map((b) => b.close)
+    const ma5 = computeMovingAverage(bars, 5)
+    expect(ma5.slice(0, 4)).toEqual([null, null, null, null])
+    const expected4 = (closes[0] + closes[1] + closes[2] + closes[3] + closes[4]) / 5
+    const expected5 = (closes[1] + closes[2] + closes[3] + closes[4] + closes[5]) / 5
+    expect(ma5[4]).toBeCloseTo(expected4, 6)
+    expect(ma5[5]).toBeCloseTo(expected5, 6)
+  })
+
+  it("builds bounded SVG geometry and falls back to turnover when volume is zero", () => {
+    expect(buildKlineGeometry([])).toBeNull()
+    const geom = buildKlineGeometry(sampleBars(12, true), 360, 176)!
+    expect(geom.candles).toHaveLength(12)
+    expect(geom.useTurnoverForSub).toBe(false)
+    expect(geom.ma5Path.split(" ")).toHaveLength(8)
+    expect(geom.ma10Path.split(" ")).toHaveLength(3)
+    for (const c of geom.candles) {
+      expect(c.wickTop).toBeGreaterThanOrEqual(geom.priceTop)
+      expect(c.wickBottom).toBeLessThanOrEqual(geom.priceBottom)
+      expect(c.bodyHeight).toBeGreaterThanOrEqual(1.2)
+    }
+
+    const fallback = buildKlineGeometry(sampleBars(5, false), 360, 176)!
+    expect(fallback.useTurnoverForSub).toBe(true)
+    expect(fallback.candles.every((c) => c.volHeight >= 1.5)).toBe(true)
+  })
+})

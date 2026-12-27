@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react"
-import { listReleaseHistory, testDeepseek } from "../api"
+import { isDeepseekConfigured, listReleaseHistory, testDeepseek } from "../api"
+import { useDialogFocus } from "../hooks/useDialogFocus"
+import { errorMessage } from "../storage"
 import "./SettingsModal.css"
 import {
   DEFAULT_ANALYSIS_PROMPT,
@@ -67,7 +69,7 @@ export function SettingsModal({
   onInstallUpdate,
 }: Props) {
   const [tab, setTab] = useState<Tab>("crawl")
-  const [maxPages, setMaxPages] = useState(0)
+  const [maxPagesText, setMaxPagesText] = useState("0")
   const [apiKey, setApiKey] = useState("")
   const [showKey, setShowKey] = useState(false)
   const [baseUrl, setBaseUrl] = useState("https://api.deepseek.com")
@@ -91,16 +93,40 @@ export function SettingsModal({
   // 连通性测试状态
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const testReqId = useRef(0)
+  const mountedRef = useRef(true)
+  const wasOpen = useRef(false)
+  const focusTimer = useRef<number | null>(null)
 
   const [history, setHistory] = useState<ReleaseInfo[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
 
+  const panelRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const closeBtnRef = useRef<HTMLButtonElement>(null)
+
+  useDialogFocus(open, panelRef, closeBtnRef)
 
   useEffect(() => {
-    if (!open || !settings) return
-    setMaxPages(settings.maxPages || 0)
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      testReqId.current += 1
+      if (focusTimer.current != null) window.clearTimeout(focusTimer.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!open) {
+      wasOpen.current = false
+      testReqId.current += 1
+      return
+    }
+    if (wasOpen.current || !settings) return
+    wasOpen.current = true
+    setMaxPagesText(String(Math.max(0, Math.floor(settings.maxPages || 0))))
     setApiKey(settings.deepseekApiKey || "")
     setBaseUrl(settings.deepseekBaseUrl || "https://api.deepseek.com")
     setModel(settings.deepseekModel || "deepseek-chat")
@@ -114,6 +140,7 @@ export function SettingsModal({
       stockPick: settings.stockPickPrompt || DEFAULT_STOCK_PICK_PROMPT,
     })
     setTestResult(null)
+    setSaveError(null)
     setTab(initialTab)
     setActiveScene(initialPromptScene)
     setActiveKind("analysis")
@@ -132,7 +159,7 @@ export function SettingsModal({
       })
       .catch((e) => {
         if (cancelled) return
-        setHistoryError(String(e))
+        setHistoryError(errorMessage(e, "获取更新历史失败"))
         setHistoryLoading(false)
       })
     return () => {
@@ -198,7 +225,8 @@ export function SettingsModal({
     const end = el.selectionEnd ?? currentPromptText.length
     const nextText = currentPromptText.substring(0, start) + varText + currentPromptText.substring(end)
     updateCurrentPrompt(nextText)
-    setTimeout(() => {
+    if (focusTimer.current != null) window.clearTimeout(focusTimer.current)
+    focusTimer.current = window.setTimeout(() => {
       el.focus()
       el.setSelectionRange(start + varText.length, start + varText.length)
     }, 0)
@@ -209,47 +237,83 @@ export function SettingsModal({
       setTestResult({ ok: false, message: "请先填写 API Key" })
       return
     }
+    const cleanUrl = baseUrl.trim()
+    if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
+      setTestResult({ ok: false, message: "API 接口地址需以 http:// 或 https:// 开头" })
+      return
+    }
+    const reqId = ++testReqId.current
     setTesting(true)
     setTestResult(null)
     try {
       const msg = await testDeepseek({
         apiKey: apiKey.trim(),
-        baseUrl: baseUrl.trim(),
+        baseUrl: cleanUrl,
         model: model.trim(),
       })
+      if (!mountedRef.current || reqId !== testReqId.current) return
       setTestResult({ ok: true, message: msg || "连接成功！DeepSeek 接口响应正常" })
     } catch (e) {
-      setTestResult({ ok: false, message: String(e) })
+      if (!mountedRef.current || reqId !== testReqId.current) return
+      setTestResult({ ok: false, message: errorMessage(e, "连接测试失败") })
     } finally {
-      setTesting(false)
+      if (mountedRef.current && reqId === testReqId.current) setTesting(false)
     }
   }
 
+  const deepseekReady = isDeepseekConfigured(settings)
+  const parsedMaxPages = Math.max(0, Math.floor(Number(maxPagesText.trim()) || 0))
+  const tabOrder: Tab[] = ["crawl", "deepseek", "about"]
+
+  function handleTabKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return
+    e.preventDefault()
+    const idx = tabOrder.indexOf(tab)
+    const nextTab =
+      e.key === "Home"
+        ? tabOrder[0]
+        : e.key === "End"
+          ? tabOrder[tabOrder.length - 1]
+          : tabOrder[(idx + (e.key === "ArrowRight" ? 1 : -1) + tabOrder.length) % tabOrder.length]
+    setTab(nextTab)
+  }
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose()
+      }}
+    >
       <div
+        ref={panelRef}
         className="modal settings-modal"
         role="dialog"
+        aria-modal="true"
         aria-label="设置与算法配置"
-        onClick={(e) => e.stopPropagation()}
+        tabIndex={-1}
       >
         <header>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <h2>系统偏好与算法配置</h2>
-            {settings?.hasDeepseekKey ? (
+            {deepseekReady ? (
               <span className="badge" style={{ fontSize: 11, background: "var(--accent-bg)", color: "var(--accent)" }}>
                 AI 就绪
               </span>
             ) : null}
           </div>
-          <button type="button" className="btn" onClick={onClose} aria-label="关闭设置 (Esc)">
+          <button ref={closeBtnRef} type="button" className="btn" onClick={onClose} disabled={saving} aria-label="关闭设置 (Esc)">
             关闭
           </button>
         </header>
 
-        <div className="settings-tabs">
+        <div className="settings-tabs" role="tablist" aria-label="设置分类" onKeyDown={handleTabKeyDown}>
           <button
+            id="settings-tab-crawl"
             type="button"
+            role="tab"
+            aria-selected={tab === "crawl"}
+            aria-controls="settings-panel-crawl"
             className={tab === "crawl" ? "active" : ""}
             onClick={() => setTab("crawl")}
           >
@@ -262,7 +326,11 @@ export function SettingsModal({
             抓取引擎
           </button>
           <button
+            id="settings-tab-deepseek"
             type="button"
+            role="tab"
+            aria-selected={tab === "deepseek"}
+            aria-controls="settings-panel-deepseek"
             className={tab === "deepseek" ? "active" : ""}
             onClick={() => setTab("deepseek")}
           >
@@ -270,10 +338,14 @@ export function SettingsModal({
               <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
             </svg>
             DeepSeek 智能模型
-            {apiKey.trim() || settings?.hasDeepseekKey ? " · 已配置" : ""}
+            {apiKey.trim() || deepseekReady ? " · 已配置" : ""}
           </button>
           <button
+            id="settings-tab-about"
             type="button"
+            role="tab"
+            aria-selected={tab === "about"}
+            aria-controls="settings-panel-about"
             className={tab === "about" ? "active" : ""}
             onClick={() => setTab("about")}
           >
@@ -288,7 +360,7 @@ export function SettingsModal({
         </div>
 
         {tab === "crawl" ? (
-          <div className="settings-pane">
+          <div id="settings-panel-crawl" role="tabpanel" aria-labelledby="settings-tab-crawl" className="settings-pane">
             <p className="muted tip">
               连涨天梯和涨停连板都从本机行情库计算。刷新时补齐最近交易日，并叠加东方财富实时行情。昨日涨停仍从东方财富获取。
             </p>
@@ -297,8 +369,10 @@ export function SettingsModal({
               <input
                 type="number"
                 min={0}
-                value={maxPages}
-                onChange={(e) => setMaxPages(Number(e.target.value) || 0)}
+                inputMode="numeric"
+                value={maxPagesText}
+                onChange={(e) => setMaxPagesText(e.target.value.replace(/[^\d]/g, ""))}
+                onBlur={() => setMaxPagesText(String(parsedMaxPages))}
               />
             </label>
             {settings?.cachePath ? (
@@ -309,7 +383,7 @@ export function SettingsModal({
             ) : null}
           </div>
         ) : tab === "deepseek" ? (
-          <div className="settings-pane deepseek-settings-pane">
+          <div id="settings-panel-deepseek" role="tabpanel" aria-labelledby="settings-tab-deepseek" className="settings-pane deepseek-settings-pane">
             {/* 模块1: 基础连接与模型配置 */}
             <div className="settings-section-card">
               <div className="section-card-header">
@@ -395,7 +469,7 @@ export function SettingsModal({
                 <span style={{ fontSize: 11, color: "var(--muted)" }}>常用预设：</span>
                 <button
                   type="button"
-                  className="quick-chip"
+                  className={`chip${model.trim() === "deepseek-chat" ? " on" : ""}`}
                   style={{ fontSize: 11, padding: "2px 8px" }}
                   onClick={() => {
                     setModel("deepseek-chat")
@@ -407,7 +481,7 @@ export function SettingsModal({
                 </button>
                 <button
                   type="button"
-                  className="quick-chip"
+                  className={`chip${model.trim() === "deepseek-reasoner" ? " on" : ""}`}
                   style={{ fontSize: 11, padding: "2px 8px" }}
                   onClick={() => {
                     setModel("deepseek-reasoner")
@@ -651,7 +725,7 @@ export function SettingsModal({
                         : "当前已是最新稳定版本"}
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: 8 }}>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <button
                     type="button"
                     className="btn"
@@ -660,6 +734,14 @@ export function SettingsModal({
                     title="立即检查 GitHub Releases 最新版本"
                   >
                     {updateChecking ? "检测中…" : "检查更新"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => onOpenRelease(update?.htmlUrl)}
+                    title="在浏览器打开 GitHub Releases 发布页"
+                  >
+                    发布页
                   </button>
                   {update?.available ? (
                     <button
@@ -709,48 +791,76 @@ export function SettingsModal({
                           {rel.notes}
                         </p>
                       ) : null}
+                      {rel.htmlUrl ? (
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ marginTop: 6, fontSize: 11, padding: "2px 8px" }}
+                          onClick={() => onOpenRelease(rel.htmlUrl)}
+                        >
+                          查看发布说明
+                        </button>
+                      ) : null}
                     </details>
                   ))}
                 </div>
               ) : (
-                <div className="muted" style={{ fontSize: 12 }}>暂无离线历史，可通过 listReleaseHistory 获取在线版本。</div>
+                <div className="muted" style={{ fontSize: 12 }}>暂无可显示的更新历史，可点击上方「检查更新」或在发布页查看。</div>
               )}
             </div>
           </div>
         )}
 
-        <footer style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 14 }}>
-          <span className="muted" style={{ fontSize: 11.5 }}>
-            {tab === "deepseek"
-              ? "配置保存在本机；分析时向所配置接口发送提示词和候选行情"
-              : "配置修改后点击保存立即生效"}
+        <footer style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 14, gap: 10 }}>
+          <span
+            className={saveError ? "up" : "muted"}
+            style={{ fontSize: 11.5 }}
+            role={saveError ? "alert" : undefined}
+          >
+            {saveError
+              ? `保存失败：${saveError}`
+              : tab === "deepseek"
+                ? "配置保存在本机；分析时向所配置接口发送提示词和候选行情"
+                : tab === "about"
+                  ? "查看版本说明与发布包更新"
+                  : "配置修改后点击保存立即生效"}
           </span>
           <div style={{ display: "flex", gap: 10 }}>
-            <button type="button" className="btn" onClick={onClose}>
-              取消
+            <button type="button" className="btn" onClick={onClose} disabled={saving}>
+              {tab === "about" ? "关闭" : "取消"}
             </button>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={saving}
-              onClick={() => {
-                void onSave({
-                  maxPages,
-                  deepseekApiKey: apiKey.trim(),
-                  deepseekBaseUrl: baseUrl.trim(),
-                  deepseekModel: model.trim(),
-                  analysisPrompt: prompts.lxszAnalysis,
-                  scorePrompt: prompts.lxszScore,
-                  ztAnalysisPrompt: prompts.ztAnalysis,
-                  ztScorePrompt: prompts.ztScore,
-                  jjztAnalysisPrompt: prompts.jjztAnalysis,
-                  jjztScorePrompt: prompts.jjztScore,
-                  stockPickPrompt: prompts.stockPick,
-                })
-              }}
-            >
-              {saving ? "保存中…" : "保存配置"}
-            </button>
+            {tab !== "about" ? (
+              <button
+                type="button"
+                className="btn primary"
+                disabled={saving}
+                onClick={() => {
+                  const cleanUrl = baseUrl.trim()
+                  if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
+                    setSaveError("API 接口地址需以 http:// 或 https:// 开头")
+                    return
+                  }
+                  setSaveError(null)
+                  void onSave({
+                    maxPages: parsedMaxPages,
+                    deepseekApiKey: apiKey.trim(),
+                    deepseekBaseUrl: cleanUrl,
+                    deepseekModel: model.trim(),
+                    analysisPrompt: prompts.lxszAnalysis,
+                    scorePrompt: prompts.lxszScore,
+                    ztAnalysisPrompt: prompts.ztAnalysis,
+                    ztScorePrompt: prompts.ztScore,
+                    jjztAnalysisPrompt: prompts.jjztAnalysis,
+                    jjztScorePrompt: prompts.jjztScore,
+                    stockPickPrompt: prompts.stockPick,
+                  }).catch((err) => {
+                    if (mountedRef.current) setSaveError(errorMessage(err, "保存失败"))
+                  })
+                }}
+              >
+                {saving ? "保存中…" : "保存配置"}
+              </button>
+            ) : null}
           </div>
         </footer>
       </div>

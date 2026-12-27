@@ -16,10 +16,11 @@ import type {
   ReleaseInfo,
   UpdateCheck,
   DailyQuotes,
+  StockKlineView,
 } from "./types"
 import type { HolderCount } from "./holders"
 import type { StockCharacter } from "./stockCharacter"
-import type { WatchInput, WatchlistView, WatchQuote } from "./watchlist"
+import type { BatchWatchAddResult, WatchInput, WatchlistView, WatchQuote } from "./watchlist"
 
 type TauriWindow = Window & {
   __TAURI_INTERNALS__?: unknown
@@ -50,19 +51,54 @@ export function parseApiError(status: number, text: string): string {
   return trimmed || `HTTP ${status}`
 }
 
-async function http<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      ...(init?.body ? { "content-type": "application/json" } : {}),
-      ...(init?.headers ?? {}),
-    },
-  })
+export function isDeepseekConfigured(settings: SettingsView | null | undefined): boolean {
+  return Boolean(settings?.hasDeepseekKey || settings?.deepseekApiKey?.trim())
+}
+
+async function http<T>(url: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
+  const { timeoutMs = 30_000, signal: callerSignal, ...rest } = init ?? {}
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null
+  let timedOut = false
+  const onCallerAbort = () => controller?.abort()
+  if (callerSignal && controller) {
+    if (callerSignal.aborted) controller.abort()
+    else callerSignal.addEventListener("abort", onCallerAbort, { once: true })
+  }
+  const timer =
+    controller && timeoutMs > 0
+      ? globalThis.setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, timeoutMs)
+      : null
+  let res: Response
+  try {
+    res = await fetch(url, {
+      ...rest,
+      signal: controller?.signal ?? callerSignal,
+      headers: {
+        ...(rest.body ? { "content-type": "application/json" } : {}),
+        ...(rest.headers ?? {}),
+      },
+    })
+  } catch (err) {
+    if (timedOut && !callerSignal?.aborted) {
+      throw new Error("请求超时，请检查网络连接或服务状态后重试")
+    }
+    throw err
+  } finally {
+    if (timer != null) globalThis.clearTimeout(timer)
+    if (callerSignal && controller) callerSignal.removeEventListener("abort", onCallerAbort)
+  }
   if (res.status === 204) return undefined as T
   const text = await res.text()
   if (!res.ok) throw new Error(parseApiError(res.status, text))
   if (!text) return undefined as T
-  return JSON.parse(text) as T
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    throw new Error("服务返回数据格式异常，请稍后重试")
+  }
 }
 
 export function getSnapshot(board: BoardKind = "lxsz") {
@@ -82,7 +118,7 @@ export function cancelRefresh() {
 
 export function getRefreshSnapshot() {
   if (isTauri()) return invoke<RefreshSnapshot>("get_refresh_snapshot")
-  return http<RefreshSnapshot>("/api/refresh/snapshot")
+  return http<RefreshSnapshot>("/api/refresh/snapshot", { timeoutMs: 12_000 })
 }
 
 export function onRefreshEvent(handler: (event: RefreshEvent) => void): Promise<UnlistenFn> {
@@ -142,6 +178,7 @@ export function analyzeStock(request: AnalyzeRequest) {
   return http<AnalyzeResult>("/api/analyze", {
     method: "POST",
     body: JSON.stringify(request),
+    timeoutMs: 210_000,
   })
 }
 
@@ -150,6 +187,7 @@ export function pickStocks(request: StockPickRequest) {
   return http<StockPickResult>("/api/stocks/pick", {
     method: "POST",
     body: JSON.stringify(request),
+    timeoutMs: 360_000,
   })
 }
 
@@ -182,6 +220,30 @@ export function removeWatchlist(code: string) {
   })
 }
 
+export function batchAddWatchlist(items: WatchInput[]) {
+  if (isTauri()) return invoke<BatchWatchAddResult>("batch_add_watchlist", { items })
+  return http<BatchWatchAddResult>("/api/watchlist/batch-add", {
+    method: "POST",
+    body: JSON.stringify({ items }),
+  })
+}
+
+export function batchRemoveWatchlist(codes: string[]) {
+  if (isTauri()) return invoke<WatchlistView>("batch_remove_watchlist", { codes })
+  return http<WatchlistView>("/api/watchlist/batch-remove", {
+    method: "POST",
+    body: JSON.stringify({ codes }),
+  })
+}
+
+export function batchGroupWatchlist(codes: string[], group: string) {
+  if (isTauri()) return invoke<WatchlistView>("batch_group_watchlist", { codes, group })
+  return http<WatchlistView>("/api/watchlist/batch-group", {
+    method: "POST",
+    body: JSON.stringify({ codes, group }),
+  })
+}
+
 export function refreshWatchlistQuotes(codes?: string[]) {
   const payload = { codes: codes ?? [] }
   if (isTauri()) return invoke<WatchQuote[]>("refresh_watchlist_quotes", payload)
@@ -193,7 +255,7 @@ export function refreshWatchlistQuotes(codes?: string[]) {
 
 export function getAppLogs(limit = 500) {
   if (isTauri()) return invoke<AppLogEntry[]>("get_app_logs", { limit })
-  return http<AppLogEntry[]>(`/api/logs?limit=${limit}`)
+  return http<AppLogEntry[]>(`/api/logs?limit=${limit}`, { timeoutMs: 10_000 })
 }
 
 export async function getAppLogPath() {
@@ -226,6 +288,21 @@ export function getStockCharacter(code: string) {
   return http<StockCharacter>(`/api/character?code=${encodeURIComponent(code)}`)
 }
 
+export function getStockKline(code: string, limit = 45) {
+  if (isTauri()) return invoke<StockKlineView>("get_stock_kline", { code, limit })
+  return http<StockKlineView>(`/api/kline?code=${encodeURIComponent(code)}&limit=${limit}`)
+}
+
+export function getHistoryDates() {
+  if (isTauri()) return invoke<string[]>("get_history_dates")
+  return http<string[]>("/api/history/dates")
+}
+
+export function getHistorySnapshot(board: BoardKind, date: string) {
+  if (isTauri()) return invoke<Snapshot>("get_history_snapshot", { board, date })
+  return http<Snapshot>(`/api/history/snapshot?board=${board}&date=${encodeURIComponent(date)}`)
+}
+
 export function getDailyQuotes(date: string) {
   if (isTauri()) return invoke<DailyQuotes>("get_daily_quotes", { date })
   return http<DailyQuotes>(`/api/quotes/daily?date=${encodeURIComponent(date)}`)
@@ -241,59 +318,103 @@ export function listReleaseHistory() {
   return http<ReleaseInfo[]>("/api/update/history")
 }
 
-export function openReleasePage(url?: string) {
+export async function openReleasePage(url?: string) {
   if (isTauri()) return invoke<void>("open_release_page", { url: url ?? null })
   if (url) {
-    window.open(url, "_blank", "noopener,noreferrer")
-    return Promise.resolve()
+    const trimmed = url.trim()
+    if (!/^https?:\/\//i.test(trimmed)) {
+      throw new Error("链接格式不合法")
+    }
+    window.open(trimmed, "_blank", "noopener,noreferrer")
+    return
   }
-  return http<void>("/api/update/open", {
+  const data = await http<{ url?: string }>("/api/update/open", {
     method: "POST",
-    body: JSON.stringify({ url: url ?? "" }),
+    body: JSON.stringify({ url: "" }),
   })
+  if (data?.url && /^https?:\/\//i.test(data.url.trim())) {
+    window.open(data.url.trim(), "_blank", "noopener,noreferrer")
+  }
 }
 
 export async function installUpdate() {
   if (isTauri()) return invoke<string>("install_update")
   const data = await http<{ path: string }>("/api/update/install", { method: "POST" })
-  if (data.path) window.open(data.path, "_blank", "noopener,noreferrer")
-  return data.path
+  const url = data.path?.trim()
+  if (url) {
+    if (!/^https?:\/\//i.test(url)) throw new Error("安装包链接格式不合法")
+    window.open(url, "_blank", "noopener,noreferrer")
+  }
+  return url ?? ""
 }
 
-export function onAppLog(handler: (entry: AppLogEntry) => void): Promise<UnlistenFn> {
+export function onAppLog(
+  handler: (entry: AppLogEntry) => void,
+  options?: { pollIntervalMs?: number },
+): Promise<UnlistenFn> {
   if (isTauri()) {
     return listen<AppLogEntry>("app-log", (e) => handler(e.payload))
   }
   let lastTs = 0
+  let seenAtLastTs = new Set<string>()
   let primed = false
   let stopped = false
+  let inFlight = false
+  const entryKey = (entry: AppLogEntry) => `${entry.level}\0${entry.source}\0${entry.message}`
+
   const tick = async () => {
-    if (stopped) return
+    if (stopped || inFlight || (typeof document !== "undefined" && document.hidden)) return
+    inFlight = true
     try {
       const rows = await getAppLogs(80)
+      if (stopped) return
       if (!primed) {
         primed = true
         for (const entry of rows) {
-          if (entry.ts > lastTs) lastTs = entry.ts
+          if (entry.ts > lastTs) {
+            lastTs = entry.ts
+            seenAtLastTs = new Set([entryKey(entry)])
+          } else if (entry.ts === lastTs) {
+            seenAtLastTs.add(entryKey(entry))
+          }
         }
         return
       }
       for (const entry of rows) {
         if (entry.ts > lastTs) {
           lastTs = entry.ts
+          seenAtLastTs = new Set([entryKey(entry)])
           handler(entry)
+        } else if (entry.ts === lastTs) {
+          const key = entryKey(entry)
+          if (!seenAtLastTs.has(key)) {
+            seenAtLastTs.add(key)
+            handler(entry)
+          }
         }
       }
     } catch {
       // 轮询失败时保持静默
+    } finally {
+      inFlight = false
     }
   }
   void tick()
+  const intervalMs = Math.max(400, options?.pollIntervalMs ?? 1200)
   const id = window.setInterval(() => {
     void tick()
-  }, 800)
+  }, intervalMs)
+  const onVisible = () => {
+    if (!document.hidden) void tick()
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisible)
+  }
   return Promise.resolve(() => {
     stopped = true
     window.clearInterval(id)
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisible)
+    }
   })
 }

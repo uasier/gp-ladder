@@ -121,6 +121,13 @@ describe("download version catalog", () => {
     ]);
     expect(row.assets).toHaveLength(1);
   });
+  it("deduplicates duplicate assets by name", () => {
+    const good = asset("v0.2.5", "gp-ladder_0.2.5_aarch64.dmg");
+    const [row] = normalizeReleases([
+      release("v0.2.5", { assets: [good, { ...good }] }),
+    ]);
+    expect(row.assets).toHaveLength(1);
+  });
   it("requires a real catalog rather than treating API error objects as success", () => {
     expect(() =>
       normalizeReleases({ message: "API rate limit exceeded" }),
@@ -152,5 +159,12 @@ describe("release notes and sizes", () => {
   it("formats actual asset sizes", () => {
     expect(sizeLabel(6484674)).toBe("6.2 MB");
     expect(sizeLabel(0)).toBe("");
+  });
+  it("keeps code spans literal without nesting bold tags across backticks", () => {
+    const html = renderNotes("  ## 标题\n- `**literal**` 与 `a **b` c **bold**");
+    expect(html).toContain("<h4>标题</h4>");
+    expect(html).toContain("<code>**literal**</code>");
+    expect(html).toContain("<code>a **b</code> c <strong>bold</strong>");
+    expect(renderNotes("   \n\t  ")).toBe("<p>暂无更新说明。</p>");
   });
 });

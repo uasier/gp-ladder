@@ -4,9 +4,13 @@ use crate::pipeline;
 use crate::settings::AppSettings;
 use crate::types::{RefreshEvent, Snapshot};
 use serde::Serialize;
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime};
 
 pub type RefreshEmit = Arc<dyn Fn(&RefreshEvent) + Send + Sync>;
 
@@ -19,6 +23,8 @@ pub struct RefreshSnapshot {
     pub progress: String,
     pub error: Option<String>,
     pub seq: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<BoardKind>,
 }
 
 impl Default for RefreshSnapshot {
@@ -29,145 +35,335 @@ impl Default for RefreshSnapshot {
             progress: String::new(),
             error: None,
             seq: 0,
+            board: None,
         }
     }
 }
 
+struct CachedSnap {
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    len: u64,
+    snapshot: Arc<Snapshot>,
+    #[cfg_attr(not(feature = "web"), allow(dead_code))]
+    json_bytes: OnceLock<Arc<[u8]>>,
+}
+
+impl CachedSnap {
+    fn new(path: PathBuf, mtime: Option<SystemTime>, len: u64, snapshot: Arc<Snapshot>) -> Self {
+        Self {
+            path,
+            mtime,
+            len,
+            snapshot,
+            json_bytes: OnceLock::new(),
+        }
+    }
+
+    #[cfg(feature = "web")]
+    fn serialized_json(&self) -> Arc<[u8]> {
+        Arc::clone(self.json_bytes.get_or_init(|| {
+            let mut buf = Vec::with_capacity(self.snapshot.rows.len().saturating_mul(512).max(256));
+            let _ = serde_json::to_writer(&mut buf, self.snapshot.as_ref());
+            Arc::from(buf)
+        }))
+    }
+}
+
+struct RefreshInner {
+    cancel: Arc<AtomicBool>,
+    snapshot: RefreshSnapshot,
+    worker: Option<JoinHandle<()>>,
+}
+
 pub struct RefreshState {
-    pub cancel: Mutex<Arc<AtomicBool>>,
-    pub snapshot: Mutex<RefreshSnapshot>,
-    pub lxsz: Mutex<Snapshot>,
-    pub zt: Mutex<Snapshot>,
-    pub jjzt: Mutex<Snapshot>,
-    pub next_session: Mutex<u64>,
+    inner: Mutex<RefreshInner>,
+    snap_cache: Mutex<HashMap<BoardKind, CachedSnap>>,
 }
 
 impl RefreshState {
     pub fn new() -> Self {
         Self {
-            cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
-            snapshot: Mutex::new(RefreshSnapshot::default()),
-            lxsz: Mutex::new(Snapshot::empty()),
-            zt: Mutex::new(Snapshot::empty()),
-            jjzt: Mutex::new(Snapshot::empty()),
-            next_session: Mutex::new(0),
+            inner: Mutex::new(RefreshInner {
+                cancel: Arc::new(AtomicBool::new(false)),
+                snapshot: RefreshSnapshot::default(),
+                worker: None,
+            }),
+            snap_cache: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn job_snapshot(&self) -> RefreshSnapshot {
-        self.snapshot
+        self.inner
             .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn replace_ladder(&self, board: BoardKind, snap: Snapshot) {
-        let slot = match board {
-            BoardKind::Lxsz => &self.lxsz,
-            BoardKind::Zt => &self.zt,
-            BoardKind::Jjzt => &self.jjzt,
-        };
-        if let Ok(mut g) = slot.lock() {
-            *g = snap;
-        }
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot
+            .clone()
     }
 
     fn update<F: FnOnce(&mut RefreshSnapshot)>(&self, f: F) {
-        if let Ok(mut g) = self.snapshot.lock() {
-            f(&mut g);
-            g.seq = g.seq.saturating_add(1);
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut g.snapshot);
+        g.snapshot.seq = g.snapshot.seq.saturating_add(1);
+    }
+
+    fn store_snapshot_cache(&self, board: BoardKind, path: PathBuf, snapshot: Arc<Snapshot>) {
+        let meta = fs::metadata(&path).ok();
+        let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+        let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let mut cache = self.snap_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if meta.is_some() {
+            cache.insert(board, CachedSnap::new(path, mtime, len, snapshot));
+        } else {
+            cache.remove(&board);
         }
     }
 
-    fn begin_session(&self) -> (u64, Arc<AtomicBool>) {
-        let id = {
-            let mut n = self.next_session.lock().expect("session lock");
-            *n = n.saturating_add(1);
-            *n
-        };
-        let flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut slot) = self.cancel.lock() {
-            slot.store(true, Ordering::SeqCst);
-            *slot = Arc::clone(&flag);
+    fn try_begin_session(&self, board: BoardKind, starting: &str) -> Option<(u64, Arc<AtomicBool>)> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.snapshot.phase == "running" {
+            return None;
         }
-        self.update(|s| {
-            *s = RefreshSnapshot {
-                session_id: id,
-                phase: "running".into(),
-                progress: "正在刷新榜单…".into(),
-                error: None,
-                seq: s.seq,
-            };
-        });
+        let id = g.snapshot.session_id.saturating_add(1);
+        let flag = Arc::new(AtomicBool::new(false));
+        g.cancel.store(true, Ordering::SeqCst);
+        g.cancel = Arc::clone(&flag);
+        g.snapshot.session_id = id;
+        g.snapshot.phase = "running".into();
+        g.snapshot.progress = starting.into();
+        g.snapshot.error = None;
+        g.snapshot.board = Some(board);
+        g.snapshot.seq = g.snapshot.seq.saturating_add(1);
+        Some((id, flag))
+    }
+
+    #[cfg(test)]
+    fn begin_session(&self) -> (u64, Arc<AtomicBool>) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let id = g.snapshot.session_id.saturating_add(1);
+        let flag = Arc::new(AtomicBool::new(false));
+        g.cancel.store(true, Ordering::SeqCst);
+        g.cancel = Arc::clone(&flag);
+        g.snapshot.session_id = id;
+        g.snapshot.phase = "running".into();
+        g.snapshot.progress = "正在刷新榜单…".into();
+        g.snapshot.error = None;
+        g.snapshot.seq = g.snapshot.seq.saturating_add(1);
         (id, flag)
+    }
+
+    pub fn cancel_and_join(&self, timeout: Duration) {
+        let _ = cancel_refresh(self, None);
+        let handle = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.worker.take()
+        };
+        if let Some(handle) = handle {
+            let deadline = Instant::now() + timeout;
+            while !handle.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(50));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
+        }
     }
 }
 
-pub fn load_ladder(state: &RefreshState, settings: &AppSettings, board: BoardKind) -> Snapshot {
-    let snap = pipeline::load_snapshot(settings, board);
-    state.replace_ladder(board, snap.clone());
+pub fn load_ladder(state: &RefreshState, settings: &AppSettings, board: BoardKind) -> Arc<Snapshot> {
+    let path = pipeline::cache_path(settings, board);
+    let meta = fs::metadata(&path).ok();
+    let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    if meta.is_some() {
+        let cache = state.snap_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.get(&board) {
+            if entry.path == path && entry.mtime == mtime && entry.len == len {
+                return Arc::clone(&entry.snapshot);
+            }
+        }
+    }
+    let snap = Arc::new(pipeline::load_snapshot(settings, board));
+    if meta.is_some() {
+        let mut cache = state.snap_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.insert(board, CachedSnap::new(path, mtime, len, Arc::clone(&snap)));
+    }
     snap
+}
+
+#[cfg(feature = "web")]
+pub fn load_ladder_json(state: &RefreshState, settings: &AppSettings, board: BoardKind) -> Arc<[u8]> {
+    let path = pipeline::cache_path(settings, board);
+    let meta = fs::metadata(&path).ok();
+    let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    if meta.is_some() {
+        let cache = state.snap_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.get(&board) {
+            if entry.path == path && entry.mtime == mtime && entry.len == len {
+                return entry.serialized_json();
+            }
+        }
+    }
+    let snap = Arc::new(pipeline::load_snapshot(settings, board));
+    let entry = CachedSnap::new(path, mtime, len, Arc::clone(&snap));
+    let bytes = entry.serialized_json();
+    if meta.is_some() {
+        let mut cache = state.snap_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.insert(board, entry);
+    }
+    bytes
 }
 
 pub fn start_refresh(
     state: Arc<RefreshState>,
-    settings: AppSettings,
+    settings: Arc<AppSettings>,
     board: BoardKind,
     emit: Option<RefreshEmit>,
 ) -> Result<(), String> {
-    let current = state.job_snapshot();
-    if current.phase == "running" {
-        return Ok(());
-    }
-    let (session_id, cancel) = state.begin_session();
-    let emit_clone = emit.clone();
     let starting = match board {
-        BoardKind::Lxsz => "正在抓取同花顺连涨榜…",
-        BoardKind::Zt => "正在抓取涨停天梯…",
+        BoardKind::Lxsz => "正在计算连涨天梯…",
+        BoardKind::Zt => "正在计算涨停天梯…",
         BoardKind::Jjzt => "正在抓取昨日涨停今红…",
     };
-    thread::Builder::new()
-        .name(format!("gp-refresh-{session_id}"))
-        .spawn(move || {
-            run_refresh(state, settings, board, session_id, cancel, emit_clone);
-        })
-        .map_err(|e| format!("无法启动刷新线程: {e}"))?;
-    if let Some(emit) = emit {
+    let Some((session_id, cancel)) = state.try_begin_session(board, starting) else {
+        return Ok(());
+    };
+    // 先发出 running 事件，再启动工作线程，避免快速完成/失败事件先于 running 到达前端。
+    if let Some(emit) = &emit {
         emit(&RefreshEvent {
             session_id,
             phase: "running".into(),
             progress: starting.into(),
             error: None,
+            board: Some(board),
         });
     }
-    Ok(())
+    let emit_clone = emit.clone();
+    let state_for_thread = Arc::clone(&state);
+    match thread::Builder::new()
+        .name(format!("gp-refresh-{session_id}"))
+        .spawn(move || {
+            run_refresh(
+                state_for_thread,
+                settings,
+                board,
+                session_id,
+                cancel,
+                emit_clone,
+            );
+        }) {
+        Ok(handle) => {
+            let mut g = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.snapshot.session_id == session_id {
+                g.worker = Some(handle);
+            }
+            Ok(())
+        }
+        Err(err) => {
+            let message = format!("无法启动刷新线程: {err}");
+            state.update(|s| {
+                if s.session_id == session_id {
+                    s.phase = "error".into();
+                    s.progress.clear();
+                    s.error = Some(message.clone());
+                }
+            });
+            if let Some(emit) = emit {
+                emit(&RefreshEvent {
+                    session_id,
+                    phase: "error".into(),
+                    progress: String::new(),
+                    error: Some(message.clone()),
+                    board: Some(board),
+                });
+            }
+            Err(message)
+        }
+    }
+}
+
+struct PanicGuard {
+    state: Arc<RefreshState>,
+    board: BoardKind,
+    session_id: u64,
+    emit: Option<RefreshEmit>,
+    settled: bool,
+}
+
+impl Drop for PanicGuard {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        let message = "刷新任务意外中止，请重试".to_string();
+        let updated = {
+            let mut g = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.snapshot.session_id == self.session_id && g.snapshot.phase == "running" {
+                g.snapshot.phase = "error".into();
+                g.snapshot.progress.clear();
+                g.snapshot.error = Some(message.clone());
+                g.snapshot.seq = g.snapshot.seq.saturating_add(1);
+                true
+            } else {
+                false
+            }
+        };
+        if updated {
+            applog::error("refresh", &message);
+            if let Some(emit) = &self.emit {
+                emit(&RefreshEvent {
+                    session_id: self.session_id,
+                    phase: "error".into(),
+                    progress: String::new(),
+                    error: Some(message),
+                    board: Some(self.board),
+                });
+            }
+        }
+    }
 }
 
 fn run_refresh(
     state: Arc<RefreshState>,
-    settings: AppSettings,
+    settings: Arc<AppSettings>,
     board: BoardKind,
     session_id: u64,
     cancel: Arc<AtomicBool>,
     emit: Option<RefreshEmit>,
 ) {
+    let mut panic_guard = PanicGuard {
+        state: Arc::clone(&state),
+        board,
+        session_id,
+        emit: emit.clone(),
+        settled: false,
+    };
     applog::info("refresh", format!("开始刷新{}（内置引擎）", board.title()));
     let emit_event = |phase: &str, progress: &str, error: Option<String>| {
-        state.update(|s| {
-            if s.session_id != session_id {
-                return;
+        let updated = {
+            let mut g = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.snapshot.session_id == session_id {
+                g.snapshot.phase = phase.into();
+                g.snapshot.progress = progress.into();
+                g.snapshot.error = error.clone();
+                g.snapshot.board = Some(board);
+                g.snapshot.seq = g.snapshot.seq.saturating_add(1);
+                true
+            } else {
+                false
             }
-            s.phase = phase.into();
-            s.progress = progress.into();
-            s.error = error.clone();
-        });
-        if let Some(emit) = &emit {
-            emit(&RefreshEvent {
-                session_id,
-                phase: phase.into(),
-                progress: progress.into(),
-                error,
-            });
+        };
+        if updated {
+            if let Some(emit) = &emit {
+                emit(&RefreshEvent {
+                    session_id,
+                    phase: phase.into(),
+                    progress: progress.into(),
+                    error,
+                    board: Some(board),
+                });
+            }
         }
     };
 
@@ -180,15 +376,17 @@ fn run_refresh(
     if cancel.load(Ordering::SeqCst) {
         emit_event("cancelled", "已取消", None);
         applog::warn("refresh", "刷新已取消");
+        panic_guard.settled = true;
         return;
     }
     match result {
         Ok(snap) => {
-            state.replace_ladder(board, snap.clone());
             let progress = match &snap.updated_at {
                 Some(ts) => format!("已更新 {} 只 · {ts}", snap.count),
                 None => format!("已更新 {} 只", snap.count),
             };
+            let cache_path = pipeline::cache_path(&settings, board);
+            state.store_snapshot_cache(board, cache_path, Arc::new(snap));
             emit_event("done", &progress, None);
             applog::info("refresh", progress);
         }
@@ -201,28 +399,34 @@ fn run_refresh(
             applog::error("refresh", err);
         }
     }
+    panic_guard.settled = true;
 }
 
 pub fn cancel_refresh(state: &RefreshState, emit: Option<&RefreshEmit>) -> Result<(), String> {
-    if let Ok(flag) = state.cancel.lock() {
-        flag.store(true, Ordering::SeqCst);
-    }
-    let session_id = state.job_snapshot().session_id;
-    state.update(|s| {
-        if s.phase == "running" {
-            s.phase = "cancelled".into();
-            s.progress = "已取消".into();
+    let cancelled_meta = {
+        let mut g = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.cancel.store(true, Ordering::SeqCst);
+        if g.snapshot.phase == "running" {
+            g.snapshot.phase = "cancelled".into();
+            g.snapshot.progress = "已取消".into();
+            g.snapshot.seq = g.snapshot.seq.saturating_add(1);
+            Some((g.snapshot.session_id, g.snapshot.board))
+        } else {
+            None
         }
-    });
-    if let Some(emit) = emit {
-        emit(&RefreshEvent {
-            session_id,
-            phase: "cancelled".into(),
-            progress: "已取消".into(),
-            error: None,
-        });
+    };
+    if let Some((session_id, board)) = cancelled_meta {
+        if let Some(emit) = emit {
+            emit(&RefreshEvent {
+                session_id,
+                phase: "cancelled".into(),
+                progress: "已取消".into(),
+                error: None,
+                board,
+            });
+        }
+        applog::warn("refresh", "用户取消刷新");
     }
-    applog::warn("refresh", "用户取消刷新");
     Ok(())
 }
 
@@ -238,5 +442,18 @@ mod tests {
         assert_eq!(a, 1);
         assert_eq!(b, 2);
         assert_eq!(state.job_snapshot().phase, "running");
+    }
+
+    #[test]
+    fn try_begin_session_prevents_concurrent_runs_and_recovers_after_cancel() {
+        let state = RefreshState::new();
+        let (first, flag) = state.try_begin_session(BoardKind::Lxsz, "开始").unwrap();
+        assert_eq!(first, 1);
+        assert!(state.try_begin_session(BoardKind::Zt, "并发").is_none());
+        cancel_refresh(&state, None).unwrap();
+        assert!(flag.load(Ordering::SeqCst));
+        let (second, _) = state.try_begin_session(BoardKind::Zt, "再次开始").unwrap();
+        assert_eq!(second, 2);
+        assert_eq!(state.job_snapshot().board, Some(BoardKind::Zt));
     }
 }

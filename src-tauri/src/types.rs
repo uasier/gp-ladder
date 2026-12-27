@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-pub type StockRow = BTreeMap<String, String>;
+pub type StockRow = BTreeMap<Cow<'static, str>, String>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +35,8 @@ pub struct RefreshEvent {
     pub phase: String,
     pub progress: String,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<crate::board::BoardKind>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -1,3 +1,5 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import "./StockContextMenu.css"
 import { TonghuashunButton } from "./TonghuashunButton"
 
 type Props = {
@@ -25,12 +27,74 @@ export function StockContextMenu({
   onDetail,
   onClose,
 }: Props) {
-  const left = Math.min(x, window.innerWidth - 220)
-  const top = Math.min(y, window.innerHeight - 220)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState(() => ({
+    left: Math.max(8, Math.min(x, window.innerWidth - 220)),
+    top: Math.max(8, Math.min(y, window.innerHeight - 240)),
+  }))
+
+  useLayoutEffect(() => {
+    const el = menuRef.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))
+    const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))
+    setPos({ left, top })
+  }, [x, y])
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null
+    const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])].filter(
+      (el) => el.offsetParent !== null,
+    )
+    items[0]?.focus()
+    return () => {
+      if (previous?.isConnected) previous.focus()
+    }
+  }, [])
+
+  function handleMenuKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])].filter(
+      (el) => el.offsetParent !== null,
+    )
+    if (!items.length) return
+    const idx = items.indexOf(document.activeElement as HTMLElement)
+    if (e.key === "ArrowDown") {
+      e.preventDefault()
+      items[(idx + 1 + items.length) % items.length]?.focus()
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault()
+      items[(idx - 1 + items.length) % items.length]?.focus()
+    } else if (e.key === "Home") {
+      e.preventDefault()
+      items[0]?.focus()
+    } else if (e.key === "End") {
+      e.preventDefault()
+      items[items.length - 1]?.focus()
+    } else if (e.key === "Tab") {
+      e.preventDefault()
+      onClose()
+    }
+  }
+
   return (
     <>
-      <div className="ctx-mask" onClick={onClose} onContextMenu={(e) => e.preventDefault()} />
-      <div className="ctx-menu" style={{ left, top }} role="menu">
+      <div
+        className="ctx-mask"
+        onClick={onClose}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          onClose()
+        }}
+      />
+      <div
+        ref={menuRef}
+        className="ctx-menu"
+        style={{ left: pos.left, top: pos.top }}
+        role="menu"
+        aria-label={`${name || code} 快捷操作`}
+        onKeyDown={handleMenuKeyDown}
+      >
         <div className="ctx-title">
           <span>{name}</span>
           <span className="muted code">{code}</span>
@@ -49,7 +113,7 @@ export function StockContextMenu({
           </svg>
           {analyzeLabel}
         </button>
-        <TonghuashunButton code={code} name={name} label="打开同花顺" onOpen={onClose} />
+        <TonghuashunButton code={code} name={name} label="打开同花顺" role="menuitem" onOpen={onClose} />
         <button type="button" role="menuitem" onClick={onDetail}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <circle cx="12" cy="12" r="10" />

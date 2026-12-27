@@ -1,4 +1,4 @@
-import type { WheelEvent } from "react"
+import { memo, useEffect, useRef } from "react"
 
 type Props = {
   items: { name: string; count: number }[]
@@ -6,18 +6,32 @@ type Props = {
   onSelect: (name: string) => void
 }
 
-export function IndustryPills({ items, current, onSelect }: Props) {
-  const handleWheel = (e: WheelEvent<HTMLDivElement>) => {
-    if (e.deltaY !== 0 && !e.deltaX) {
-      e.currentTarget.scrollLeft += e.deltaY
+export const IndustryPills = memo(function IndustryPills({ items, current, onSelect }: Props) {
+  const barRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const el = barRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0 || e.deltaX !== 0) return
+      const maxScroll = el.scrollWidth - el.clientWidth
+      if (maxScroll <= 1) return
+      const next = Math.max(0, Math.min(maxScroll, el.scrollLeft + e.deltaY))
+      if (next !== el.scrollLeft) {
+        e.preventDefault()
+        el.scrollLeft = next
+      }
     }
-  }
+    el.addEventListener("wheel", onWheel, { passive: false })
+    return () => el.removeEventListener("wheel", onWheel)
+  }, [])
 
   return (
-    <div className="industry-bar" onWheel={handleWheel}>
+    <div className="industry-bar" ref={barRef}>
       <button
         type="button"
         className={`ind-chip ${current === "all" ? "on" : ""}`}
+        aria-pressed={current === "all"}
         onClick={() => onSelect("all")}
       >
         全部行业
@@ -27,6 +41,7 @@ export function IndustryPills({ items, current, onSelect }: Props) {
           key={item.name}
           type="button"
           className={`ind-chip ${current === item.name ? "on" : ""}`}
+          aria-pressed={current === item.name}
           onClick={() => onSelect(item.name)}
         >
           {item.name} <span className="badge-count">{item.count}</span>
@@ -34,4 +49,4 @@ export function IndustryPills({ items, current, onSelect }: Props) {
       ))}
     </div>
   )
-}
+})

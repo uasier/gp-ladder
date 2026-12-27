@@ -1,3 +1,4 @@
+import { memo } from "react"
 import { openTonghuashunStock } from "../openStock"
 
 type Props = {
@@ -5,13 +6,22 @@ type Props = {
   name?: string
   label?: string
   className?: string
+  role?: string
   onOpen?: () => void
 }
 
-export function TonghuashunButton({ code, name, label = "同花顺", className = "", onOpen }: Props) {
+export const TonghuashunButton = memo(function TonghuashunButton({
+  code,
+  name,
+  label = "同花顺",
+  className = "",
+  role,
+  onOpen,
+}: Props) {
   return (
     <button
       type="button"
+      role={role}
       className={`ths-open-btn ${className}`.trim()}
       title="在同花顺打开该股票"
       aria-label={`在同花顺打开${name ? ` ${name}` : ""} ${code}`}
@@ -31,4 +41,4 @@ export function TonghuashunButton({ code, name, label = "同花顺", className =
       <span>{label}</span>
     </button>
   )
-}
+})

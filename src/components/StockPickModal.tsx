@@ -1,6 +1,6 @@
-import { useEffect, useRef } from "react"
-import type { BoardKind, StockPick, StockPickRequest, StockPickResult } from "../types"
-import { resolveStockPickWatch } from "../stockPickWatch"
+import { useEffect, useMemo, useRef } from "react"
+import type { BoardKind, StockPickRequest, StockPickResult } from "../types"
+import { resolveStockPickWatch, type ResolvedStockPickWatch } from "../stockPickWatch"
 import "./StockPickModal.css"
 
 const BOARD_LABELS: Record<BoardKind, string> = {
@@ -19,7 +19,7 @@ type Props = {
   onRetry: () => void
   onSettings: () => void
   isWatched?: (code: string) => boolean
-  onAddWatch?: (pick: StockPick) => void
+  onAddWatch?: (resolved: ResolvedStockPickWatch) => void
 }
 
 export function StockPickModal({ open, loading, error, source, result, onClose, onRetry, onSettings, isWatched, onAddWatch }: Props) {
@@ -36,20 +36,38 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
     }
   }, [open])
 
+  const scene = result?.scene ?? source?.scene ?? "lxsz"
+  const count = useMemo(
+    () => result?.candidateCount ?? (source ? new Set(source.rows.map((row) => row["股票代码"])).size : 0),
+    [result?.candidateCount, source],
+  )
+  const resolvedPicks = useMemo(
+    () =>
+      result && source
+        ? result.picks.map((pick) => ({
+            pick,
+            resolved: resolveStockPickWatch(pick, source.rows, scene),
+          }))
+        : [],
+    [result, source, scene],
+  )
+
   if (!open || !source) return null
-  const count = result?.candidateCount ?? new Set(source.rows.map(row => row["股票代码"])).size
-  const scene = result?.scene ?? source.scene
   const quoteAt = source.quoteAt || source.updatedAt
 
   return (
-    <div className="modal-backdrop stock-pick-backdrop" onClick={onClose}>
+    <div
+      className="modal-backdrop stock-pick-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
       <div
         ref={panel}
         className="modal stock-pick-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="stock-pick-title"
-        onClick={event => event.stopPropagation()}
         onKeyDown={event => {
           event.stopPropagation()
           if (event.key === "Escape") {
@@ -100,8 +118,7 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
               <p className="stock-pick-summary">{result.summary}</p>
               {count < 4 ? <p className="stock-pick-note">候选不足 4 只，已按实际数量分析。</p> : null}
               <div className="stock-pick-grid">
-                {result.picks.map((pick, index) => {
-                  const resolved = resolveStockPickWatch(pick, source.rows, scene)
+                {resolvedPicks.map(({ pick, resolved }, index) => {
                   const added = resolved.ok && (isWatched?.(resolved.code) ?? false)
                   const identity = resolved.ok ? `${resolved.name} ${resolved.code} ${resolved.marketLabel}` : ""
                   return (
@@ -122,7 +139,7 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
                                 aria-pressed={added}
                                 aria-label={added ? `已加入自选 ${identity}，点击编辑` : `加入自选 ${identity}`}
                                 title={added ? `已在自选池，点击编辑 · ${identity}` : `加入自选池 · ${identity}`}
-                                onClick={() => onAddWatch(pick)}
+                                onClick={() => onAddWatch(resolved)}
                               >
                                 <WatchMark added={added} />
                                 {added ? "已加入" : "加入自选"}

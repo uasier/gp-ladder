@@ -23,8 +23,12 @@ describe("parseBuildArgs", () => {
     expect(parseBuildArgs(["--tag", "v0.2.0"]).tag).toBe("v0.2.0")
   })
 
-  it("rejects invalid tag", () => {
+  it("rejects invalid tag or missing option values", () => {
     expect(() => parseBuildArgs(["--tag", "main"])).toThrow(/非法 tag/)
+    expect(() => parseBuildArgs(["--tag"])).toThrow(/缺少版本号/)
+    expect(() => parseBuildArgs(["--ref"])).toThrow(/缺少分支/)
+    expect(() => parseBuildArgs(["--tag", "--ref", "main"])).toThrow(/缺少版本号/)
+    expect(() => parseBuildArgs(["extra"])).toThrow(/未知参数/)
   })
 })
 

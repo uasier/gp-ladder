@@ -20,10 +20,17 @@ export function parseBuildArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i]
     if (a === "--help" || a === "-h") out.help = true
-    else if (a === "--tag") out.tag = String(argv[++i] || "").trim()
-    else if (a === "--ref") out.ref = String(argv[++i] || "").trim()
-    else if (a.startsWith("-")) throw new Error(`未知参数: ${a}`)
-    else throw new Error(`未知参数: ${a}`)
+    else if (a === "--tag") {
+      const next = String(argv[++i] || "").trim()
+      if (!next || next.startsWith("-")) throw new Error("--tag 缺少版本号参数")
+      out.tag = next
+    } else if (a === "--ref") {
+      const next = String(argv[++i] || "").trim()
+      if (!next || next.startsWith("-")) throw new Error("--ref 缺少分支或提交参数")
+      out.ref = next
+    } else {
+      throw new Error(`未知参数: ${a}`)
+    }
   }
   if (out.tag) {
     const ver = out.tag.replace(/^v/i, "")
@@ -48,7 +55,12 @@ function run(cmd, args, opts = {}) {
 
 function currentBranch() {
   const r = run("git", ["rev-parse", "--abbrev-ref", "HEAD"])
-  return r.status === 0 ? String(r.stdout).trim() : "main"
+  const branch = r.status === 0 ? String(r.stdout).trim() : ""
+  if (!branch || branch === "HEAD") {
+    console.warn("当前处于 detached HEAD 或无法读取分支，默认使用 main（可通过 --ref 指定）")
+    return "main"
+  }
+  return branch
 }
 
 function printHelp() {
@@ -67,9 +79,13 @@ export function main(argv = process.argv.slice(2)) {
   const ref = opts.ref || currentBranch()
   const args = ghWorkflowArgs({ tag: opts.tag, ref })
   const gh = run("gh", args, { stdio: "inherit" })
-  if (gh.error && gh.error.code === "ENOENT") {
-    console.error("未找到 gh。请安装 GitHub CLI，或在网页打开：")
-    console.error("  https://github.com/uasier/gp-ladder/actions/workflows/build.yml")
+  if (gh.error) {
+    if (gh.error.code === "ENOENT") {
+      console.error("未找到 gh。请安装 GitHub CLI，或在网页打开：")
+      console.error("  https://github.com/uasier/gp-ladder/actions/workflows/build.yml")
+    } else {
+      console.error(`执行 gh 失败: ${gh.error.message}`)
+    }
     return 1
   }
   if (gh.status !== 0) return gh.status ?? 1
