@@ -109,7 +109,6 @@ pub fn row_from_pool_item(item: &Value, index: usize) -> Option<StockRow> {
     Some(row)
 }
 
-#[allow(dead_code)]
 pub(crate) fn fetch_pool(date: &str, cancel: Option<&AtomicBool>) -> Result<Vec<Value>, String> {
     let headers = [
         ("User-Agent", USER_AGENT),
@@ -214,10 +213,150 @@ pub fn is_auction_seal(fbt: &Value) -> bool {
     (91_500..=92_559).contains(&n)
 }
 
+/// 将东方财富涨停池的封板元信息叠加到本机行情库计算出的涨停天梯上（不覆盖已算出的连板天数）。
+pub fn apply_pool_overlay(rows: &mut [StockRow], pool: &[Value]) -> usize {
+    if rows.is_empty() || pool.is_empty() {
+        return 0;
+    }
+    let mut by_code = std::collections::HashMap::with_capacity(pool.len());
+    for item in pool {
+        if let Some(code) = item.get("c").and_then(Value::as_str).map(str::trim) {
+            if !code.is_empty() {
+                by_code.insert(code.to_string(), item);
+            }
+        }
+    }
+    let mut matched = 0usize;
+    for row in rows.iter_mut() {
+        let Some(code) = row.get("股票代码").map(|s| s.trim().to_string()) else {
+            continue;
+        };
+        let Some(item) = by_code.get(&code) else {
+            continue;
+        };
+        matched += 1;
+        let seal_fund = format_fund_amount(json_to_optional_float(
+            item.get("fund").unwrap_or(&Value::Null),
+        ));
+        if !seal_fund.is_empty() {
+            row.insert("封板资金".into(), seal_fund);
+        }
+        let float_mcap = format_fund_amount(json_to_optional_float(
+            item.get("ltsz").unwrap_or(&Value::Null),
+        ));
+        if !float_mcap.is_empty() {
+            row.insert("流通市值".into(), float_mcap);
+        }
+        if let Some(zbc) = json_to_optional_float(item.get("zbc").unwrap_or(&Value::Null)) {
+            row.insert("炸板次数".into(), (zbc.max(0.0) as i64).to_string());
+        }
+        let fbt = format_hhmmss(item.get("fbt").unwrap_or(&Value::Null));
+        if !fbt.is_empty() {
+            row.insert("首次封板".into(), fbt);
+        }
+        let lbt = format_hhmmss(item.get("lbt").unwrap_or(&Value::Null));
+        if !lbt.is_empty() {
+            row.insert("最后封板".into(), lbt);
+        }
+        let zttj = zttj_text(item.get("zttj").unwrap_or(&Value::Null));
+        if !zttj.is_empty() {
+            row.insert("涨停统计".into(), zttj);
+        }
+        if row
+            .get("所属行业")
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+        {
+            if let Some(ind) = item
+                .get("hybk")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                row.insert("所属行业".into(), ind.to_string());
+            }
+        }
+    }
+    matched
+}
+
+/// 为当日涨停天梯补齐封板资金、首封/末封时间、炸板次数与流通市值；抓取失败时优雅降级保留本机数据。
+pub fn overlay_pool_metadata(
+    rows: &mut [StockRow],
+    cancel: Option<&AtomicBool>,
+    on_progress: impl Fn(&str),
+) {
+    if rows.is_empty() || cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
+        return;
+    }
+    on_progress("正在补充涨停池封板与流通市值数据…");
+    let mut date = shanghai_today();
+    for offset in 0..7 {
+        if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
+            return;
+        }
+        if offset > 0 {
+            date = date.checked_sub_days(Days::new(1)).unwrap_or(date);
+        }
+        if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+            continue;
+        }
+        let stamp = date.format("%Y%m%d").to_string();
+        match fetch_pool(&stamp, cancel) {
+            Ok(pool) if !pool.is_empty() => {
+                let matched = apply_pool_overlay(rows, &pool);
+                crate::applog::info(
+                    "zt",
+                    format!("已叠加 {stamp} 涨停池封板元信息：{matched}/{} 只", rows.len()),
+                );
+                return;
+            }
+            Ok(_) => continue,
+            Err(err) => {
+                crate::applog::warn("zt", format!("补充涨停池封板信息失败（已保留本机连板结果）: {err}"));
+                return;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn apply_pool_overlay_restores_seal_and_float_mcap_fields() {
+        let mut row = StockRow::new();
+        row.insert("股票代码".into(), "002156".into());
+        row.insert("股票简称".into(), "通富微电".into());
+        row.insert("连涨天数".into(), "5".into());
+        row.insert("连板天数".into(), "5".into());
+        let mut rows = vec![row];
+        let pool = vec![json!({
+            "c": "002156",
+            "n": "通富微电",
+            "lbc": 4,
+            "fund": 152_000_000.0,
+            "ltsz": 42_500_000_000.0,
+            "zbc": 1,
+            "fbt": 93412,
+            "lbt": 141205,
+            "hybk": "半导体",
+            "zttj": { "days": 5, "ct": 5 }
+        })];
+        let matched = apply_pool_overlay(&mut rows, &pool);
+        assert_eq!(matched, 1);
+        // 保留本机计算出的连板天数，不倒退
+        assert_eq!(rows[0].get("连板天数").map(String::as_str), Some("5"));
+        assert_eq!(rows[0].get("首次封板").map(String::as_str), Some("09:34:12"));
+        assert_eq!(rows[0].get("最后封板").map(String::as_str), Some("14:12:05"));
+        assert_eq!(rows[0].get("炸板次数").map(String::as_str), Some("1"));
+        assert_eq!(rows[0].get("涨停统计").map(String::as_str), Some("5天5板"));
+        assert_eq!(rows[0].get("所属行业").map(String::as_str), Some("半导体"));
+        assert!(!rows[0].get("封板资金").map(String::as_str).unwrap_or("").is_empty());
+        assert!(!rows[0].get("流通市值").map(String::as_str).unwrap_or("").is_empty());
+    }
 
     #[test]
     fn formats_seal_time() {

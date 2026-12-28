@@ -6,7 +6,7 @@
     <title>连涨天梯 - A股连涨榜、涨停天梯与昨日涨停工作台</title>
     <meta
       name="description"
-      content="连涨天梯是开源的 A 股桌面与 Android 工作台：抓取同花顺连涨榜、东方财富涨停天梯和昨日涨停，叠加现价、涨跌幅、换手、成交额与散户资金，支持筛选、精选、导出和 DeepSeek 短线分析。"
+      content="连涨天梯是开源的 A 股桌面与 Android 行情工作台：本机行情库计算连涨天梯与涨停连板，叠加东方财富涨停池、昨日涨停、90 日 K 线、板块热度、自选提醒与 DeepSeek 短线复盘。"
     />
     <meta
       name="keywords"
@@ -14,6 +14,7 @@
     />
     <meta name="author" content="uasier" />
     <meta name="robots" content="index,follow" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="application-name" content="连涨天梯" />
     <meta name="theme-color" content="#0b0f17" />
     <link rel="canonical" href="https://uasier.github.io/gp-ladder/" />
@@ -21,7 +22,7 @@
     <link rel="icon" type="image/png" href="./app-icon.png" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
-    <link rel="preload" as="image" href="screenshots/lxsz.jpg" fetchpriority="high" />
+    <link rel="preload" as="image" href="screenshots/lxsz.webp" type="image/webp" fetchpriority="high" />
     <link rel="stylesheet" href="./styles.css" />
     <meta property="og:type" content="website" />
     <meta property="og:locale" content="zh_CN" />
@@ -57,6 +58,8 @@
             "applicationCategory": "FinanceApplication",
             "operatingSystem": "macOS, Windows, Android",
             "inLanguage": "zh-CN",
+            "description": "连涨天梯是开源的 A 股桌面与 Android 行情工作台：本机行情库计算连涨天梯与涨停连板，叠加东方财富涨停池、昨日涨停、90 日 K 线、板块热度、自选提醒与 DeepSeek 短线复盘。",
+            "license": "https://github.com/uasier/gp-ladder/blob/main/LICENSE",
             "url": "https://uasier.github.io/gp-ladder/",
             "downloadUrl": "https://uasier.github.io/gp-ladder/#download",
             "offers": {
@@ -84,7 +87,7 @@
                 "name": "连涨天梯是什么软件？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "连涨天梯是开源的 A 股行情浏览工作台，可在 macOS、Windows 和 Android 上使用。它从同花顺抓取连续上涨榜，从东方财富读取涨停池、昨日涨停和当日行情，在本地筛选、精选并导出，不构成投资建议。"
+                  "text": "连涨天梯是开源的 A 股行情浏览工作台，可在 macOS、Windows 和 Android 上使用。它由本机行情库计算连涨榜与涨停连板，叠加东方财富涨停池、昨日涨停与实时行情，支持 K 线、筛选、自选提醒与导出，不构成投资建议。"
                 }
               },
               {
@@ -92,7 +95,7 @@
                 "name": "连涨榜、涨停天梯和昨日涨停分别看什么？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "连涨榜来自同花顺连续上涨排名；涨停天梯来自东方财富涨停池，按连板高度分档；昨日涨停看昨天涨停、今日竞价后仍红盘且涨幅在 2% 到 8% 的标的。"
+                  "text": "连涨榜按本机行情库收盘价计算连续上涨天数与累计涨幅；涨停天梯结合连板高度与东方财富涨停池封板数据；昨日涨停看昨天涨停、今日竞价后仍红盘且涨幅在 2% 到 8% 的标的。"
                 }
               },
               {
@@ -100,7 +103,7 @@
                 "name": "数据从哪里来？需要一直联网吗？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "连涨榜来自同花顺，涨停与行情来自东方财富。打开软件只读本地快照；点击「刷新实时数据」才会联网。页面结构若变更，解析可能失败。"
+                  "text": "行情与涨停池来自东方财富及交易所公开数据，连涨与连板由本机行情库计算。打开软件只读本地快照；点击「刷新」才会联网同步。数据源结构若变更，解析可能失败。"
                 }
               },
               {
@@ -236,7 +239,7 @@
           ></a>
         </div>
         <p class="platform-note">
-          macOS <span>·</span> Windows <span>·</span> Android <i></i> MIT 开源
+          macOS <span aria-hidden="true">·</span> Windows <span aria-hidden="true">·</span> Android <i aria-hidden="true"></i> MIT 开源
         </p>
       </section>
 
@@ -308,14 +311,17 @@
               aria-labelledby="shot-tab-0"
               tabindex="0"
             >
-              <img
-                src="screenshots/lxsz.jpg"
-                width="2000"
-                height="1156"
-                fetchpriority="high"
-                decoding="async"
-                alt="连涨天梯界面：同花顺连涨榜叠加东方财富行情，按连涨天数分档"
-              />
+              <picture>
+                <source type="image/webp" srcset="screenshots/lxsz.webp" />
+                <img
+                  src="screenshots/lxsz.jpg"
+                  width="2000"
+                  height="1156"
+                  fetchpriority="high"
+                  decoding="async"
+                  alt="连涨天梯界面：本机行情库连涨榜叠加东方财富行情与 K 线分屏"
+                />
+              </picture>
             </div>
             <div
               class="showcase-panel"
@@ -326,14 +332,17 @@
               tabindex="0"
               hidden
             >
-              <img
-                src="screenshots/zt.jpg"
-                width="2000"
-                height="1156"
-                loading="lazy"
-                decoding="async"
-                alt="涨停天梯界面：东方财富涨停池按连板高度分档"
-              />
+              <picture>
+                <source type="image/webp" srcset="screenshots/zt.webp" />
+                <img
+                  src="screenshots/zt.jpg"
+                  width="2000"
+                  height="1156"
+                  loading="lazy"
+                  decoding="async"
+                  alt="涨停天梯界面：连板高度分档与首封时间、炸板次数追踪"
+                />
+              </picture>
             </div>
             <div
               class="showcase-panel"
@@ -344,14 +353,17 @@
               tabindex="0"
               hidden
             >
-              <img
-                src="screenshots/jjzt.jpg"
-                width="2000"
-                height="1156"
-                loading="lazy"
-                decoding="async"
-                alt="昨日涨停界面：昨天涨停、今日竞价后红盘且涨幅 2% 至 8%"
-              />
+              <picture>
+                <source type="image/webp" srcset="screenshots/jjzt.webp" />
+                <img
+                  src="screenshots/jjzt.jpg"
+                  width="2000"
+                  height="1156"
+                  loading="lazy"
+                  decoding="async"
+                  alt="昨日涨停界面：昨天涨停、今日竞价后红盘且涨幅 2% 至 8%"
+                />
+              </picture>
             </div>
             <div
               class="showcase-panel"
@@ -362,14 +374,17 @@
               tabindex="0"
               hidden
             >
-              <img
-                src="screenshots/analysis.jpg"
-                width="2000"
-                height="1156"
-                loading="lazy"
-                decoding="async"
-                alt="DeepSeek 短线分析：个股动能、量价与 0 到 100 短线评分"
-              />
+              <picture>
+                <source type="image/webp" srcset="screenshots/analysis.webp" />
+                <img
+                  src="screenshots/analysis.jpg"
+                  width="2000"
+                  height="1156"
+                  loading="lazy"
+                  decoding="async"
+                  alt="DeepSeek 短线分析：个股动能、量价与 0 到 100 短线评分"
+                />
+              </picture>
             </div>
           </div>
         </div>
@@ -466,7 +481,7 @@
               </p>
             </div>
             <div class="file-types">
-              <span>HTML</span><span>CSV</span><span>JSON</span>
+              <span>HTML</span><span>CSV</span><span>JSON</span><span>XLSX</span>
             </div>
           </article>
         </div>
@@ -515,7 +530,7 @@
                 <svg class="icon" aria-hidden="true"><use href="#i-download" /></svg></a
               ><span class="filename" data-file="mac-arm"
                 >gp-ladder_*_aarch64.dmg</span
-              >
+              ><button type="button" class="digest-btn" data-digest="mac-arm" hidden></button>
             </article>
             <article class="download-card" data-platform="mac">
               <svg class="platform-icon icon" aria-hidden="true"><use href="#i-apple" /></svg>
@@ -530,7 +545,7 @@
                 <svg class="icon" aria-hidden="true"><use href="#i-download" /></svg></a
               ><span class="filename" data-file="mac-intel"
                 >gp-ladder_*_x64.dmg</span
-              >
+              ><button type="button" class="digest-btn" data-digest="mac-intel" hidden></button>
             </article>
             <article class="download-card" data-platform="windows">
               <svg class="platform-icon icon" aria-hidden="true"><use href="#i-windows" /></svg>
@@ -545,7 +560,7 @@
                 <svg class="icon" aria-hidden="true"><use href="#i-download" /></svg></a
               ><span class="filename" data-file="win"
                 >gp-ladder_*_x64-setup.exe</span
-              >
+              ><button type="button" class="digest-btn" data-digest="win" hidden></button>
             </article>
             <article class="download-card" data-platform="android">
               <svg class="platform-icon icon" aria-hidden="true"><use href="#i-android" /></svg>
@@ -560,7 +575,7 @@
                 <svg class="icon" aria-hidden="true"><use href="#i-download" /></svg></a
               ><span class="filename" data-file="android"
                 >gp-ladder_*_aarch64.apk</span
-              >
+              ><button type="button" class="digest-btn" data-digest="android" hidden></button>
             </article>
           </div>
           <div class="download-footer">
@@ -639,22 +654,19 @@
           <details class="faq">
             <summary>连涨天梯是什么软件？</summary>
             <p>
-              连涨天梯是开源的 A 股行情浏览工作台，可在 macOS、Windows 和
-              Android
-              上使用。它从同花顺抓取连续上涨榜，从东方财富读取涨停池、昨日涨停和当日行情，在本地筛选、精选并导出，不构成投资建议。
+              连涨天梯是开源的 A 股行情浏览工作台，可在 macOS、Windows 和 Android 上使用。它由本机行情库计算连涨榜与涨停连板，叠加东方财富涨停池、昨日涨停与实时行情，支持 K 线、筛选、自选提醒与导出，不构成投资建议。
             </p>
           </details>
           <details class="faq">
             <summary>连涨榜、涨停天梯和昨日涨停分别看什么？</summary>
             <p>
-              连涨榜来自同花顺连续上涨排名；涨停天梯来自东方财富涨停池，按连板高度分档；昨日涨停看昨天涨停、今日竞价后仍红盘且涨幅在
-              2% 到 8% 的标的。
+              连涨榜按本机行情库收盘价计算连续上涨天数与累计涨幅；涨停天梯结合连板高度与东方财富涨停池封板数据；昨日涨停看昨天涨停、今日竞价后仍红盘且涨幅在 2% 到 8% 的标的。
             </p>
           </details>
           <details class="faq">
             <summary>数据从哪里来？需要一直联网吗？</summary>
             <p>
-              连涨榜来自同花顺，涨停与行情来自东方财富。打开软件只读本地快照；点击「刷新实时数据」才会联网。页面结构若变更，解析可能失败。
+              行情与涨停池来自东方财富及交易所公开数据，连涨与连板由本机行情库计算。打开软件只读本地快照；点击「刷新」才会联网同步。数据源结构若变更，解析可能失败。
             </p>
           </details>
           <details class="faq">
@@ -671,7 +683,7 @@
             <summary>macOS 提示无法打开或「已损坏」怎么办？</summary>
             <p>
               当前安装包尚未经过 Apple
-              公证。先将应用拖入「应用程序」，确认从本官网或项目 GitHub Releases
+              公证。先将应用拖入「应用程序」，确认从本项目主页或 GitHub Releases
               下载，再到「系统设置 → 隐私与安全性」尝试「仍要打开」。
             </p>
             <p>若仍提示损坏，可在终端执行以下命令：</p>

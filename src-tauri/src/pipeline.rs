@@ -8,6 +8,7 @@ use crate::snapshot;
 use crate::types::Snapshot;
 use crate::jjzt;
 use crate::market_db;
+use crate::zt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -32,12 +33,16 @@ pub fn run_refresh(
             cancel,
             &on_progress,
         )?,
-        BoardKind::Zt => market_db::build_limit_up(
-            &market_db::db_dir_near(&cache),
-            settings.max_pages,
-            cancel,
-            &on_progress,
-        )?,
+        BoardKind::Zt => {
+            let mut rows = market_db::build_limit_up(
+                &market_db::db_dir_near(&cache),
+                settings.max_pages,
+                cancel,
+                &on_progress,
+            )?;
+            zt::overlay_pool_metadata(&mut rows, Some(cancel), &on_progress);
+            rows
+        }
         BoardKind::Jjzt => {
             let (rows, date) = jjzt::crawl_yesterday_red(Some(cancel), &on_progress)?;
             on_progress(&format!("昨日涨停池 {date}，共 {} 只，正在看今日竞价", rows.len()));

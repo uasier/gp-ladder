@@ -60,3 +60,14 @@
   color: var(--text);
   font-size: 13px;
 }
+
+html.is-mobile .watch-batch-modal {
+  width: 100%;
+  max-width: 100%;
+  max-height: 90dvh;
+  border-radius: 16px 16px 0 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom));
+}

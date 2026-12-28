@@ -52,7 +52,10 @@ export function parseApiError(status: number, text: string): string {
 }
 
 export function isDeepseekConfigured(settings: SettingsView | null | undefined): boolean {
-  return Boolean(settings?.hasDeepseekKey || settings?.deepseekApiKey?.trim())
+  if (!settings) return false
+  if (settings.hasDeepseekKey || settings.deepseekApiKey?.trim()) return true
+  const base = settings.deepseekBaseUrl?.trim() || ""
+  return /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(base)
 }
 
 async function http<T>(url: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
@@ -160,11 +163,17 @@ export function probeRuntime() {
   return http<SettingsView>("/api/runtime")
 }
 
-export function exportSnapshot(format: string, path: string, board: BoardKind = "lxsz") {
-  if (isTauri()) return invoke<ExportResult>("export_snapshot", { format, path, board })
+export function exportSnapshot(
+  format: string,
+  path: string,
+  board: BoardKind = "lxsz",
+  date?: string | null,
+) {
+  const cleanDate = date?.trim() || null
+  if (isTauri()) return invoke<ExportResult>("export_snapshot", { format, path, board, date: cleanDate })
   return http<ExportResult>("/api/export", {
     method: "POST",
-    body: JSON.stringify({ format, path, board }),
+    body: JSON.stringify({ format, path, board, date: cleanDate }),
   })
 }
 
@@ -173,21 +182,23 @@ export function saveWatchExport(path: string, dataHex: string) {
   return invoke<string>("save_watch_export", { path, dataHex })
 }
 
-export function analyzeStock(request: AnalyzeRequest) {
+export function analyzeStock(request: AnalyzeRequest, options?: { signal?: AbortSignal }) {
   if (isTauri()) return invoke<AnalyzeResult>("analyze_stock", { request })
   return http<AnalyzeResult>("/api/analyze", {
     method: "POST",
     body: JSON.stringify(request),
     timeoutMs: 210_000,
+    signal: options?.signal,
   })
 }
 
-export function pickStocks(request: StockPickRequest) {
+export function pickStocks(request: StockPickRequest, options?: { signal?: AbortSignal }) {
   if (isTauri()) return invoke<StockPickResult>("pick_stocks", { request })
   return http<StockPickResult>("/api/stocks/pick", {
     method: "POST",
     body: JSON.stringify(request),
     timeoutMs: 360_000,
+    signal: options?.signal,
   })
 }
 

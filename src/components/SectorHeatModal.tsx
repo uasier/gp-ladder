@@ -134,7 +134,15 @@ export function SectorHeatModal({
                   return (
                     <tr
                       key={row.name}
+                      tabIndex={0}
                       className={`sector-heat-row${isActive ? " active" : ""}`}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault()
+                          onSelectIndustry(isActive ? "all" : row.name)
+                          onClose()
+                        }
+                      }}
                       onClick={() => {
                         onSelectIndustry(isActive ? "all" : row.name)
                         onClose()

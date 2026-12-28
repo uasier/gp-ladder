@@ -10,23 +10,29 @@
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { latestStable, normalizeReleases } from "../site/releases.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const repo = process.env.GITHUB_REPOSITORY || "uasier/gp-ladder";
 const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   let out = path.join(root, "site/releases.json");
   let strict = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === "--out" && argv[i + 1]) {
-      out = path.resolve(argv[i + 1]);
+    if (arg === "--out") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error("--out 缺少输出路径参数");
+      }
+      out = path.resolve(next);
       i += 1;
     } else if (arg === "--strict") {
       strict = true;
+    } else {
+      throw new Error(`未知参数: ${arg}`);
     }
   }
   return { out, strict };
@@ -95,4 +101,6 @@ async function main() {
   }
 }
 
-await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  await main();
+}

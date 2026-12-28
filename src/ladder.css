@@ -1411,6 +1411,27 @@ html.is-mobile .top-nav {
   padding: 8px 10px;
 }
 
+html.is-mobile .board-tabs button,
+html.is-mobile .nav-tool-btn,
+html.is-mobile .nav-icon-btn,
+html.is-mobile .refresh-btn,
+html.is-mobile .sidebar-toggle-btn {
+  min-height: 36px;
+}
+
+html.is-mobile .watch-star,
+html.is-mobile .card-more-btn,
+html.is-mobile .drawer-close-btn {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+html.is-mobile .ws-toggle-chip,
+html.is-mobile .ws-price-row button,
+html.is-mobile .ws-rail-row {
+  min-height: 34px;
+}
+
 html.is-mobile .stage-scroll {
   padding-bottom: calc(28px + env(safe-area-inset-bottom));
 }

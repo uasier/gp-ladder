@@ -33,6 +33,44 @@
   color: var(--accent-light);
 }
 
+.kline-ma20 {
+  color: var(--kline-ma20, #a855f7);
+}
+
+html[data-theme="light"] .kline-card-box {
+  --kline-ma20: #7c3aed;
+}
+
+.kline-span-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface-input);
+}
+
+.kline-span-tabs button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-family: var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.kline-span-tabs button:hover {
+  color: var(--text);
+}
+
+.kline-span-tabs button.on {
+  background: var(--accent-bg);
+  color: var(--accent-light);
+  font-weight: 650;
+}
+
 .kline-source {
   font-size: 10px;
   color: var(--muted-dark);

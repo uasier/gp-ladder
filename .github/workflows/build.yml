@@ -38,6 +38,13 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 22
+          cache: npm
+
+      - name: Install frontend deps
+        run: npm ci
+
+      - name: Test frontend
+        run: npm test
 
       - name: Resolve publish tag
         id: meta
@@ -142,9 +149,6 @@ jobs:
       - name: Install frontend deps
         run: npm ci
 
-      - name: Test frontend
-        run: npm test
-
       # Windows 上 Tauri cdylib 的 cargo test 会 STATUS_ENTRYPOINT_NOT_FOUND；两条 macOS 仅在 arm64 跑一次避免重复
       - name: Test rust
         if: matrix.name == 'macOS-arm64'
@@ -163,13 +167,15 @@ jobs:
           tagName: ${{ needs.verify.outputs.publish_tag }}
           releaseName: ${{ needs.verify.outputs.publish_name }}
           releaseBody: |
-            同花顺连涨榜桌面工作台。打开只读本地快照；点击「刷新实时数据」才会联网。
+            连涨天梯桌面与 Android 工作台。打开只读本地快照；点击「刷新」同步最新行情。
 
             ## 安装包
             - macOS Apple Silicon：`gp-ladder_*_aarch64.dmg`
             - macOS Intel：`gp-ladder_*_x64.dmg`
             - Windows 64 位：`gp-ladder_*_x64-setup.exe`
             - Android arm64：`gp-ladder_*_aarch64.apk`
+
+            项目主页：https://uasier.github.io/gp-ladder/
 
             安装包未做 Apple / Microsoft 公证。macOS 15+ 若提示「文件已损坏」，不是下载坏了：把 App 拖到「应用程序」后执行
             `xattr -cr /Applications/连涨天梯.app && codesign --force --deep --sign - /Applications/连涨天梯.app && open /Applications/连涨天梯.app`。
@@ -266,9 +272,6 @@ jobs:
 
       - name: Install frontend deps
         run: npm ci
-
-      - name: Test frontend
-        run: npm test
 
       - name: Init Android project
         run: |

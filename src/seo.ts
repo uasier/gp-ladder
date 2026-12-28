@@ -12,7 +12,7 @@ export const RELEASES_URL = `${REPO_URL}/releases`
  * 上限 350 字符；中文名打头，附带 gp-ladder，避免和同名 LadderGP 科研仓库撞车。
  */
 export const GITHUB_DESCRIPTION =
-  "连涨天梯 (gp-ladder)：同花顺连涨榜、东方财富涨停天梯与昨日涨停。Open-source A-share app for macOS / Windows / Android."
+  "连涨天梯 (gp-ladder)：A股连涨榜、东方财富涨停天梯与昨日涨停工作台，支持 90 日 K 线、自选提醒与 AI 复盘。Open-source A-share app for macOS / Windows / Android."
 
 /** GitHub Topics，最多 20 个；英文精确匹配 github.com/topics/* 聚合页。 */
 export const GITHUB_TOPICS = [
@@ -45,7 +45,7 @@ export const TITLE = "连涨天梯 - A股连涨榜、涨停天梯与昨日涨停
 
 /** 首页 description：约 80–120 字，给百度/Google 摘要用。 */
 export const DESCRIPTION =
-  "连涨天梯是开源的 A 股桌面与 Android 工作台：抓取同花顺连涨榜、东方财富涨停天梯和昨日涨停，叠加现价、涨跌幅、换手、成交额与散户资金，支持筛选、精选、导出和 DeepSeek 短线分析。"
+  "连涨天梯是开源的 A 股桌面与 Android 行情工作台：本机行情库计算连涨天梯与涨停连板，叠加东方财富涨停池、昨日涨停、90 日 K 线、板块热度、自选提醒与 DeepSeek 短线复盘。"
 
 export const KEYWORDS = [
   "连涨天梯",
@@ -67,14 +67,14 @@ export const OG_IMAGE_ALT = "连涨天梯：A股连涨榜、涨停天梯与昨�
 export const OG_IMAGE_URL = `${SITE_URL}/og.png`
 
 const BOARD_TITLE: Record<AppPage, string> = {
-  lxsz: "连涨天梯 · 同花顺连涨榜",
-  zt: "涨停天梯 · 东方财富涨停池",
+  lxsz: "连涨天梯 · A股连续上涨梯队",
+  zt: "涨停天梯 · 连板高度与封板追踪",
   jjzt: "昨日涨停 · 竞价红盘 2%–8%",
   watch: "自选池 · 连涨天梯",
 }
 
 const BOARD_DESCRIPTION: Record<AppPage, string> = {
-  lxsz: "查看同花顺连续上涨榜，叠加东方财富现价、涨跌幅、换手、成交额与散户资金，按天数和行业筛选。",
+  lxsz: "查看本机行情库计算的 A 股连续上涨梯队，叠加东方财富现价、涨跌幅、换手、成交额、流通市值与散户资金，按天数和行业筛选。",
   zt: "查看东方财富涨停池连板梯队，按连板高度分档，叠加当日行情与筛选。",
   jjzt: "查看昨天涨停、今日竞价后红盘且涨幅 2%–8% 的标的，跟踪回封与竞价强度。",
   watch: "查看本机自选池，记录加入日期、加入价格和自选原因，并对比当前现价。",
@@ -141,17 +141,17 @@ export const FAQ_ITEMS: { question: string; answer: string }[] = [
   {
     question: "连涨天梯是什么软件？",
     answer:
-      "连涨天梯是开源的 A 股行情浏览工作台，可在 macOS、Windows 和 Android 上使用。它从同花顺抓取连续上涨榜，从东方财富读取涨停池、昨日涨停和当日行情，在本地筛选、精选并导出，不构成投资建议。",
+      "连涨天梯是开源的 A 股行情浏览工作台，可在 macOS、Windows 和 Android 上使用。它由本机行情库计算连涨榜与涨停连板，叠加东方财富涨停池、昨日涨停与实时行情，支持 K 线、筛选、自选提醒与导出，不构成投资建议。",
   },
   {
     question: "连涨榜、涨停天梯和昨日涨停分别看什么？",
     answer:
-      "连涨榜来自同花顺连续上涨排名；涨停天梯来自东方财富涨停池，按连板高度分档；昨日涨停看昨天涨停、今日竞价后仍红盘且涨幅在 2% 到 8% 的标的。",
+      "连涨榜按本机行情库收盘价计算连续上涨天数与累计涨幅；涨停天梯结合连板高度与东方财富涨停池封板数据；昨日涨停看昨天涨停、今日竞价后仍红盘且涨幅在 2% 到 8% 的标的。",
   },
   {
     question: "数据从哪里来？需要一直联网吗？",
     answer:
-      "连涨榜来自同花顺，涨停与行情来自东方财富。打开软件只读本地快照；点击「刷新实时数据」才会联网。页面结构若变更，解析可能失败。",
+      "行情与涨停池来自东方财富及交易所公开数据，连涨与连板由本机行情库计算。打开软件只读本地快照；点击「刷新」才会联网同步。数据源结构若变更，解析可能失败。",
   },
   {
     question: "如何下载连涨天梯？",

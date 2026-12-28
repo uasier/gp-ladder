@@ -425,5 +425,7 @@ html[data-theme="light"] .ws-seg-4 button.on {
     width: min(280px, 84vw);
     z-index: 55;
     box-shadow: var(--shadow-lg);
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
   }
 }

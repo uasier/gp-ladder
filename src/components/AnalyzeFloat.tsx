@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import "./AnalyzeFloat.css"
 import { useCopyFeedback } from "../hooks/useCopyFeedback"
+import { useIsMobile } from "../hooks/useIsMobile"
 import type { AnalyzeResult, BoardKind } from "../types"
 import { AnalysisArticle } from "./AnalysisArticle"
 
@@ -12,6 +13,7 @@ type Props = {
   title: string
   board?: BoardKind
   onClose: () => void
+  onCancel?: () => void
   onRetry: () => void
 }
 
@@ -28,9 +30,11 @@ function clampPos(x: number, y: number) {
   }
 }
 
-export function AnalyzeFloat({ open, loading, error, result, title, board = "lxsz", onClose, onRetry }: Props) {
+export function AnalyzeFloat({ open, loading, error, result, title, board = "lxsz", onClose, onCancel, onRetry }: Props) {
+  const isMobile = useIsMobile()
   const panel = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x: 48, y: 72 })
+  const [elapsedSec, setElapsedSec] = useState(0)
   const posRef = useRef(pos)
   posRef.current = pos
   const drag = useRef<{ pointerId: number; startX: number; startY: number; baseX: number; baseY: number; lastX: number; lastY: number } | null>(null)
@@ -38,6 +42,19 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
   const { copied, copy } = useCopyFeedback(2000, `${open}-${title}`)
 
   const sceneInfo = SCENE_NAMES[board] || SCENE_NAMES.lxsz
+
+  useEffect(() => {
+    if (!open || !loading) {
+      setElapsedSec(0)
+      return
+    }
+    const startedAt = Date.now()
+    setElapsedSec(0)
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000))
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [open, loading, title])
 
   useEffect(() => {
     if (!open) return
@@ -84,18 +101,21 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
   const tone = scoreTone(score)
 
   return (
-    <div
-      ref={panel}
-      className="analyze-float"
-      style={{ left: pos.x, top: pos.y }}
-      role="dialog"
-      aria-label="DeepSeek 分析"
-    >
-      <header
-        className="analyze-float-bar"
-        style={{ touchAction: "none" }}
-        onPointerDown={(e) => {
-          if (e.pointerType === "mouse" && e.button !== 0) return
+    <>
+      {isMobile ? <div className="analyze-mobile-mask" onClick={onClose} /> : null}
+      <div
+        ref={panel}
+        className="analyze-float"
+        style={isMobile ? undefined : { left: pos.x, top: pos.y }}
+        role="dialog"
+        aria-label="DeepSeek 分析"
+      >
+        <header
+          className="analyze-float-bar"
+          style={{ touchAction: isMobile ? "auto" : "none" }}
+          onPointerDown={(e) => {
+            if (isMobile) return
+            if (e.pointerType === "mouse" && e.button !== 0) return
           if ((e.target as HTMLElement).closest("button")) return
           e.preventDefault()
           e.currentTarget.setPointerCapture(e.pointerId)
@@ -189,6 +209,17 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
               )}
             </button>
           ) : null}
+          {loading && onCancel ? (
+            <button
+              type="button"
+              className="btn"
+              style={{ padding: "4px 8px", fontSize: 12 }}
+              onClick={onCancel}
+              title="取消本次分析请求"
+            >
+              取消
+            </button>
+          ) : null}
           <button type="button" className="btn" style={{ padding: "4px 8px", fontSize: 12 }} onClick={onClose} title="关闭 (Esc)">
             关闭
           </button>
@@ -202,7 +233,7 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
         <div className="score-meta">
           <div className="score-label">
             {loading
-              ? "深度研判中…"
+              ? `深度研判中…${elapsedSec > 0 ? ` (${elapsedSec}s)` : ""}`
               : result?.scoreLabel
                 ? result.scoreLabel
                 : error
@@ -218,7 +249,11 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
                 </span>
               ) : null}
             </div>
-          ) : null}
+          ) : (
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              正在生成短线研判与评分（推理模型耗时稍长）
+            </div>
+          )}
         </div>
       </div>
       <div className="analyze-float-body">
@@ -243,13 +278,14 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
           <AnalysisArticle text={result?.analysis || ""} />
         )}
       </div>
-    </div>
+      </div>
+    </>
   )
 }
 
 function scoreTone(score: number | null): string {
   if (score == null) return "unknown"
   if (score >= 75) return "good"
-  if (score >= 60) return "mid"
+  if (score >= 55) return "mid"
   return "bad"
 }

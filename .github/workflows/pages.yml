@@ -1,6 +1,6 @@
 name: Pages
 
-# 把静态项目主页构建并发布到 GitHub Pages（推送主干或发布新 Release 时自动刷新）。
+# 把静态项目主页构建并发布到 GitHub Pages（推送主干、Build 发版完成或手动更新 Release 时自动刷新）。
 on:
   push:
     branches: [main]
@@ -19,6 +19,9 @@ on:
       - ".github/workflows/pages.yml"
   release:
     types: [published, edited, deleted]
+  workflow_run:
+    workflows: ["Build"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -28,10 +31,11 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -41,7 +45,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'release' && 'main' || github.ref }}
+          ref: ${{ (github.event_name == 'release' || github.event_name == 'workflow_run') && 'main' || github.ref }}
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -55,13 +59,12 @@ jobs:
       - name: Sync GitHub Releases
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/sync-releases.mjs --out site/releases.json
+        run: node scripts/sync-releases.mjs --out site/releases.json --strict
 
       - name: Build site
         run: |
           set -euo pipefail
-          npm run site:build
-          rm -f .site-dist/*.gz .site-dist/*.br
+          npm run site:build -- --no-precompress
           touch .site-dist/.nojekyll
 
       - name: Setup Pages

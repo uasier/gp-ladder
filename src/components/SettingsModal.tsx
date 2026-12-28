@@ -36,7 +36,7 @@ type Props = {
   onClose: () => void
   onSave: (patch: {
     maxPages: number
-    deepseekApiKey: string
+    deepseekApiKey?: string
     deepseekBaseUrl: string
     deepseekModel: string
     analysisPrompt: string
@@ -71,6 +71,7 @@ export function SettingsModal({
   const [tab, setTab] = useState<Tab>("crawl")
   const [maxPagesText, setMaxPagesText] = useState("0")
   const [apiKey, setApiKey] = useState("")
+  const [clearSavedKey, setClearSavedKey] = useState(false)
   const [showKey, setShowKey] = useState(false)
   const [baseUrl, setBaseUrl] = useState("https://api.deepseek.com")
   const [model, setModel] = useState("deepseek-chat")
@@ -127,7 +128,8 @@ export function SettingsModal({
     if (wasOpen.current || !settings) return
     wasOpen.current = true
     setMaxPagesText(String(Math.max(0, Math.floor(settings.maxPages || 0))))
-    setApiKey(settings.deepseekApiKey || "")
+    setApiKey("")
+    setClearSavedKey(false)
     setBaseUrl(settings.deepseekBaseUrl || "https://api.deepseek.com")
     setModel(settings.deepseekModel || "deepseek-chat")
     setPrompts({
@@ -232,9 +234,12 @@ export function SettingsModal({
     }, 0)
   }
 
+  const hasSavedKey = Boolean(settings?.hasDeepseekKey) && !clearSavedKey
+  const canTestKey = Boolean(apiKey.trim() || hasSavedKey || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?/i.test(baseUrl.trim()))
+
   async function handleTestConnection() {
-    if (!apiKey.trim()) {
-      setTestResult({ ok: false, message: "请先填写 API Key" })
+    if (!canTestKey) {
+      setTestResult({ ok: false, message: "请先填写 API Key（本机 Ollama 等服务可留空）" })
       return
     }
     const cleanUrl = baseUrl.trim()
@@ -252,7 +257,7 @@ export function SettingsModal({
         model: model.trim(),
       })
       if (!mountedRef.current || reqId !== testReqId.current) return
-      setTestResult({ ok: true, message: msg || "连接成功！DeepSeek 接口响应正常" })
+      setTestResult({ ok: true, message: msg || "连接成功！接口响应正常" })
     } catch (e) {
       if (!mountedRef.current || reqId !== testReqId.current) return
       setTestResult({ ok: false, message: errorMessage(e, "连接测试失败") })
@@ -387,36 +392,57 @@ export function SettingsModal({
             {/* 模块1: 基础连接与模型配置 */}
             <div className="settings-section-card">
               <div className="section-card-header">
-                <span className="section-card-title">🔑 接口凭据与模型接入</span>
+                <span className="section-card-title">接口凭据与模型接入</span>
                 <span className="section-card-hint">
-                  {apiKey.trim() ? "已填写 API Key" : "需填写 Key 才能使用 AI 分析"}
+                  {apiKey.trim()
+                    ? "将更新为新填写的 API Key"
+                    : hasSavedKey
+                      ? `已安全保存（${settings?.deepseekApiKeyMasked || "已脱敏"}）`
+                      : "需填写 Key（或接入本机 Ollama 等无密钥服务）"}
                 </span>
               </div>
 
               <label className="field">
-                <span>DeepSeek API Key</span>
+                <span>API Key（支持 DeepSeek / OpenAI 兼容接口）</span>
                 <div className="field-inline">
                   <input
                     type={showKey ? "text" : "password"}
                     autoComplete="off"
                     value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    placeholder="sk-..."
+                    onChange={(e) => {
+                      setApiKey(e.target.value)
+                      if (e.target.value) setClearSavedKey(false)
+                    }}
+                    placeholder={
+                      hasSavedKey
+                        ? `已保存 ${settings?.deepseekApiKeyMasked || "***"}，留空保持不变`
+                        : "sk-..."
+                    }
                     style={{ flex: 1 }}
                   />
                   <button
                     type="button"
                     className="btn"
                     onClick={() => setShowKey(!showKey)}
-                    title={showKey ? "隐藏 Key" : "显示明文 Key"}
+                    title={showKey ? "隐藏输入内容" : "显示输入内容"}
                   >
                     {showKey ? "隐藏" : "显示"}
                   </button>
+                  {hasSavedKey && !apiKey.trim() ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setClearSavedKey(true)}
+                      title="清除已保存的 API Key（保存配置后生效）"
+                    >
+                      清除
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="btn"
                     onClick={() => void handleTestConnection()}
-                    disabled={testing || !apiKey.trim()}
+                    disabled={testing || !canTestKey}
                     title="发送测试请求验证 API Key 与模型是否可用"
                   >
                     {testing ? "测试中…" : "测试连接"}
@@ -489,7 +515,19 @@ export function SettingsModal({
                   }}
                   title="DeepSeek R1 深度思考推理模型"
                 >
-                  🧠 deepseek-reasoner (深度推理)
+                  deepseek-reasoner (推理)
+                </button>
+                <button
+                  type="button"
+                  className={`chip${baseUrl.includes("11434") ? " on" : ""}`}
+                  style={{ fontSize: 11, padding: "2px 8px" }}
+                  onClick={() => {
+                    setBaseUrl("http://127.0.0.1:11434/v1")
+                    setModel("qwen2.5:14b")
+                  }}
+                  title="本机 Ollama OpenAI 兼容接口（桌面端可免 Key）"
+                >
+                  本机 Ollama
                 </button>
               </div>
             </div>
@@ -696,7 +734,7 @@ export function SettingsModal({
             </div>
           </div>
         ) : (
-          <div className="settings-pane about-pane">
+          <div id="settings-panel-about" role="tabpanel" aria-labelledby="settings-tab-about" className="settings-pane about-pane">
             <div className="about-brand">
               <div className="about-badge">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
@@ -841,9 +879,14 @@ export function SettingsModal({
                     return
                   }
                   setSaveError(null)
+                  const nextKeyPatch = apiKey.trim()
+                    ? { deepseekApiKey: apiKey.trim() }
+                    : clearSavedKey
+                      ? { deepseekApiKey: "" }
+                      : {}
                   void onSave({
                     maxPages: parsedMaxPages,
-                    deepseekApiKey: apiKey.trim(),
+                    ...nextKeyPatch,
                     deepseekBaseUrl: cleanUrl,
                     deepseekModel: model.trim(),
                     analysisPrompt: prompts.lxszAnalysis,

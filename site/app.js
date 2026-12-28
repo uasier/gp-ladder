@@ -142,7 +142,33 @@ const platformEls = PLATFORMS.map((p) => ({
   link: $(`#dl-${p.id}`),
   filename: $(`[data-file="${p.id}"]`),
   meta: $(`[data-meta="${p.id}"]`),
+  digest: $(`[data-digest="${p.id}"]`),
 }));
+
+function shortSha256(digest) {
+  if (typeof digest !== "string" || !digest.startsWith("sha256:")) return "";
+  const hex = digest.slice(7);
+  return hex.length === 64 ? `${hex.slice(0, 8)}…${hex.slice(-6)}` : "";
+}
+
+for (const { digest } of platformEls) {
+  digest?.addEventListener("click", async () => {
+    const hex = digest.dataset.sha256;
+    if (!hex) return;
+    try {
+      await navigator.clipboard.writeText(hex);
+      const prev = digest.textContent;
+      digest.textContent = "✓ 已复制 SHA-256";
+      digest.classList.add("is-copied");
+      window.setTimeout(() => {
+        digest.textContent = prev;
+        digest.classList.remove("is-copied");
+      }, 1500);
+    } catch {
+      // 无剪贴板权限时保持静默
+    }
+  });
+}
 
 const shanghaiDateFmt = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
@@ -166,7 +192,7 @@ function selectRelease(tag) {
     published ? `${published} 发布` : "",
     release.prerelease ? "预览版" : "",
   ].filter(Boolean).join(" · ");
-  for (const { platform: p, link, filename, meta } of platformEls) {
+  for (const { platform: p, link, filename, meta, digest } of platformEls) {
     const asset = assetFor(release, p.id);
     if (asset) {
       link.href = resolveDownloadHref(asset.browser_download_url);
@@ -181,6 +207,15 @@ function selectRelease(tag) {
       meta.textContent = [sizeLabel(asset.size), p.extension]
         .filter(Boolean)
         .join(" · ");
+      const shortHash = shortSha256(asset.digest);
+      if (digest && shortHash) {
+        digest.hidden = false;
+        digest.dataset.sha256 = asset.digest.slice(7);
+        digest.title = `点击复制完整 SHA-256：${asset.digest.slice(7)}`;
+        digest.textContent = `SHA-256 ${shortHash} · 复制`;
+      } else if (digest) {
+        digest.hidden = true;
+      }
     } else {
       link.removeAttribute("href");
       link.setAttribute("aria-disabled", "true");
@@ -192,6 +227,7 @@ function selectRelease(tag) {
       link.textContent = "此版本未提供";
       filename.textContent = "可选择其他版本";
       meta.textContent = "暂无安装包";
+      if (digest) digest.hidden = true;
     }
   }
 }
@@ -200,8 +236,9 @@ selector.addEventListener("change", () => selectRelease(selector.value));
 function renderHistoryItemContent(release) {
   const downloads = PLATFORMS.map((p) => {
     const asset = assetFor(release, p.id);
+    const hashTip = asset?.digest ? ` · ${asset.digest}` : "";
     return asset
-      ? `<a href="${esc(resolveDownloadHref(asset.browser_download_url))}" aria-label="下载 ${esc(release.tag_name)} ${esc(p.label)}" title="${esc(asset.name)}"><span>${esc(p.label)}</span><small>${esc(sizeLabel(asset.size))} ↓</small></a>`
+      ? `<a href="${esc(resolveDownloadHref(asset.browser_download_url))}" aria-label="下载 ${esc(release.tag_name)} ${esc(p.label)}" title="${esc(asset.name + hashTip)}"><span>${esc(p.label)}</span><small>${esc(sizeLabel(asset.size))} ↓</small></a>`
       : `<span class="history-missing">${esc(p.label)} · 未提供</span>`;
   }).join("");
   return `<div class="history-notes">${renderNotes(release.body)}</div><div class="history-assets">${downloads}<a class="release-link" href="${esc(release.html_url)}" target="_blank" rel="noopener noreferrer">完整发布说明 ↗</a></div>`;
@@ -276,8 +313,8 @@ async function loadReleases() {
       sources.push({ url, kind });
     }
   };
-  if (isGithubPages || configuredApi.endsWith(".json")) {
-    pushSource("./releases.json", "static");
+  if (isGithubPages || /\.json(?:\?|$)/.test(configuredApi)) {
+    pushSource(configuredApi.startsWith(".") ? configuredApi : "./releases.json", "static");
     pushSource(GITHUB_RELEASES_API, "github");
   } else {
     pushSource(configuredApi, "mirror");

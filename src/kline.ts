@@ -8,7 +8,7 @@ const CACHE_TTL_MS = 10 * 60 * 1000
 const klineCache = createAsyncTtlCache<StockKlineView>(
   normalizeStockCode,
   "暂不支持该股票代码",
-  (code) => getStockKline(code, 45),
+  (code) => getStockKline(code, 90),
   CACHE_TTL_MS,
 )
 
@@ -40,24 +40,40 @@ export type CandleGeom = {
   wickBottom: number
   bodyTop: number
   bodyHeight: number
+  closeY: number
   volTop: number
   volHeight: number
   up: boolean
+  ma5: number | null
+  ma10: number | null
+  ma20: number | null
   bar: KlineBar
+}
+
+export type KlineRefLine = {
+  label: string
+  price: number
+  y: number
+  tone: "cost" | "target" | "stop"
 }
 
 export type KlineChartGeometry = {
   width: number
   height: number
+  padX: number
   priceTop: number
   priceBottom: number
   volTop: number
   volBottom: number
   minPrice: number
   maxPrice: number
+  paddedMin: number
+  paddedMax: number
   candles: CandleGeom[]
   ma5Path: string
   ma10Path: string
+  ma20Path: string
+  refLines: KlineRefLine[]
   useTurnoverForSub: boolean
 }
 
@@ -65,6 +81,7 @@ export function buildKlineGeometry(
   bars: KlineBar[],
   width = 360,
   height = 176,
+  refs: Array<{ label: string; price: number | null | undefined; tone: "cost" | "target" | "stop" }> = [],
 ): KlineChartGeometry | null {
   if (!bars.length) return null
   const padX = 8
@@ -78,6 +95,7 @@ export function buildKlineGeometry(
 
   const ma5 = computeMovingAverage(bars, 5)
   const ma10 = computeMovingAverage(bars, 10)
+  const ma20 = computeMovingAverage(bars, 20)
 
   let minPrice = Infinity
   let maxPrice = -Infinity
@@ -89,15 +107,11 @@ export function buildKlineGeometry(
     if (b.low < minPrice) minPrice = b.low
     if (b.high > maxPrice) maxPrice = b.high
     if (b.volume > 0) hasVolume = true
-    const m5 = ma5[i]
-    const m10 = ma10[i]
-    if (m5 != null) {
-      if (m5 < minPrice) minPrice = m5
-      if (m5 > maxPrice) maxPrice = m5
-    }
-    if (m10 != null) {
-      if (m10 < minPrice) minPrice = m10
-      if (m10 > maxPrice) maxPrice = m10
+    for (const m of [ma5[i], ma10[i], ma20[i]]) {
+      if (m != null) {
+        if (m < minPrice) minPrice = m
+        if (m > maxPrice) maxPrice = m
+      }
     }
   }
 
@@ -120,6 +134,7 @@ export function buildKlineGeometry(
   const candles: CandleGeom[] = []
   const ma5Pts: string[] = []
   const ma10Pts: string[] = []
+  const ma20Pts: string[] = []
 
   for (let i = 0; i < bars.length; i += 1) {
     const b = bars[i]
@@ -142,28 +157,52 @@ export function buildKlineGeometry(
       wickBottom: yLow,
       bodyTop,
       bodyHeight,
+      closeY: yClose,
       volTop: volBottom - h,
       volHeight: h,
       up,
+      ma5: ma5[i],
+      ma10: ma10[i],
+      ma20: ma20[i],
       bar: b,
     })
 
     if (ma5[i] != null) ma5Pts.push(`${cx.toFixed(1)},${yOf(ma5[i]!).toFixed(1)}`)
     if (ma10[i] != null) ma10Pts.push(`${cx.toFixed(1)},${yOf(ma10[i]!).toFixed(1)}`)
+    if (ma20[i] != null) ma20Pts.push(`${cx.toFixed(1)},${yOf(ma20[i]!).toFixed(1)}`)
+  }
+
+  // 仅绘制落在可视价格区间附近的自选参考线，避免极端目标价把 K 线压缩成直线
+  const refLines: KlineRefLine[] = []
+  for (const r of refs) {
+    if (r.price == null || !Number.isFinite(r.price) || r.price <= 0) continue
+    if (r.price >= paddedMin && r.price <= paddedMax) {
+      refLines.push({
+        label: r.label,
+        price: r.price,
+        y: yOf(r.price),
+        tone: r.tone,
+      })
+    }
   }
 
   return {
     width,
     height,
+    padX,
     priceTop,
     priceBottom,
     volTop,
     volBottom,
     minPrice,
     maxPrice,
+    paddedMin,
+    paddedMax,
     candles,
     ma5Path: ma5Pts.join(" "),
     ma10Path: ma10Pts.join(" "),
+    ma20Path: ma20Pts.join(" "),
+    refLines,
     useTurnoverForSub,
   }
 }

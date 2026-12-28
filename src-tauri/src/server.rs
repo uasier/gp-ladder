@@ -12,8 +12,8 @@ use crate::workspace;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Query, Request, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_TYPE, HeaderValue, HOST, ORIGIN, REFERRER_POLICY,
-    X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderValue, HOST, ORIGIN,
+    REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
 };
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -305,13 +305,20 @@ async fn export_snapshot(
     let refresh = Arc::clone(&st.refresh);
     let kind = BoardKind::parse(body.board.as_deref());
     let exports_dir = st.exports_dir.clone();
+    let date = body.date.clone();
     let dest = ensure_export_ext(
         &crate::export::safe_web_export_path(&exports_dir, &body.path)?,
         &body.format,
     )?;
     block_in(move || {
-        let snap = refresh::load_ladder(refresh.as_ref(), &cfg, kind);
-        let res = crate::export::write_snapshot_file(&snap, &dest, &body.format)?;
+        let res = if let Some(d) = date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let db_dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
+            let snap = market_db::snapshot_for_date(&db_dir, kind, d)?;
+            crate::export::write_snapshot_file(&snap, &dest, &body.format)?
+        } else {
+            let snap = refresh::load_ladder(refresh.as_ref(), &cfg, kind);
+            crate::export::write_snapshot_file(&snap, &dest, &body.format)?
+        };
         crate::export::prune_exports_dir(&exports_dir, MAX_WEB_EXPORT_FILES);
         Ok(res)
     })
@@ -535,13 +542,26 @@ struct TestDeepseekBody {
     model: Option<String>,
 }
 
-async fn test_deepseek(Json(body): Json<TestDeepseekBody>) -> Result<Json<Value>, ApiError> {
+async fn test_deepseek(
+    State(state): State<AppState>,
+    Json(body): Json<TestDeepseekBody>,
+) -> Result<Json<Value>, ApiError> {
+    let cfg = state.settings.get()?;
+    let effective_key = if body.api_key.trim().is_empty() {
+        cfg.deepseek_api_key.clone()
+    } else {
+        body.api_key
+    };
+    let effective_base = body
+        .base_url
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cfg.deepseek_base_url.clone());
+    let effective_model = body
+        .model
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cfg.deepseek_model.clone());
     let msg = block_in(move || {
-        crate::deepseek::test_connection(
-            &body.api_key,
-            body.base_url.as_deref().unwrap_or(""),
-            body.model.as_deref().unwrap_or(""),
-        )
+        crate::deepseek::test_connection(&effective_key, &effective_base, &effective_model)
     })
     .await?;
     Ok(Json(json!({ "message": msg })))
@@ -593,10 +613,81 @@ fn api_router() -> Router<AppState> {
         .fallback(api_not_found)
 }
 
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_allowed_web_host(host_header: &str) -> bool {
+    let raw = host_header.trim().to_ascii_lowercase();
+    if raw.is_empty() {
+        return false;
+    }
+    // 去掉端口，兼容 IPv6 `[::1]:40300`
+    let bare = if let Some(rest) = raw.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        raw.split(':').next().unwrap_or("")
+    };
+    if matches!(bare, "localhost" | "127.0.0.1" | "::1") {
+        return true;
+    }
+    if let Ok(allowed) = std::env::var("GP_ALLOWED_HOSTS") {
+        for entry in allowed.split(',') {
+            let item = entry.trim().to_ascii_lowercase();
+            if item == "*" || item == raw || item == bare {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn check_web_token(req: &Request) -> bool {
+    let Ok(expected) = std::env::var("GP_WEB_TOKEN") else {
+        return true;
+    };
+    let expected = expected.trim();
+    if expected.is_empty() {
+        return true;
+    }
+    if let Some(auth) = req.headers().get(AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        if let Some(token) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
+            if constant_time_eq(token.trim().as_bytes(), expected.as_bytes()) {
+                return true;
+            }
+        }
+    }
+    if let Some(token) = req.headers().get("x-gp-token").and_then(|v| v.to_str().ok()) {
+        if constant_time_eq(token.trim().as_bytes(), expected.as_bytes()) {
+            return true;
+        }
+    }
+    false
+}
+
 async fn csrf_and_security_headers(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
     let is_api = path.starts_with("/api/");
     let is_immutable_asset = path.starts_with("/assets/");
+    if is_api {
+        if let Some(host) = req.headers().get(HOST).and_then(|v| v.to_str().ok()) {
+            if !is_allowed_web_host(host) {
+                return ApiError::status(StatusCode::FORBIDDEN, "禁止非受信任 Host 访问（如需远程访问请配置 GP_ALLOWED_HOSTS）")
+                    .into_response();
+            }
+        }
+        if path != "/api/health" && !check_web_token(&req) {
+            return ApiError::status(StatusCode::UNAUTHORIZED, "未提供有效的访问令牌")
+                .into_response();
+        }
+    }
     if is_api && req.method() == Method::POST {
         if let Some(site) = req
             .headers()
@@ -608,17 +699,23 @@ async fn csrf_and_security_headers(req: Request, next: Next) -> Response {
                     .into_response();
             }
         }
-        if let (Some(origin), Some(host)) = (
-            req.headers().get(ORIGIN).and_then(|v| v.to_str().ok()),
-            req.headers().get(HOST).and_then(|v| v.to_str().ok()),
-        ) {
-            if let Ok(parsed) = reqwest::Url::parse(origin) {
-                let origin_authority = match (parsed.host_str(), parsed.port()) {
-                    (Some(h), Some(p)) => format!("{h}:{p}"),
-                    (Some(h), None) => h.to_string(),
-                    _ => String::new(),
-                };
-                if !origin_authority.is_empty() && !origin_authority.eq_ignore_ascii_case(host) {
+        if let Some(origin) = req.headers().get(ORIGIN).and_then(|v| v.to_str().ok()) {
+            let trimmed = origin.trim();
+            if trimmed.eq_ignore_ascii_case("null") {
+                return ApiError::status(StatusCode::FORBIDDEN, "禁止匿名 Origin 发起写请求")
+                    .into_response();
+            }
+            let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+                return ApiError::status(StatusCode::FORBIDDEN, "请求 Origin 格式不合法")
+                    .into_response();
+            };
+            let origin_authority = match (parsed.host_str(), parsed.port()) {
+                (Some(h), Some(p)) => format!("{h}:{p}"),
+                (Some(h), None) => h.to_string(),
+                _ => String::new(),
+            };
+            if let Some(host) = req.headers().get(HOST).and_then(|v| v.to_str().ok()) {
+                if origin_authority.is_empty() || !origin_authority.eq_ignore_ascii_case(host) {
                     return ApiError::status(StatusCode::FORBIDDEN, "请求来源与服务主机不一致")
                         .into_response();
                 }
@@ -633,6 +730,12 @@ async fn csrf_and_security_headers(req: Request, next: Next) -> Response {
     headers.insert(
         REFERRER_POLICY,
         HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    headers.insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'",
+        ),
     );
     if is_api {
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -718,6 +821,13 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         ai_slots: Arc::new(Semaphore::new(MAX_AI_CONCURRENCY)),
         port: bound_port,
     };
+
+    if !host.is_loopback() && std::env::var("GP_WEB_TOKEN").ok().is_none_or(|v| v.trim().is_empty()) {
+        applog::warn(
+            "security",
+            format!("Web 服务监听在非回环地址 {host} 且未配置 GP_WEB_TOKEN，建议设置访问令牌与 GP_ALLOWED_HOSTS"),
+        );
+    }
 
     let app = build_app(state, &dist);
     println!("连涨天梯  http://{host}:{bound_port}");
@@ -859,6 +969,29 @@ mod tests {
                 .send()
                 .map_err(|e| e.to_string())?;
             assert_eq!(csrf.status().as_u16(), 403);
+
+            let null_origin = client
+                .post(format!("{base}/api/refresh/cancel"))
+                .header("Origin", "null")
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(null_origin.status().as_u16(), 403);
+
+            let rebind = client
+                .get(format!("{base}/api/settings"))
+                .header("Host", "evil.example.com")
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(rebind.status().as_u16(), 403);
+
+            let settings_res = client
+                .get(format!("{base}/api/settings"))
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(settings_res.status().as_u16(), 200);
+            assert!(settings_res.headers().get("content-security-policy").is_some());
+            let settings_json: Value = settings_res.json().map_err(|e| e.to_string())?;
+            assert_eq!(settings_json["deepseekApiKey"].as_str(), Some(""));
 
             let bad_open = client
                 .post(format!("{base}/api/update/open"))

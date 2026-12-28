@@ -123,6 +123,12 @@ export function WatchlistBatchModal({
         aria-modal="true"
         aria-labelledby="watch-batch-title"
         tabIndex={-1}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation()
+            if (!busy) onClose()
+          }
+        }}
         onSubmit={(e) => void handleImport(e)}
       >
         <header>

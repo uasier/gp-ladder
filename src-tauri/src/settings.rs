@@ -89,6 +89,7 @@ pub struct SettingsView {
     pub version: String,
     pub has_deepseek_key: bool,
     pub deepseek_api_key: String,
+    pub deepseek_api_key_masked: String,
     pub deepseek_base_url: String,
     pub deepseek_model: String,
     pub analysis_prompt: String,
@@ -302,15 +303,32 @@ pub fn resolved_cache_path_for(
     }
 }
 
+/// 将 API Key 脱敏为 `sk-a***1234` 形式，避免明文密钥经由 IPC / HTTP 接口暴露。
+pub fn mask_api_key(key: &str) -> String {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 8 {
+        return "***".into();
+    }
+    let prefix: String = chars[..4].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}***{suffix}")
+}
+
 pub fn view(settings: &AppSettings) -> SettingsView {
+    let has_key = !settings.deepseek_api_key.trim().is_empty();
     SettingsView {
         found: true,
         builtin: true,
         max_pages: settings.max_pages,
         cache_path: resolved_cache_path(settings).to_string_lossy().into_owned(),
         version: env!("CARGO_PKG_VERSION").into(),
-        has_deepseek_key: !settings.deepseek_api_key.trim().is_empty(),
-        deepseek_api_key: settings.deepseek_api_key.clone(),
+        has_deepseek_key: has_key,
+        deepseek_api_key: String::new(),
+        deepseek_api_key_masked: mask_api_key(&settings.deepseek_api_key),
         deepseek_base_url: if settings.deepseek_base_url.trim().is_empty() {
             default_base_url()
         } else {
@@ -457,6 +475,21 @@ mod tests {
         assert_eq!(next.max_pages, 2);
         assert_eq!(next.cache_path, "/tmp/snap.json");
         assert_eq!(next.deepseek_api_key, "sk-test");
+    }
+
+    #[test]
+    fn settings_view_masks_api_key_and_never_exposes_plaintext() {
+        let cur = AppSettings {
+            deepseek_api_key: "sk-abcdef1234567890".into(),
+            deepseek_api_key_from_env: true,
+            ..AppSettings::default()
+        };
+        let v = view(&cur);
+        assert!(v.has_deepseek_key);
+        assert!(v.deepseek_api_key.is_empty());
+        assert_eq!(v.deepseek_api_key_masked, "sk-a***7890");
+        assert_eq!(mask_api_key("short"), "***");
+        assert_eq!(mask_api_key(""), "");
     }
 
     #[test]

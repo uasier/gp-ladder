@@ -831,13 +831,39 @@ h2 {
 }
 .filename {
   display: block;
-  font-size: 9px;
+  font-size: 11px;
   overflow-wrap: anywhere;
   color: var(--subtle);
   margin-top: 12px;
   line-height: 1.5;
   min-height: 27px;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.digest-btn {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: #ffffff04;
+  color: var(--subtle);
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.digest-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: #ffffff0a;
+}
+.digest-btn.is-copied {
+  border-color: #c4f28b55;
+  color: var(--accent);
+  background: #c4f28b12;
 }
 .download-card.preferred {
   border-color: #c4f28b45;
@@ -848,7 +874,7 @@ h2 {
   position: absolute;
   top: 15px;
   right: 15px;
-  font-size: 9px;
+  font-size: 10.5px;
   color: var(--accent);
   background: #c4f28b0b;
   padding: 3px 8px;

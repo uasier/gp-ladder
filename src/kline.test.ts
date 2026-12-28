@@ -47,4 +47,19 @@ describe("kline math and geometry", () => {
     expect(fallback.useTurnoverForSub).toBe(true)
     expect(fallback.candles.every((c) => c.volHeight >= 1.5)).toBe(true)
   })
+
+  it("computes MA20 and maps in-range watchlist reference lines without distorting scale", () => {
+    const bars = sampleBars(25, true)
+    const midPrice = bars[12].close
+    const geom = buildKlineGeometry(bars, 360, 176, [
+      { label: "成本", price: midPrice, tone: "cost" },
+      { label: "极端目标", price: 9999, tone: "target" },
+    ])!
+    expect(geom.ma20Path.split(" ")).toHaveLength(6)
+    expect(geom.candles[24].ma20).not.toBeNull()
+    expect(geom.refLines).toHaveLength(1)
+    expect(geom.refLines[0].label).toBe("成本")
+    expect(geom.refLines[0].y).toBeGreaterThanOrEqual(geom.priceTop)
+    expect(geom.refLines[0].y).toBeLessThanOrEqual(geom.priceBottom)
+  })
 })

@@ -38,6 +38,7 @@ export type SettingsView = {
   version: string
   hasDeepseekKey: boolean
   deepseekApiKey: string
+  deepseekApiKeyMasked?: string
   deepseekBaseUrl: string
   deepseekModel: string
   analysisPrompt: string
@@ -131,6 +132,7 @@ export type UpdateCheck = {
   htmlUrl: string
   assetName: string
   assetUrl: string
+  assetDigest?: string
   repo: string
 }
 

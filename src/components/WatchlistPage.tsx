@@ -203,15 +203,34 @@ export function WatchlistPage({
     [groups.length, items],
   )
   const alerts = useMemo(() => countWatchAlerts(items, quotes), [items, quotes])
-  const { above, below } = useMemo(() => {
+  const { above, below, avgReturn, winRate, avgToday } = useMemo(() => {
     let upCount = 0
     let downCount = 0
+    let retSum = 0
+    let retCount = 0
+    let todaySum = 0
+    let todayCount = 0
     for (const item of items) {
-      const delta = changeSinceAdded(item.addedPrice, quotes[item.code]?.price)
-      if (delta != null && delta > 0) upCount += 1
-      else if (delta != null && delta < 0) downCount += 1
+      const q = quotes[item.code]
+      const delta = changeSinceAdded(item.addedPrice, q?.price)
+      if (delta != null) {
+        retSum += delta
+        retCount += 1
+        if (delta > 0) upCount += 1
+        else if (delta < 0) downCount += 1
+      }
+      if (q?.changePct != null && Number.isFinite(q.changePct)) {
+        todaySum += q.changePct
+        todayCount += 1
+      }
     }
-    return { above: upCount, below: downCount }
+    return {
+      above: upCount,
+      below: downCount,
+      avgReturn: retCount > 0 ? retSum / retCount : null,
+      winRate: retCount > 0 ? Math.round((upCount / retCount) * 100) : null,
+      avgToday: todayCount > 0 ? todaySum / todayCount : null,
+    }
   }, [items, quotes])
   const effectiveExportScope = exportScope === "filtered" && visible.length === 0 ? "all" : exportScope
   const exportCount = effectiveExportScope === "all" ? items.length : visible.length
@@ -384,8 +403,19 @@ export function WatchlistPage({
 
       <div className="watch-summary">
         <span><strong>{items.length}</strong> 只自选</span>
-        <span className="up">现价高于自选 {above}</span>
-        <span className="down">现价低于自选 {below}</span>
+        <span className="up">高于成本 {above}</span>
+        <span className="down">低于成本 {below}</span>
+        {avgReturn != null ? (
+          <span className={`font-mono ${avgReturn > 0 ? "up" : avgReturn < 0 ? "down" : ""}`}>
+            均盈 {avgReturn > 0 ? "+" : ""}{avgReturn.toFixed(2)}%
+          </span>
+        ) : null}
+        {winRate != null ? <span className="font-mono">胜率 {winRate}%</span> : null}
+        {avgToday != null ? (
+          <span className={`font-mono ${avgToday > 0 ? "up" : avgToday < 0 ? "down" : ""}`}>
+            今日均涨 {avgToday > 0 ? "+" : ""}{avgToday.toFixed(2)}%
+          </span>
+        ) : null}
         {alerts.target > 0 ? (
           <button
             type="button"

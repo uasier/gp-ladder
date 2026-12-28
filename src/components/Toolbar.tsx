@@ -1,6 +1,7 @@
 import { memo, type RefObject } from "react"
 import { isDeepseekConfigured } from "../api"
 import type { AppPage, SettingsView, UpdateCheck } from "../types"
+import { AutoRefreshText } from "./AutoRefreshText"
 import { RelativeTime } from "./RelativeTime"
 
 type Props = {
@@ -21,6 +22,7 @@ type Props = {
   aiHistoryCount?: number
   onOpenAiHistory?: () => void
   autoRefreshBadge?: string | null
+  autoRefreshDueAt?: number | null
   autoRefreshActive?: boolean
   onPageChange: (page: AppPage) => void
   updatedAt: string | null
@@ -55,6 +57,7 @@ export const Toolbar = memo(function Toolbar({
   aiHistoryCount = 0,
   onOpenAiHistory,
   autoRefreshBadge = null,
+  autoRefreshDueAt = null,
   autoRefreshActive = false,
   onPageChange,
   updatedAt,
@@ -246,9 +249,9 @@ export const Toolbar = memo(function Toolbar({
           <span className="refresh-time-text" title="最近一次数据同步时间">
             <RelativeTime value={updatedAt} />
           </span>
-          {autoRefreshBadge ? (
+          {autoRefreshBadge || autoRefreshDueAt != null ? (
             <em className={`auto-refresh-pill${autoRefreshActive ? " is-live" : ""}`}>
-              {autoRefreshBadge}
+              <AutoRefreshText dueAt={autoRefreshDueAt} fallback={autoRefreshBadge || ""} />
             </em>
           ) : null}
           {refreshing && cancelable ? (

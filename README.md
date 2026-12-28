@@ -6,11 +6,11 @@
 
 开源的 A 股**连涨榜 / 涨停天梯 / 昨日涨停**工作台（macOS · Windows · Android）。连涨榜与涨停连板由本机行情库按收盘价计算，昨日涨停取东方财富涨停池，再叠加东方财富当日行情（现价、涨跌幅、今开高低、换手、成交额、市盈率、散户资金），在窗口里筛选、精选、加入自选并导出。
 
-Tonghuashun consecutive-gain rankings, East Money limit-up boards, and yesterday’s limit-up watchlist — a local A-share desktop / Android app.
+Local-first A-share consecutive-gain rankings, East Money limit-up boards, and yesterday’s limit-up watchlist — an open-source desktop & Android terminal.
 
 安装包见 [项目主页](https://uasier.github.io/gp-ladder/#download) 或 [GitHub Releases](https://github.com/uasier/gp-ladder/releases)。项目主页：[uasier.github.io/gp-ladder](https://uasier.github.io/gp-ladder/)
 
-抓取在软件内部完成，不依赖本机 Python、uv 或仓库脚本。打开只读本地快照；点击「刷新实时数据」才会联网。
+抓取在软件内部完成，不依赖本机 Python、uv 或仓库脚本。打开只读本地快照；点击「刷新」才会联网同步最新行情。
 
 **本项目仅供学习交流**，不构成任何投资建议。详见文末[免责说明](#免责说明)。
 
@@ -64,7 +64,7 @@ v0.2.6 及更早的安装包在每次构建时生成新的测试证书，系统�
 
 ## 环境
 
-日常改前端只需 **Node 18+**。
+日常改前端只需 **Node 20+**。
 
 Rust / Android / 安装包编译都在 GitHub Actions 上完成，不必在本机装 JDK、Android SDK 或交叉编译 target。`npm run tauri:build` 会转到云端，不会在本机生成数 GB 的 `src-tauri/target/`。
 

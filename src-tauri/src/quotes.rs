@@ -18,7 +18,7 @@ const EASTMONEY_ULIST_URLS: &[&str] = &[
     "https://push2delay.eastmoney.com/api/qt/ulist.np/get",
     "https://push2.eastmoney.com/api/qt/ulist.np/get",
 ];
-const EASTMONEY_ULIST_FIELDS: &str = "f12,f2,f3,f6,f8,f9,f10,f15,f16,f17,f18,f84,f87,f124";
+const EASTMONEY_ULIST_FIELDS: &str = "f12,f2,f3,f6,f8,f9,f10,f15,f16,f17,f18,f20,f21,f84,f87,f124";
 
 static WORKING: Mutex<Option<(&'static str, bool)>> = Mutex::new(None);
 
@@ -34,6 +34,8 @@ pub struct QuoteMetrics {
     pub low: Option<f64>,
     pub open: Option<f64>,
     pub prev_close: Option<f64>,
+    pub total_mcap: Option<f64>,
+    pub float_mcap: Option<f64>,
     pub retail_amount: Option<f64>,
     pub retail_pct: Option<f64>,
     pub quote_ts: Option<f64>,
@@ -54,6 +56,8 @@ impl QuoteMetrics {
             low: json_to_optional_float(&item["f16"]).filter(|v| *v > 0.0),
             open: json_to_optional_float(&item["f17"]).filter(|v| *v > 0.0),
             prev_close: json_to_optional_float(&item["f18"]).filter(|v| *v > 0.0),
+            total_mcap: json_to_optional_float(&item["f20"]).filter(|v| *v > 0.0),
+            float_mcap: json_to_optional_float(&item["f21"]).filter(|v| *v > 0.0),
             retail_amount: json_to_optional_float(&item["f84"]),
             retail_pct: json_to_optional_float(&item["f87"]),
             quote_ts: json_to_optional_float(&item["f124"]),
@@ -356,10 +360,18 @@ fn apply_quote_metrics(rows: &mut [StockRow], snapshots: &HashMap<String, QuoteM
         );
         row.insert("散户指数".into(), format_signed_percent(item.retail_pct));
         row.insert("散户净额".into(), format_fund_amount(item.retail_amount));
+        let float_mcap = format_fund_amount(item.float_mcap);
+        if !float_mcap.is_empty() {
+            row.insert("流通市值".into(), float_mcap);
+        }
+        let total_mcap = format_fund_amount(item.total_mcap);
+        if !total_mcap.is_empty() {
+            row.insert("总市值".into(), total_mcap);
+        }
     }
 }
 
-const WATCH_QUOTE_FIELDS: &str = "f12,f14,f100,f2,f3,f6,f8,f9,f10,f15,f16,f17,f18,f84,f87,f124";
+const WATCH_QUOTE_FIELDS: &str = "f12,f14,f100,f2,f3,f6,f8,f9,f10,f15,f16,f17,f18,f20,f21,f84,f87,f124";
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

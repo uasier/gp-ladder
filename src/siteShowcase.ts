@@ -8,8 +8,8 @@ export type ShowcaseShot = {
 export const SHOWCASE_SHOTS: ShowcaseShot[] = [
   {
     src: "./screenshots/lxsz.jpg",
-    alt: "连涨天梯界面：同花顺连涨榜叠加东方财富行情，按连涨天数分档",
-    cap: "同花顺连涨榜叠加东方财富行情，按天数、行业、精选筛选。",
+    alt: "连涨天梯界面：本机行情库连涨榜叠加东方财富行情与 90 日 K 线分屏",
+    cap: "三栏沉浸式工作台，按连涨天数分档，右侧分屏直看前复权 K 线与筹码。",
     title: "连涨天梯",
   },
   {

@@ -49,7 +49,6 @@ import {
   type FilterPreset,
 } from "./filterPresets"
 import {
-  formatCountdown,
   isAsharesTradingTime,
   loadAutoRefreshAnytime,
   loadAutoRefreshSec,
@@ -182,6 +181,7 @@ export default function App() {
   const [board, setBoard] = useState<BoardKind>("lxsz")
   const [snapshot, setSnapshot] = useState<Snapshot>(EMPTY_SNAPSHOT)
   const [snapshotBoard, setSnapshotBoard] = useState<BoardKind>("lxsz")
+  const [snapshotLoading, setSnapshotLoading] = useState<boolean>(true)
   const snapshotCacheRef = useRef<Partial<Record<BoardKind, Snapshot>>>({})
   const snapshotLoadId = useRef(0)
   const [lxszFilters, setLxszFilters] = useState<FilterState>(DEFAULT_FILTERS)
@@ -218,10 +218,13 @@ export default function App() {
   const [aiHistoryKeyword, setAiHistoryKeyword] = useState("")
   const [autoRefreshSec, setAutoRefreshSec] = useState<AutoRefreshInterval>(() => loadAutoRefreshSec())
   const [autoRefreshAnytime, setAutoRefreshAnytime] = useState<boolean>(() => loadAutoRefreshAnytime())
-  const [autoRefreshRemain, setAutoRefreshRemain] = useState<number>(() => loadAutoRefreshSec())
+  const [autoRefreshDueAt, setAutoRefreshDueAt] = useState<number | null>(() => {
+    const sec = loadAutoRefreshSec()
+    return sec > 0 ? Date.now() + sec * 1000 : null
+  })
   const [tradingNow, setTradingNow] = useState<boolean>(() => isAsharesTradingTime())
-  const autoRefreshRemainRef = useRef(autoRefreshRemain)
-  autoRefreshRemainRef.current = autoRefreshRemain
+  const autoRefreshDueAtRef = useRef<number | null>(autoRefreshDueAt)
+  autoRefreshDueAtRef.current = autoRefreshDueAt
   const autoRefreshAnytimeRef = useRef(autoRefreshAnytime)
   autoRefreshAnytimeRef.current = autoRefreshAnytime
 
@@ -287,12 +290,15 @@ export default function App() {
   const [analyzeBoard, setAnalyzeBoard] = useState<BoardKind>("lxsz")
   const analyzeTarget = useRef<{ item: StockRow; scene: BoardKind } | null>(null)
   const analyzeReqId = useRef(0)
+  const analyzeAbortRef = useRef<AbortController | null>(null)
   const [pickOpen, setPickOpen] = useState(false)
   const [pickLoading, setPickLoading] = useState(false)
   const [pickError, setPickError] = useState<string | null>(null)
   const [pickResult, setPickResult] = useState<StockPickResult | null>(null)
   const [pickSource, setPickSource] = useState<StockPickRequest | null>(null)
   const pickBusy = useRef(false)
+  const pickReqId = useRef(0)
+  const pickAbortRef = useRef<AbortController | null>(null)
   const keywordRef = useRef<HTMLInputElement>(null)
   const activeSession = useRef(0)
   const refreshingBoardRef = useRef<BoardKind>("lxsz")
@@ -533,24 +539,32 @@ export default function App() {
 
   const loadSnapshot = useCallback(async (kind: BoardKind) => {
     const requestId = ++snapshotLoadId.current
-    const data = await getSnapshot(kind)
-    const normalized: Snapshot = {
-      rows: data.rows ?? [],
-      updatedAt: data.updatedAt ?? null,
-      count: data.count ?? data.rows?.length ?? 0,
-      maxDays: data.maxDays ?? 0,
-      quoteAt: data.quoteAt ?? null,
-      industries: data.industries ?? [],
-    }
-    const prev = snapshotCacheRef.current[kind]
-    const effective = isSameSnapshot(prev, normalized) ? prev! : normalized
-    snapshotCacheRef.current[kind] = effective
-    if (unmountedRef.current || requestId !== snapshotLoadId.current || boardRef.current !== kind) {
+    try {
+      const data = await getSnapshot(kind)
+      const normalized: Snapshot = {
+        rows: data.rows ?? [],
+        updatedAt: data.updatedAt ?? null,
+        count: data.count ?? data.rows?.length ?? 0,
+        maxDays: data.maxDays ?? 0,
+        quoteAt: data.quoteAt ?? null,
+        industries: data.industries ?? [],
+      }
+      const prev = snapshotCacheRef.current[kind]
+      const effective = isSameSnapshot(prev, normalized) ? prev! : normalized
+      snapshotCacheRef.current[kind] = effective
+      if (unmountedRef.current || requestId !== snapshotLoadId.current || boardRef.current !== kind) {
+        return effective
+      }
+      setSnapshotBoard(kind)
+      setSnapshot((cur) => (cur === effective ? cur : effective))
+      setSnapshotLoading(false)
       return effective
+    } catch (err) {
+      if (!unmountedRef.current && requestId === snapshotLoadId.current && boardRef.current === kind) {
+        setSnapshotLoading(false)
+      }
+      throw err
     }
-    setSnapshotBoard(kind)
-    setSnapshot((cur) => (cur === effective ? cur : effective))
-    return effective
   }, [])
 
   const loadSettings = useCallback(async () => {
@@ -595,6 +609,9 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme)
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", theme === "light" ? "#f7f6f2" : "#0b0f17")
     writeStorage(THEME_KEY, theme)
   }, [theme])
 
@@ -608,7 +625,19 @@ export default function App() {
     const grew = onWatch && watchlist.length > prevWatchCountRef.current
     prevWatchPageRef.current = onWatch
     prevWatchCountRef.current = watchlist.length
-    if (!onWatch || !watchLoaded || watchlist.length === 0) return
+    if (!watchLoaded || watchlist.length === 0) return
+    // 跨页盯盘：首次加载完自选池后静默拉一次现价，确保非自选页也能及时亮起价格提醒角标
+    if (!onWatch) {
+      const hasAnyAlert = watchlist.some((item) => item.targetPrice != null || item.stopPrice != null)
+      const hasAnyQuote = Object.keys(watchQuotesRef.current).length > 0
+      if (hasAnyAlert && !hasAnyQuote) {
+        const elapsed = Date.now() - lastWatchQuoteRefreshAtRef.current
+        if (elapsed >= WATCH_QUOTE_COOLDOWN_MS) {
+          void refreshWatchQuotes(false)
+        }
+      }
+      return
+    }
     if (justEntered) {
       const elapsed = Date.now() - lastWatchQuoteRefreshAtRef.current
       if (elapsed >= WATCH_QUOTE_COOLDOWN_MS) {
@@ -798,33 +827,43 @@ export default function App() {
   handleRefreshRef.current = handleRefresh
 
   useEffect(() => {
-    autoRefreshRemainRef.current = autoRefreshSec
-    setAutoRefreshRemain(autoRefreshSec)
-    if (autoRefreshSec === 0) return
+    if (autoRefreshSec === 0) {
+      autoRefreshDueAtRef.current = null
+      setAutoRefreshDueAt(null)
+      return
+    }
     const syncTrading = () => {
       const next = isAsharesTradingTime()
       setTradingNow((prev) => (prev === next ? prev : next))
       return next
     }
     syncTrading()
+    const nextDue = Date.now() + autoRefreshSec * 1000
+    autoRefreshDueAtRef.current = nextDue
+    setAutoRefreshDueAt(nextDue)
     const timer = window.setInterval(() => {
       const isTrading = syncTrading()
       if (typeof document !== "undefined" && document.hidden) return
       if (pageRef.current !== "watch" && historyDateRef.current != null) return
       if (refreshingRef.current || quoteRefreshingRef.current) return
       if (!autoRefreshAnytimeRef.current && !isTrading) return
-      const next = autoRefreshRemainRef.current - 1
-      if (next <= 0) {
-        autoRefreshRemainRef.current = autoRefreshSec
-        setAutoRefreshRemain(autoRefreshSec)
+      const due = autoRefreshDueAtRef.current
+      if (due != null && Date.now() >= due) {
+        const renewed = Date.now() + autoRefreshSec * 1000
+        autoRefreshDueAtRef.current = renewed
+        setAutoRefreshDueAt(renewed)
         void handleRefreshRef.current()
-      } else {
-        autoRefreshRemainRef.current = next
-        setAutoRefreshRemain(next)
+        // 自动刷新同步检查带提醒的自选标的现价
+        if (
+          pageRef.current !== "watch" &&
+          watchlistRef.current.some((item) => item.targetPrice != null || item.stopPrice != null)
+        ) {
+          void refreshWatchQuotes(false)
+        }
       }
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [autoRefreshSec])
+  }, [autoRefreshSec, refreshWatchQuotes])
 
   const handleChangeAutoRefreshSec = useCallback((sec: AutoRefreshInterval) => {
     setAutoRefreshSec(sec)
@@ -841,17 +880,16 @@ export default function App() {
 
   const autoRefreshState = useMemo(() => {
     if (autoRefreshSec === 0) {
-      return { badge: null, active: false, status: "已关闭" }
+      return { badge: null, dueAt: null, active: false, status: "已关闭" }
     }
     if (page !== "watch" && historyDate != null) {
-      return { badge: "回溯暂停", active: false, status: "历史回溯中已暂停" }
+      return { badge: "回溯暂停", dueAt: null, active: false, status: "历史回溯中已暂停" }
     }
     if (!autoRefreshAnytime && !tradingNow) {
-      return { badge: "休市暂停", active: false, status: "非交易时段暂停" }
+      return { badge: "休市暂停", dueAt: null, active: false, status: "非交易时段暂停" }
     }
-    const text = formatCountdown(autoRefreshRemain)
-    return { badge: text, active: true, status: `下次刷新 ${text}` }
-  }, [autoRefreshSec, autoRefreshAnytime, autoRefreshRemain, historyDate, page, tradingNow])
+    return { badge: null, dueAt: autoRefreshDueAt, active: true, status: "自动刷新运行中" }
+  }, [autoRefreshSec, autoRefreshAnytime, autoRefreshDueAt, historyDate, page, tradingNow])
 
   const keyStateRef = useRef({
     page,
@@ -865,6 +903,7 @@ export default function App() {
     settingsSaving,
     pickOpen,
     analyzeOpen,
+    sidebarOpen,
     selectedCode,
     watchSelectedCode,
     filtered,
@@ -883,6 +922,7 @@ export default function App() {
     settingsSaving,
     pickOpen,
     analyzeOpen,
+    sidebarOpen,
     selectedCode,
     watchSelectedCode,
     filtered,
@@ -917,10 +957,16 @@ export default function App() {
         } else if (s.pickOpen) {
           setPickOpen(false)
         } else if (s.analyzeOpen) {
+          analyzeReqId.current += 1
+          analyzeAbortRef.current?.abort()
+          analyzeAbortRef.current = null
+          setAnalyzeLoading(false)
           setAnalyzeOpen(false)
         } else if (s.selectedCode || s.watchSelectedCode) {
           setSelectedCode(null)
           setWatchSelectedCode(null)
+        } else if (s.sidebarOpen && typeof window !== "undefined" && window.innerWidth <= 960) {
+          setSidebarOpen(false)
         }
         return
       }
@@ -1081,9 +1127,10 @@ export default function App() {
     if (cached) {
       setSnapshotBoard(next)
       setSnapshot(cached)
+      setSnapshotLoading(false)
     } else {
-      setSnapshotBoard(next)
       setSnapshot(EMPTY_SNAPSHOT)
+      setSnapshotLoading(true)
     }
     void loadSnapshot(next).catch((error) => showBanner(errorMessage(error, "加载快照失败"), "error"))
   }, [loadHistoryDate, loadSnapshot, showBanner])
@@ -1345,7 +1392,7 @@ export default function App() {
         path = window.prompt("HTML 导出文件名", path)
       }
       if (!path) return
-      const result = await exportSnapshot(format, path, currentBoard)
+      const result = await exportSnapshot(format, path, currentBoard, historyDateRef.current)
       if (mobile && isTauri()) {
         try {
           const { openPath } = await import("@tauri-apps/plugin-opener")
@@ -1488,6 +1535,10 @@ export default function App() {
       return
     }
     pickBusy.current = true
+    const reqId = ++pickReqId.current
+    pickAbortRef.current?.abort()
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null
+    pickAbortRef.current = controller
     setMenu(null)
     setPickSource(source)
     setPickOpen(true)
@@ -1495,20 +1546,48 @@ export default function App() {
     setPickError(null)
     setPickResult(null)
     try {
-      const result = await pickStocks(source)
-      if (unmountedRef.current) return
+      const result = await pickStocks(source, { signal: controller?.signal })
+      if (unmountedRef.current || reqId !== pickReqId.current) return
       setPickResult(result)
       setPickHistory(appendPickHistory(result))
       safeLog("info", "ui", `AI 选股完成 ${result.candidateCount} 只候选 → ${result.picks.length} 只`)
     } catch (error) {
-      if (unmountedRef.current) return
+      if (unmountedRef.current || reqId !== pickReqId.current) return
       const message = errorMessage(error, "AI 选股失败")
       setPickError(message)
       safeLog("error", "ui", `AI 选股失败: ${message}`)
     } finally {
-      pickBusy.current = false
-      if (!unmountedRef.current) setPickLoading(false)
+      if (reqId === pickReqId.current) {
+        pickBusy.current = false
+        pickAbortRef.current = null
+        if (!unmountedRef.current) setPickLoading(false)
+      }
     }
+  }
+
+  function handleCancelPick() {
+    pickReqId.current += 1
+    pickAbortRef.current?.abort()
+    pickAbortRef.current = null
+    pickBusy.current = false
+    setPickLoading(false)
+    setPickError("已取消本次 AI 选股")
+  }
+
+  function handleCancelAnalyze() {
+    analyzeReqId.current += 1
+    analyzeAbortRef.current?.abort()
+    analyzeAbortRef.current = null
+    setAnalyzeLoading(false)
+    setAnalyzeError("已取消本次分析")
+  }
+
+  function handleCloseAnalyze() {
+    analyzeReqId.current += 1
+    analyzeAbortRef.current?.abort()
+    analyzeAbortRef.current = null
+    setAnalyzeLoading(false)
+    setAnalyzeOpen(false)
   }
 
   function resolveAnalyzeScene(explicitScene?: BoardKind): BoardKind {
@@ -1533,6 +1612,9 @@ export default function App() {
       return
     }
     const reqId = ++analyzeReqId.current
+    analyzeAbortRef.current?.abort()
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null
+    analyzeAbortRef.current = controller
     setAnalyzeBoard(scene)
     setAnalyzeTitle(`${name || "未命名"} ${code}`.trim())
     setAnalyzeOpen(true)
@@ -1540,7 +1622,10 @@ export default function App() {
     setAnalyzeError(null)
     setAnalyzeResult(null)
     try {
-      const result = await analyzeStock({ code, name, facts: item, scene })
+      const result = await analyzeStock(
+        { code, name, facts: item, scene },
+        { signal: controller?.signal },
+      )
       if (reqId !== analyzeReqId.current) return
       setAnalyzeResult(result)
       setAnalyzeHistory(appendAnalyzeHistory({ code, name, scene, result }))
@@ -1552,6 +1637,7 @@ export default function App() {
       safeLog("error", "ui", `DeepSeek 分析失败: ${message}`)
     } finally {
       if (reqId === analyzeReqId.current) {
+        analyzeAbortRef.current = null
         setAnalyzeLoading(false)
       }
     }
@@ -1670,6 +1756,7 @@ export default function App() {
         aiHistoryCount={aiHistoryTotal}
         onOpenAiHistory={handleOpenAiHistoryBlank}
         autoRefreshBadge={autoRefreshState.badge}
+        autoRefreshDueAt={autoRefreshState.dueAt}
         autoRefreshActive={autoRefreshState.active}
         onPageChange={openPage}
         updatedAt={page === "watch" ? quoteUpdatedAt : activeSnapshot.updatedAt}
@@ -1743,6 +1830,7 @@ export default function App() {
               autoRefreshSec={autoRefreshSec}
               autoRefreshAnytime={autoRefreshAnytime}
               autoRefreshStatus={autoRefreshState.status}
+              autoRefreshDueAt={autoRefreshState.dueAt}
               showLogBar={logOpen}
               onChangeFilters={handleChangeFilters}
               onResetFilters={handleResetFilters}
@@ -1807,6 +1895,15 @@ export default function App() {
                         {filters.exactDay}{board === "lxsz" ? "天" : "板"} ✕
                       </button>
                     ) : null}
+                    {filters.minDays > 0 ? (
+                      <button
+                        type="button"
+                        className="active-pill"
+                        onClick={() => handleChangeFilters({ minDays: 0 })}
+                      >
+                        ≥ {filters.minDays}{board === "lxsz" ? "天" : "板"} ✕
+                      </button>
+                    ) : null}
                     {filters.todayPctMin === 0 ? (
                       <button
                         type="button"
@@ -1843,15 +1940,22 @@ export default function App() {
                         {filters.priceRange}元 ✕
                       </button>
                     ) : null}
-                    {activeMoreCount > 0 ? (
-                      <button
-                        type="button"
-                        className="active-pill"
-                        onClick={openMoreFilters}
-                      >
-                        高级量化 ({activeMoreCount})
-                      </button>
-                    ) : null}
+                    {(() => {
+                      const shownQuickMore =
+                        (filters.todayPctMin === 0 ? 1 : 0) +
+                        (filters.retailRange === "out" ? 1 : 0) +
+                        (filters.priceRange !== "all" ? 1 : 0)
+                      const extraMoreCount = Math.max(0, activeMoreCount - shownQuickMore)
+                      return extraMoreCount > 0 ? (
+                        <button
+                          type="button"
+                          className="active-pill"
+                          onClick={openMoreFilters}
+                        >
+                          高级量化 ({extraMoreCount})
+                        </button>
+                      ) : null
+                    })()}
                     {filtersActive ? (
                       <button type="button" className="reset-link-btn" onClick={handleResetFilters}>
                         重置
@@ -1921,7 +2025,7 @@ export default function App() {
                   viewMode={filters.viewMode}
                   rule={rule}
                   selectedCode={selectedCode}
-                  refreshing={refreshing || historyLoading}
+                  refreshing={refreshing || historyLoading || snapshotLoading}
                   onRefresh={handleLadderRefresh}
                   onReset={handleResetFilters}
                   onSelect={setSelectedCode}
@@ -2019,7 +2123,8 @@ export default function App() {
               result={analyzeResult}
               title={analyzeTitle}
               board={analyzeBoard}
-              onClose={() => setAnalyzeOpen(false)}
+              onClose={handleCloseAnalyze}
+              onCancel={handleCancelAnalyze}
               onRetry={() => {
                 const target = analyzeTarget.current
                 if (target) void handleAnalyze(target.item, target.scene)
@@ -2038,10 +2143,23 @@ export default function App() {
               source={pickSource}
               result={pickResult}
               onClose={() => setPickOpen(false)}
+              onCancel={handleCancelPick}
               onRetry={() => { if (pickSource) void handleStockPick(pickSource) }}
               onSettings={openPickSettings}
               isWatched={(code) => watchedCodes.has(code)}
               onAddWatch={openWatchFromPick}
+              onInspectStock={(code, item, scene) => {
+                setPickOpen(false)
+                if (pageRef.current !== scene) openPage(scene)
+                setSelectedCode(code)
+                if (!rowByCode.has(code) && item) {
+                  void handleAnalyze(item, scene)
+                }
+              }}
+              onAnalyzeStock={(item, scene) => {
+                setPickOpen(false)
+                void handleAnalyze(item, scene)
+              }}
             />
           </Suspense>
         </FeatureErrorBoundary>

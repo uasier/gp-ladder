@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef } from "react"
-import type { BoardKind, StockPickRequest, StockPickResult } from "../types"
+import { useEffect, useMemo, useRef, useState } from "react"
+import type { BoardKind, StockPickRequest, StockPickResult, StockRow } from "../types"
 import { resolveStockPickWatch, type ResolvedStockPickWatch } from "../stockPickWatch"
 import "./StockPickModal.css"
 
@@ -16,15 +16,32 @@ type Props = {
   source: StockPickRequest | null
   result: StockPickResult | null
   onClose: () => void
+  onCancel?: () => void
   onRetry: () => void
   onSettings: () => void
   isWatched?: (code: string) => boolean
   onAddWatch?: (resolved: ResolvedStockPickWatch) => void
+  onInspectStock?: (code: string, item: StockRow | null, scene: BoardKind) => void
+  onAnalyzeStock?: (item: StockRow, scene: BoardKind) => void
 }
 
-export function StockPickModal({ open, loading, error, source, result, onClose, onRetry, onSettings, isWatched, onAddWatch }: Props) {
+export function StockPickModal({ open, loading, error, source, result, onClose, onCancel, onRetry, onSettings, isWatched, onAddWatch, onInspectStock, onAnalyzeStock }: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const [elapsedSec, setElapsedSec] = useState(0)
+
+  useEffect(() => {
+    if (!open || !loading) {
+      setElapsedSec(0)
+      return
+    }
+    const started = Date.now()
+    setElapsedSec(0)
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - started) / 1000))
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [open, loading])
 
   useEffect(() => {
     if (!open) return
@@ -91,9 +108,16 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
             <span className="stock-pick-eyebrow">DeepSeek · 短线候选</span>
             <h2 id="stock-pick-title">AI 快速选股</h2>
           </div>
-          <button ref={closeButton} type="button" className="btn" onClick={onClose}>
-            {loading ? "收起" : "关闭"}
-          </button>
+          <div style={{ display: "flex", gap: 6 }}>
+            {loading && onCancel ? (
+              <button type="button" className="btn" onClick={onCancel}>
+                取消选股
+              </button>
+            ) : null}
+            <button ref={closeButton} type="button" className="btn" onClick={onClose}>
+              {loading ? "收起" : "关闭"}
+            </button>
+          </div>
         </header>
         <div className="stock-pick-context">
           <span>{BOARD_LABELS[scene]} · 本次筛选 {count} 只</span>
@@ -103,9 +127,9 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
           {loading ? (
             <div className="stock-pick-loading" role="status">
               <div className="an-loading-bar" />
-              <strong>正在比较 {count} 只候选股票…</strong>
+              <strong>正在比较 {count} 只候选股票…{elapsedSec > 0 ? ` (${elapsedSec}s)` : ""}</strong>
               <p>将选出最多 4 只，并说明入选理由与主要风险。</p>
-              <span>收起后可从工具箱查看进度。</span>
+              <span>收起后可从顶部「选股中…」重新打开查看进度。</span>
             </div>
           ) : error ? (
             <div className="stock-pick-error" role="alert">
@@ -121,16 +145,48 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
                 {resolvedPicks.map(({ pick, resolved }, index) => {
                   const added = resolved.ok && (isWatched?.(resolved.code) ?? false)
                   const identity = resolved.ok ? `${resolved.name} ${resolved.code} ${resolved.marketLabel}` : ""
+                  const sourceRow = source.rows.find((row) => (row["股票代码"] || "").trim() === pick.code) ?? null
                   return (
                     <article className="stock-pick-card" key={`${pick.code}-${index}`}>
                       <div className="stock-pick-card-heading">
                         <span className="stock-pick-rank">{String(index + 1).padStart(2, "0")}</span>
                         <div className="stock-pick-identity">
-                          <h3>{pick.name}</h3>
-                          <span>{pick.code}</span>
+                          {onInspectStock ? (
+                            <button
+                              type="button"
+                              style={{
+                                background: "none",
+                                border: 0,
+                                padding: 0,
+                                textAlign: "left",
+                                cursor: "pointer",
+                                color: "inherit",
+                              }}
+                              onClick={() => onInspectStock(pick.code, sourceRow, scene)}
+                              title="点击查看 K 线与标的详情"
+                            >
+                              <h3>{pick.name}</h3>
+                              <span>{pick.code}</span>
+                            </button>
+                          ) : (
+                            <>
+                              <h3>{pick.name}</h3>
+                              <span>{pick.code}</span>
+                            </>
+                          )}
                         </div>
                         <div className="stock-pick-side">
                           <div className="stock-pick-score"><strong>{pick.score}</strong><span>相对评分</span></div>
+                          {onAnalyzeStock && sourceRow ? (
+                            <button
+                              type="button"
+                              className="btn stock-pick-watch"
+                              onClick={() => onAnalyzeStock(sourceRow, scene)}
+                              title={`对 ${pick.name} 发起单股深度复盘`}
+                            >
+                              深度复盘
+                            </button>
+                          ) : null}
                           {onAddWatch ? (
                             resolved.ok ? (
                               <button

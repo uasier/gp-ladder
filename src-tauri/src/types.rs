@@ -57,4 +57,6 @@ pub struct ExportRequest {
     pub path: String,
     #[serde(default)]
     pub board: Option<String>,
+    #[serde(default)]
+    pub date: Option<String>,
 }

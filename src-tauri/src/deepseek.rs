@@ -457,8 +457,13 @@ impl RegexScore {
 }
 
 pub fn analyze_stock(settings: &AppSettings, req: AnalyzeRequest) -> Result<AnalyzeResult, String> {
+    let base = if settings.deepseek_base_url.trim().is_empty() {
+        DEFAULT_BASE_URL.to_string()
+    } else {
+        settings.deepseek_base_url.trim().trim_end_matches('/').to_string()
+    };
     let key = settings.deepseek_api_key.trim();
-    if key.is_empty() {
+    if key.is_empty() && !is_loopback_base_url(&base) {
         return Err("请先在设置中填写 DeepSeek API Key".into());
     }
     let code = req.code.trim().to_string();
@@ -470,11 +475,6 @@ pub fn analyze_stock(settings: &AppSettings, req: AnalyzeRequest) -> Result<Anal
         DEFAULT_MODEL.to_string()
     } else {
         settings.deepseek_model.trim().to_string()
-    };
-    let base = if settings.deepseek_base_url.trim().is_empty() {
-        DEFAULT_BASE_URL.to_string()
-    } else {
-        settings.deepseek_base_url.trim().trim_end_matches('/').to_string()
     };
 
     let (analysis_template, score_template) = match req.scene.trim().to_ascii_lowercase().as_str() {
@@ -525,7 +525,7 @@ pub fn analyze_stock(settings: &AppSettings, req: AnalyzeRequest) -> Result<Anal
     );
     let analysis = chat_completion(&base, key, &model, &analysis_user, Duration::from_secs(120))?;
     let score_user = fill_score_prompt(score_template, &name, &code, &analysis);
-    let score_raw = match chat_completion_with_system(
+    let score_raw = match chat_completion_json(
         &base,
         key,
         &model,
@@ -575,6 +575,51 @@ fn chat_completion(
     )
 }
 
+fn is_private_or_local_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                // CGNAT 100.64.0.0/10
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 0b0100_0000)
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // Unique local fc00::/7 & link-local fe80::/10
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6.to_ipv4_mapped().is_some_and(|v4| is_private_or_local_ip(std::net::IpAddr::V4(v4)))
+        }
+    }
+}
+
+pub(crate) fn is_loopback_base_url(base: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(base) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let h = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".localhost") {
+        return true;
+    }
+    h.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn allow_local_llm_in_web() -> bool {
+    std::env::var("GP_ALLOW_LOCAL_LLM")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+}
+
 pub(crate) fn validate_base_url(base: &str) -> Result<(), String> {
     if base.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
         return Err("DeepSeek Base URL 必须以 http:// 或 https:// 开头".into());
@@ -590,11 +635,30 @@ pub(crate) fn validate_base_url(base: &str) -> Result<(), String> {
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("DeepSeek Base URL 必须以 http:// 或 https:// 开头".into());
     }
-    if parsed.host_str().is_none_or(str::is_empty) {
-        return Err("DeepSeek Base URL 缺少主机名".into());
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("DeepSeek Base URL 不能包含凭据信息".into());
     }
+    let Some(raw_host) = parsed.host_str().filter(|h| !h.is_empty()) else {
+        return Err("DeepSeek Base URL 缺少主机名".into());
+    };
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err("DeepSeek Base URL 不能包含查询参数或片段".into());
+    }
+    let host = raw_host.trim_matches(['[', ']']).to_ascii_lowercase();
+    let is_local_host = host == "localhost" || host.ends_with(".localhost");
+    let ip_opt = host.parse::<std::net::IpAddr>().ok();
+    let is_private = is_local_host || ip_opt.is_some_and(is_private_or_local_ip);
+    // Web 模式下默认禁止指向内网/本机/云元数据 IP 与明文 HTTP，防 SSRF
+    if cfg!(feature = "web") && !allow_local_llm_in_web() {
+        if parsed.scheme() != "https" {
+            return Err("Web 模式下 API 接口地址必须使用 HTTPS（如需本地模型请设置 GP_ALLOW_LOCAL_LLM=1）".into());
+        }
+        if is_private {
+            return Err("Web 模式下禁止将 API 地址指向本机或内网地址".into());
+        }
+    } else if parsed.scheme() == "http" && !is_private {
+        // 桌面端仅允许本机/内网明文 HTTP（如 Ollama / LM Studio），公网必须 HTTPS
+        return Err("公网 API 接口地址请使用 HTTPS（仅本机/局域网模型允许 HTTP）".into());
     }
     Ok(())
 }
@@ -611,19 +675,51 @@ fn retry_delay_from_headers(response: &reqwest::blocking::Response) -> Duration 
     Duration::from_millis(1500)
 }
 
-#[derive(Serialize)]
-struct ChatMsg<'a> {
-    role: &'static str,
-    content: &'a str,
+pub(crate) fn is_reasoning_model(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    m.contains("reasoner")
+        || m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
+        || m.contains("qwq")
+        || m.ends_with("-r1")
+        || m.contains("-r1-")
 }
 
-#[derive(Serialize)]
-struct ChatBody<'a> {
-    model: &'a str,
-    messages: [ChatMsg<'a>; 2],
-    temperature: f32,
+fn build_chat_body(
+    model: &str,
+    system_content: &str,
+    user_content: &str,
+    json_mode: bool,
+) -> Value {
+    let reasoning = is_reasoning_model(model);
+    let messages = if reasoning {
+        // 部分推理模型不接受独立 system 角色或要求合入 user 提示
+        let combined = if system_content.trim().is_empty() {
+            user_content.to_string()
+        } else {
+            format!("{system_content}\n\n{user_content}")
+        };
+        json!([{"role": "user", "content": combined}])
+    } else {
+        json!([
+            {"role": "system", "content": system_content},
+            {"role": "user", "content": user_content}
+        ])
+    };
+    let mut obj = serde_json::Map::new();
+    obj.insert("model".into(), Value::String(model.to_string()));
+    obj.insert("messages".into(), messages);
+    if !reasoning {
+        obj.insert("temperature".into(), json!(0.2));
+        if json_mode {
+            obj.insert("response_format".into(), json!({ "type": "json_object" }));
+        }
+    }
+    Value::Object(obj)
 }
 
+#[allow(dead_code)]
 pub(crate) fn chat_completion_with_system(
     base: &str,
     api_key: &str,
@@ -632,40 +728,52 @@ pub(crate) fn chat_completion_with_system(
     user_content: &str,
     timeout: Duration,
 ) -> Result<String, String> {
+    chat_completion_inner(base, api_key, model, system_content, user_content, timeout, false)
+}
+
+pub(crate) fn chat_completion_json(
+    base: &str,
+    api_key: &str,
+    model: &str,
+    system_content: &str,
+    user_content: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    chat_completion_inner(base, api_key, model, system_content, user_content, timeout, true)
+}
+
+fn chat_completion_inner(
+    base: &str,
+    api_key: &str,
+    model: &str,
+    system_content: &str,
+    user_content: &str,
+    timeout: Duration,
+    mut json_mode: bool,
+) -> Result<String, String> {
     validate_base_url(base)?;
     let url = format!("{base}/chat/completions");
     let client = http::client(true)?;
-    let body = ChatBody {
-        model,
-        messages: [
-            ChatMsg {
-                role: "system",
-                content: system_content,
-            },
-            ChatMsg {
-                role: "user",
-                content: user_content,
-            },
-        ],
-        temperature: 0.2,
-    };
     let mut attempt = 0u8;
     loop {
         attempt += 1;
-        let send = client
+        let body = build_chat_body(model, system_content, user_content, json_mode);
+        let mut req = client
             .post(&url)
             .timeout(timeout)
-            .bearer_auth(api_key)
             .header("content-type", "application/json")
-            .json(&body)
-            .send();
+            .json(&body);
+        if !api_key.trim().is_empty() {
+            req = req.bearer_auth(api_key);
+        }
+        let send = req.send();
         let response = match send {
             Ok(resp) => resp,
             Err(err) if attempt < 2 && (err.is_timeout() || err.is_connect()) => {
                 std::thread::sleep(Duration::from_millis(1200));
                 continue;
             }
-            Err(err) => return Err(format!("请求 DeepSeek 失败: {}", err.without_url())),
+            Err(err) => return Err(format!("请求模型接口失败: {}", err.without_url())),
         };
         let status = response.status();
         let retryable = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504);
@@ -678,11 +786,16 @@ pub(crate) fn chat_completion_with_system(
         let bytes = http::read_bounded(response)?;
         if !status.is_success() {
             let text = String::from_utf8_lossy(&bytes);
+            // 兼容部分第三方 OpenAI 代理不支持 response_format: json_object 的情况
+            if status.as_u16() == 400 && json_mode && attempt < 2 && text.to_ascii_lowercase().contains("response_format") {
+                json_mode = false;
+                continue;
+            }
             return Err(format_api_error(status.as_u16(), &text));
         }
         let payload: Value =
-            serde_json::from_slice(&bytes).map_err(|e| format!("DeepSeek 返回不是 JSON: {e}"))?;
-        return extract_message_content(&payload).ok_or_else(|| "DeepSeek 未返回文本内容".into());
+            serde_json::from_slice(&bytes).map_err(|e| format!("模型接口返回不是 JSON: {e}"))?;
+        return extract_message_content(&payload).ok_or_else(|| "模型未返回文本内容".into());
     }
 }
 
@@ -707,7 +820,8 @@ fn format_api_error(status: u16, text: &str) -> String {
 fn extract_message_content(payload: &Value) -> Option<String> {
     let content = payload
         .pointer("/choices/0/message/content")
-        .or_else(|| payload.pointer("/choices/0/delta/content"))?;
+        .or_else(|| payload.pointer("/choices/0/delta/content"))
+        .or_else(|| payload.pointer("/choices/0/message/reasoning_content"))?;
     match content {
         Value::String(s) => {
             let t = s.trim();
@@ -738,16 +852,16 @@ fn extract_message_content(payload: &Value) -> Option<String> {
 }
 
 pub fn test_connection(api_key: &str, base_url: &str, model: &str) -> Result<String, String> {
-    let key = api_key.trim();
-    if key.is_empty() {
-        return Err("API Key 不能为空，请先填写 Key".into());
-    }
     let base = if base_url.trim().is_empty() {
         DEFAULT_BASE_URL
     } else {
         base_url.trim().trim_end_matches('/')
     };
     validate_base_url(base)?;
+    let key = api_key.trim();
+    if key.is_empty() && !is_loopback_base_url(base) {
+        return Err("API Key 不能为空，请先填写 Key".into());
+    }
     let m = if model.trim().is_empty() {
         DEFAULT_MODEL
     } else {
@@ -756,23 +870,27 @@ pub fn test_connection(api_key: &str, base_url: &str, model: &str) -> Result<Str
     let start = std::time::Instant::now();
     let url = format!("{base}/chat/completions");
     let client = http::client(true)?;
+    let max_tokens = if is_reasoning_model(m) { 64 } else { 8 };
     let body = json!({
         "model": m,
         "messages": [
             {"role": "user", "content": "ping"}
         ],
-        "max_tokens": 5
+        "max_tokens": max_tokens
     });
-    let res = client
+    let mut req = client
         .post(&url)
-        .timeout(Duration::from_secs(12))
-        .bearer_auth(key)
+        .timeout(Duration::from_secs(20))
         .header("content-type", "application/json")
-        .json(&body)
+        .json(&body);
+    if !key.is_empty() {
+        req = req.bearer_auth(key);
+    }
+    let response = req
         .send()
-        .map_err(|e| format!("请求失败: {}", e.without_url()))?;
-    let status = res.status();
-    let bytes = http::read_bounded(res)?;
+        .map_err(|e| format!("连接模型接口失败: {}", e.without_url()))?;
+    let status = response.status();
+    let bytes = http::read_bounded(response)?;
     let text = String::from_utf8_lossy(&bytes);
     if !status.is_success() {
         return Err(format_api_error(status.as_u16(), &text));
@@ -852,13 +970,29 @@ mod tests {
     #[test]
     fn validate_base_url_rejects_non_http() {
         assert!(validate_base_url("https://api.deepseek.com").is_ok());
-        assert!(validate_base_url("http://127.0.0.1:8080/v1").is_ok());
+        #[cfg(feature = "web")]
+        {
+            assert!(validate_base_url("http://127.0.0.1:8080/v1").is_err());
+            assert!(validate_base_url("http://169.254.169.254/latest").is_err());
+            assert!(validate_base_url("https://192.168.1.10/v1").is_err());
+        }
+        #[cfg(not(feature = "web"))]
+        {
+            assert!(validate_base_url("http://127.0.0.1:8080/v1").is_ok());
+            assert!(validate_base_url("http://api.deepseek.com").is_err());
+        }
         assert!(validate_base_url("ftp://example.com").is_err());
         assert!(validate_base_url("api.deepseek.com").is_err());
         assert!(validate_base_url("https://api.deepseek.com\nfoo").is_err());
         assert!(validate_base_url("https://api.deepseek.com?key=1").is_err());
         assert!(validate_base_url("https://api.deepseek.com#frag").is_err());
         assert!(validate_base_url("https:///v1").is_err());
+        assert!(is_reasoning_model("deepseek-reasoner"));
+        assert!(is_reasoning_model("o3-mini"));
+        assert!(!is_reasoning_model("deepseek-chat"));
+        assert!(is_loopback_base_url("http://127.0.0.1:11434/v1"));
+        assert!(is_loopback_base_url("http://localhost:11434/v1"));
+        assert!(!is_loopback_base_url("https://api.deepseek.com"));
     }
 
     #[test]

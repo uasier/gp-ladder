@@ -1,15 +1,18 @@
-# 下载官网部署与维护
+# 自托管镜像节点部署说明（可选）
 
-正式地址：<https://gp.uasier.com/>。服务器：`154.36.168.192`，部署根目录：`/opt/gp-website`。
+> 项目官方主页已迁移至 GitHub Pages：<https://uasier.github.io/gp-ladder/>（直连 GitHub Releases 下载）。
+> 本文档仅面向需要自建国内镜像缓存节点的运维场景，所有域名、IP 与宿主机路径均以占位符表示。
 
-官网缓存 `uasier/gp-ladder` 的公开 GitHub Releases 元数据和全部附件。用户从 `https://gp.uasier.com/downloads/<版本>/<文件名>` 下载，下载请求不重定向到 GitHub。
+示例域名：`https://mirror.example.com/`，示例服务器：`<YOUR_SERVER_IP>`，部署根目录：`/opt/gp-website`。
+
+镜像节点会缓存 `uasier/gp-ladder` 的公开 GitHub Releases 元数据和全部附件。用户从 `https://mirror.example.com/downloads/<版本>/<文件名>` 下载，下载请求不重定向到 GitHub。
 
 ## 服务与存储
 
 | 入口 | 用途 |
 | --- | --- |
-| 公网 80 | 现有 `clashx-subscription-nginx` 将本域名 308 跳转到 HTTPS |
-| 公网 443 | 现有 `shiban-sni` 按 SNI 将本域名转发至 40501 |
+| 公网 80 | 现有 `<HTTP_INGRESS_CONTAINER>` 将本域名 308 跳转到 HTTPS |
+| 公网 443 | 现有 `<SNI_INGRESS_CONTAINER>` 按 SNI 将本域名转发至 40501 |
 | `127.0.0.1:40501` | `gp-website-tls` 终止 TLS，并反向代理网站 |
 | `127.0.0.1:40500` | `gp-website` 提供页面、版本目录和缓存文件下载 |
 
@@ -41,7 +44,7 @@
 - 一轮同步的全部附件完成后才原子发布新目录。失败时保留上一份完整目录和已校验的文件，下一轮复用已成功下载的附件。
 - 内容按摘要存放，因此上游替换同名附件时，失败的同步不会覆盖当前提供的旧文件。
 - GitHub 暂时不可用时，已有目录和安装包照常提供，API 中 `stale` 为 `true`。
-- `/api/releases` 和 `/releases.json` 均返回服务器下载路径；页面和历史版本下载按钮均指向官网。GitHub Pages 静态镜像读取官网公开 API，回退清单也使用官网地址。
+- `/api/releases` 和 `/releases.json` 均返回镜像节点下载路径；需将 `site/index.html` 的 `data-releases-api` 设为 `./api/releases`（默认 GitHub Pages 静态主页直连 GitHub Releases，无需本服务）。
 - 下载支持 `GET`、`HEAD`、单段字节范围、`ETag` 与 `If-Range`，可断点续传；返回 `Content-Disposition: attachment`。
 - 两份版本目录都不可用时，页面禁用下载按钮并提示重试，不转到 GitHub 下载。首次启动无完整缓存时健康检查返回 503，预热完成后才应切换流量。
 
@@ -55,9 +58,9 @@ npx vitest run scripts/website-cache.test.ts scripts/site-releases.test.ts src/s
 GP_SITE_RELEASE=$(date -u +%Y%m%dT%H%M%SZ)
 COPYFILE_DISABLE=1 tar -czf "/tmp/gp-website-${GP_SITE_RELEASE}.tar.gz" \
   .site-dist site/releases.js deploy/website/*.mjs deploy/website/docker-compose.yml
-ssh root@154.36.168.192 "install -d -m 755 /opt/gp-website/releases/${GP_SITE_RELEASE}"
+ssh root@<YOUR_SERVER_IP> "install -d -m 755 /opt/gp-website/releases/${GP_SITE_RELEASE}"
 scp "/tmp/gp-website-${GP_SITE_RELEASE}.tar.gz" \
-  "root@154.36.168.192:/opt/gp-website/releases/${GP_SITE_RELEASE}/artifact.tar.gz"
+  "root@<YOUR_SERVER_IP>:/opt/gp-website/releases/${GP_SITE_RELEASE}/artifact.tar.gz"
 ```
 
 在服务器 `/opt/gp-website` 下设置 `release` 为上述部署时间，然后启动后台预热：
@@ -108,11 +111,11 @@ Docker 创建容器时会解析 `current`，切换符号链接后必须重建 `w
 ## 验证
 
 ```bash
-curl https://gp.uasier.com/healthz
-curl https://gp.uasier.com/api/releases
-curl -I https://gp.uasier.com/downloads/v0.2.5/gp-ladder_0.2.5_x64-setup.exe
+curl https://mirror.example.com/healthz
+curl https://mirror.example.com/api/releases
+curl -I https://mirror.example.com/downloads/v0.3.1/gp-ladder_0.3.1_x64-setup.exe
 curl -H 'Range: bytes=0-31' -o /tmp/gp-download-head \
-  https://gp.uasier.com/downloads/v0.2.5/gp-ladder_0.2.5_x64-setup.exe
+  https://mirror.example.com/downloads/v0.3.1/gp-ladder_0.3.1_x64-setup.exe
 ```
 
 健康检查应包含 `ok: true`、`assetsReady: true`，目录中的附件地址以 `/downloads/` 开头。下载响应应无 GitHub 重定向；Range 请求返回 206。可将实际下载文件的 SHA-256 与目录中的摘要比较。原先不存在的安装包仍显示“此版本未提供”。
@@ -121,11 +124,11 @@ curl -H 'Range: bytes=0-31' -o /tmp/gp-download-head \
 
 ## 证书和共享入口
 
-现有证书由 TrustAsia 签发，有效期至 **2027-01-17 09:59:59 UTC（北京时间 17:59:59）**，需手动续期。证书位于 `/opt/gp-website/tls/gp.uasier.com_bundle.crt`，私钥位于同目录的 `gp.uasier.com.key`。替换前保留旧文件，保持目录 700、文件 600，并执行：
+将 TLS 证书与私钥放置在 `/opt/gp-website/tls/` 下，保持目录 700、文件 600，替换证书后执行：
 
 ```bash
 docker exec gp-website-tls nginx -t
 docker exec gp-website-tls nginx -s reload
 ```
 
-共享入口配置是 `/opt/clashx-proxy/sni-nginx.conf` 和 `/opt/clashx-proxy/nginx.conf`。只有入口配置变更时才运行 `configure-ingress.py`；它会备份、验证并回滚失败修改。不要用旧的完整备份覆盖后来新增的其他域名配置。共享入口备份及 TLS 私钥不得入库或放进静态站点。仓库已忽略证书 ZIP、网站 TLS 目录和运行数据。
+可通过环境变量（`GP_MIRROR_DOMAIN`、`GP_INGRESS_DIR`、`GP_INGRESS_CONTAINERS`）运行 `configure-ingress.py` 接入既有 Nginx 入口；脚本会自动备份、验证并回滚失败修改。共享入口备份及 TLS 私钥不得入库或放进静态站点。

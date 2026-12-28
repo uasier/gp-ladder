@@ -287,6 +287,7 @@ async fn export_snapshot(
     format: String,
     path: String,
     board: Option<String>,
+    date: Option<String>,
 ) -> Result<types::ExportResult, String> {
     let cfg = settings.get()?;
     let refresh = Arc::clone(&state);
@@ -298,6 +299,11 @@ async fn export_snapshot(
         let dest = crate::export::safe_web_export_path(&dir, &path)?;
         #[cfg(not(mobile))]
         let dest = crate::export::join_export_path(&dir, &path)?;
+        if let Some(d) = date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let db_dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
+            let snap = market_db::snapshot_for_date(&db_dir, kind, d)?;
+            return crate::export::write_snapshot_file(&snap, &dest, &format);
+        }
         let snap = refresh::load_ladder(refresh.as_ref(), &cfg, kind);
         crate::export::write_snapshot_file(&snap, &dest, &format)
     })
@@ -393,11 +399,55 @@ async fn get_daily_quotes(date: String) -> Result<Arc<daily_quotes::DailyQuotes>
 }
 
 #[cfg(feature = "desktop")]
+const MAX_AI_CONCURRENCY: usize = 2;
+
+#[cfg(feature = "desktop")]
+struct DesktopAiSlots(Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(feature = "desktop")]
+struct DesktopAiPermit(Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(feature = "desktop")]
+impl Drop for DesktopAiPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+#[cfg(feature = "desktop")]
+impl DesktopAiSlots {
+    fn new() -> Self {
+        Self(Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+    }
+
+    fn try_acquire(&self) -> Option<DesktopAiPermit> {
+        use std::sync::atomic::Ordering;
+        let mut cur = self.0.load(Ordering::Acquire);
+        loop {
+            if cur >= MAX_AI_CONCURRENCY {
+                return None;
+            }
+            match self
+                .0
+                .compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Some(DesktopAiPermit(Arc::clone(&self.0))),
+                Err(next) => cur = next,
+            }
+        }
+    }
+}
+
+#[cfg(feature = "desktop")]
 #[tauri::command]
 async fn analyze_stock(
     settings: tauri::State<'_, Arc<SettingsState>>,
+    ai_slots: tauri::State<'_, DesktopAiSlots>,
     request: deepseek::AnalyzeRequest,
 ) -> Result<deepseek::AnalyzeResult, String> {
+    let _permit = ai_slots
+        .try_acquire()
+        .ok_or_else(|| "已有 AI 分析任务正在进行，请稍候".to_string())?;
     let cfg = settings.get()?;
     block_in(move || crate::deepseek::analyze_stock(&cfg, request)).await
 }
@@ -406,8 +456,12 @@ async fn analyze_stock(
 #[tauri::command]
 async fn pick_stocks(
     settings: tauri::State<'_, Arc<SettingsState>>,
+    ai_slots: tauri::State<'_, DesktopAiSlots>,
     request: stock_pick::StockPickRequest,
 ) -> Result<stock_pick::StockPickResult, String> {
+    let _permit = ai_slots
+        .try_acquire()
+        .ok_or_else(|| "已有 AI 选股或分析任务正在进行，请稍候".to_string())?;
     let cfg = settings.get()?;
     block_in(move || stock_pick::pick_stocks(&cfg, request)).await
 }
@@ -415,16 +469,25 @@ async fn pick_stocks(
 #[cfg(feature = "desktop")]
 #[tauri::command]
 async fn test_deepseek_connection(
+    settings: tauri::State<'_, Arc<SettingsState>>,
     api_key: String,
     base_url: Option<String>,
     model: Option<String>,
 ) -> Result<String, String> {
+    let cfg = settings.get()?;
+    let effective_key = if api_key.trim().is_empty() {
+        cfg.deepseek_api_key.clone()
+    } else {
+        api_key
+    };
+    let effective_base = base_url
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cfg.deepseek_base_url.clone());
+    let effective_model = model
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cfg.deepseek_model.clone());
     block_in(move || {
-        crate::deepseek::test_connection(
-            &api_key,
-            base_url.as_deref().unwrap_or(""),
-            model.as_deref().unwrap_or(""),
-        )
+        crate::deepseek::test_connection(&effective_key, &effective_base, &effective_model)
     })
     .await
 }
@@ -552,6 +615,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(refresh_state)
+        .manage(DesktopAiSlots::new())
         .setup(|app| {
             let log_dir = app
                 .path()

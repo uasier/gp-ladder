@@ -1,7 +1,8 @@
 //! Compare every filtered candidate, then validate the model's shortlist against its input.
 use crate::board::BoardKind;
 use crate::deepseek::{
-    chat_completion_with_system, extract_json_object_matching, DEFAULT_BASE_URL, DEFAULT_MODEL,
+    chat_completion_json, extract_json_object_matching, is_loopback_base_url, DEFAULT_BASE_URL,
+    DEFAULT_MODEL,
 };
 use crate::format::now_stamp;
 use crate::settings::AppSettings;
@@ -38,8 +39,8 @@ const FIELDS: &[&str] = &[
     "今日换手率",
     "量比",
     "成交额",
-    "行情时间",
     "市盈率",
+    "总市值",
     "散户指数",
     "散户净额",
     "连板天数",
@@ -340,19 +341,19 @@ pub fn pick_stocks(
 ) -> Result<StockPickResult, String> {
     let rows = prepare_candidates(&request.rows)?;
     let candidate_count = rows.len();
+    let base = if settings.deepseek_base_url.trim().is_empty() {
+        DEFAULT_BASE_URL
+    } else {
+        settings.deepseek_base_url.trim().trim_end_matches('/')
+    };
     let key = settings.deepseek_api_key.trim();
-    if key.is_empty() {
+    if key.is_empty() && !is_loopback_base_url(base) {
         return Err("请先在设置中填写 DeepSeek API Key".into());
     }
     let model = if settings.deepseek_model.trim().is_empty() {
         DEFAULT_MODEL
     } else {
         settings.deepseek_model.trim()
-    };
-    let base = if settings.deepseek_base_url.trim().is_empty() {
-        DEFAULT_BASE_URL
-    } else {
-        settings.deepseek_base_url.trim().trim_end_matches('/')
     };
     let template = if settings.stock_pick_prompt.trim().is_empty() {
         DEFAULT_STOCK_PICK_PROMPT
@@ -373,7 +374,7 @@ pub fn pick_stocks(
         let prompt = fill_prompt(template, &request, group);
         let mut last_err = String::new();
         for attempt in 0..2 {
-            let response = chat_completion_with_system(
+            let response = chat_completion_json(
                 base,
                 key,
                 model,

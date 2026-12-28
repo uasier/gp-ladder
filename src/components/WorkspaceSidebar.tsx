@@ -10,6 +10,7 @@ import {
   type AutoRefreshInterval,
 } from "../tradingClock"
 import type { BoardKind, FilterState, HighlightRule, Snapshot } from "../types"
+import { AutoRefreshText } from "./AutoRefreshText"
 import { RelativeTime } from "./RelativeTime"
 
 type Props = {
@@ -28,6 +29,7 @@ type Props = {
   autoRefreshSec: AutoRefreshInterval
   autoRefreshAnytime: boolean
   autoRefreshStatus: string
+  autoRefreshDueAt?: number | null
   showLogBar: boolean
   onChangeFilters: (patch: Partial<FilterState>) => void
   onResetFilters: () => void
@@ -74,6 +76,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
   autoRefreshSec,
   autoRefreshAnytime,
   autoRefreshStatus,
+  autoRefreshDueAt = null,
   showLogBar,
   onChangeFilters,
   onResetFilters,
@@ -394,7 +397,9 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
         <section className="ws-section ws-section-foot">
           <div className="ws-sec-head">
             <span>定时刷新</span>
-            <span className="ws-sec-meta font-mono">{autoRefreshStatus}</span>
+            <span className="ws-sec-meta font-mono">
+              <AutoRefreshText dueAt={autoRefreshDueAt} fallback={autoRefreshStatus} prefix="下次刷新 " />
+            </span>
           </div>
           <div className="ws-seg-4" role="group" aria-label="自动刷新间隔">
             {AUTO_REFRESH_OPTIONS.map((sec) => (

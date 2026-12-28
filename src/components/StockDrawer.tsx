@@ -200,8 +200,8 @@ export function StockDrawer({
             </div>
           </div>
 
-          {/* 45 日 SVG K 线迷你图置顶展示 */}
-          <StockKlineCard code={code} />
+          {/* 可切周期 20/45/90 日 SVG K 线迷你图 + 自选参考线 */}
+          <StockKlineCard code={code} watchEntry={watchEntry} />
 
           {/* 自选记录卡 */}
           {watchEntry ? (

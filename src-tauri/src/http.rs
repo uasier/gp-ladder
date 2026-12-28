@@ -170,19 +170,37 @@ pub fn get_json(
     trust_env: bool,
 ) -> Result<serde_json::Value, String> {
     let http_client = client(trust_env)?;
-    let response = http_client
-        .get(url)
-        .timeout(timeout)
-        .query(query)
-        .headers(header_map(headers)?)
-        .send()
-        .map_err(|e| format!("请求失败: {}", e.without_url()))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("HTTP {status}"));
+    let hdrs = header_map(headers)?;
+    let mut attempt = 0u8;
+    loop {
+        attempt += 1;
+        let send = http_client
+            .get(url)
+            .timeout(timeout)
+            .query(query)
+            .headers(hdrs.clone())
+            .send();
+        let response = match send {
+            Ok(resp) => resp,
+            Err(err) if attempt < 2 && (err.is_timeout() || err.is_connect()) => {
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            Err(err) => return Err(format!("请求失败: {}", err.without_url())),
+        };
+        let status = response.status();
+        let retryable = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504);
+        if retryable && attempt < 2 {
+            drop(response);
+            std::thread::sleep(Duration::from_millis(300));
+            continue;
+        }
+        if !status.is_success() {
+            return Err(format!("HTTP {status}"));
+        }
+        let bytes = read_bounded(response)?;
+        return serde_json::from_slice(&bytes).map_err(|e| format!("解析 JSON 失败: {e}"));
     }
-    let bytes = read_bounded(response)?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("解析 JSON 失败: {e}"))
 }
 
 #[cfg(test)]

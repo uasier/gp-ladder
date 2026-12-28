@@ -54,9 +54,10 @@
 .settings-tabs {
   display: flex;
   gap: 6px;
-  padding: 0 0 14px;
+  padding: 12px 20px;
   border-bottom: 1px solid var(--border);
-  margin-bottom: 14px;
+  margin-bottom: 0;
+  background: var(--surface-subtle);
 }
 .settings-tabs button {
   background: var(--surface-input);
@@ -80,7 +81,7 @@
   color: #ffffff;
   border-color: var(--accent);
   background: var(--accent);
-  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.25);
+  box-shadow: 0 2px 8px var(--accent-bg);
   font-weight: 600;
 }
 
@@ -233,9 +234,9 @@
 }
 
 .badge-lxsz {
-  background: rgba(99, 102, 241, 0.12);
-  color: var(--accent);
-  border: 1px solid rgba(99, 102, 241, 0.25);
+  background: var(--accent-bg);
+  color: var(--accent-light);
+  border: 1px solid var(--accent-border);
 }
 .badge-zt {
   background: rgba(239, 68, 68, 0.12);
@@ -301,11 +302,11 @@
   width: 48px;
   height: 48px;
   border-radius: var(--radius-md, 12px);
-  background: linear-gradient(135deg, #6366f1, #ec4899);
+  background: var(--accent);
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
+  box-shadow: 0 4px 14px var(--accent-bg);
 }
 .about-badge svg {
   width: 24px;

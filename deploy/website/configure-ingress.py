@@ -1,8 +1,9 @@
-"""Run on the authorized server after the website's TLS upstream is healthy.
+"""Run on an authorized self-hosted server after the mirror's TLS upstream is healthy.
 
-Extends the existing shared Nginx ingress in place (its configs are bind-mounted).
-Preserves the current default routes. Saves private backups, tests both configs,
-and rolls both files back if validation or reload fails.
+Extends an existing shared Nginx ingress in place. Configure via env vars:
+  GP_MIRROR_DOMAIN       e.g. mirror.example.com (required)
+  GP_INGRESS_DIR         directory containing sni-nginx.conf and nginx.conf
+  GP_INGRESS_CONTAINERS  comma-separated Docker container names to test/reload
 """
 from pathlib import Path
 from datetime import datetime, timezone
@@ -10,38 +11,47 @@ import os
 import re
 import subprocess
 
-DOMAIN_RE = re.compile(r'(?<![A-Za-z0-9.-])gp\.uasier\.com(?![A-Za-z0-9.-])')
+DOMAIN = os.environ.get('GP_MIRROR_DOMAIN', '').strip()
+if not DOMAIN or not re.fullmatch(r'[A-Za-z0-9.-]+', DOMAIN):
+    raise RuntimeError('Set GP_MIRROR_DOMAIN to a valid hostname before running')
 
-sni_path = Path('/opt/clashx-proxy/sni-nginx.conf')
-http_path = Path('/opt/clashx-proxy/nginx.conf')
+INGRESS_DIR = Path(os.environ.get('GP_INGRESS_DIR', '/opt/edge-proxy'))
+CONTAINERS = [
+    c.strip()
+    for c in os.environ.get('GP_INGRESS_CONTAINERS', 'edge-sni,edge-http').split(',')
+    if c.strip()
+]
+DOMAIN_RE = re.compile(rf'(?<![A-Za-z0-9.-]){re.escape(DOMAIN)}(?![A-Za-z0-9.-])')
+
+sni_path = INGRESS_DIR / 'sni-nginx.conf'
+http_path = INGRESS_DIR / 'nginx.conf'
 originals = {
     sni_path: sni_path.read_text(encoding='utf-8'),
     http_path: http_path.read_text(encoding='utf-8'),
 }
 sni, http = originals[sni_path], originals[http_path]
 
-sni_line = '    gp.uasier.com 127.0.0.1:40501;'
+sni_line = f'    {DOMAIN} 127.0.0.1:40501;'
 if not DOMAIN_RE.search(sni):
     anchor = '  map $ssl_preread_server_name $sni_upstream {\n'
     if sni.count(anchor) != 1:
         raise RuntimeError('Unexpected SNI map; no files changed')
     sni = sni.replace(anchor, anchor + sni_line + '\n', 1)
 elif sni_line not in sni:
-    raise RuntimeError('A different gp.uasier.com SNI route already exists; no files changed')
+    raise RuntimeError(f'A different {DOMAIN} SNI route already exists; no files changed')
 
 marker = '  # BEGIN gp-website\n'
-http_block = '''  # BEGIN gp-website
-  server {
+http_block = f'''  # BEGIN gp-website
+  server {{
     listen 80;
-    server_name gp.uasier.com;
-    return 308 https://gp.uasier.com$request_uri;
-  }
+    server_name {DOMAIN};
+    return 308 https://{DOMAIN}$request_uri;
+  }}
   # END gp-website
 '''
 if marker not in http:
     if DOMAIN_RE.search(http) or not http.endswith('\n}\n'):
         raise RuntimeError('Unexpected HTTP config or existing domain; no files changed')
-    # Append after existing virtual hosts so the original default server stays first.
     http = http[:-2] + '\n' + http_block + '}\n'
 elif http_block not in http:
     raise RuntimeError('A different website HTTP route exists; no files changed')
@@ -61,10 +71,9 @@ for path, content in originals.items():
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
         f.write(content)
 
-containers = ['shiban-sni', 'clashx-subscription-nginx']
 def nginx(args, continue_on_error=False):
     errors = []
-    for container in containers:
+    for container in CONTAINERS:
         try:
             subprocess.run(['docker', 'exec', container, 'nginx', *args], check=True, timeout=15)
         except Exception as exc:
