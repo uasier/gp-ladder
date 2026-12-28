@@ -5,6 +5,7 @@ import {
   normalizeReleases,
   renderNotes,
   sizeLabel,
+  usesLocalDownloads,
 } from "../site/releases.js";
 
 const asset = (tag: string, name: string) => ({
@@ -132,6 +133,33 @@ describe("download version catalog", () => {
     expect(() =>
       normalizeReleases({ message: "API rate limit exceeded" }),
     ).toThrow();
+  });
+  it("detects whether a release manifest uses local mirror paths or direct GitHub URLs", () => {
+    const githubPayload = {
+      latest: "v0.3.1",
+      releases: [
+        release("v0.3.1", {
+          assets: [asset("v0.3.1", "gp-ladder_0.3.1_aarch64.dmg")],
+        }),
+      ],
+    };
+    const localPayload = {
+      latest: "v0.3.1",
+      releases: [
+        release("v0.3.1", {
+          assets: [
+            {
+              ...asset("v0.3.1", "gp-ladder_0.3.1_aarch64.dmg"),
+              browser_download_url: "/downloads/v0.3.1/gp-ladder_0.3.1_aarch64.dmg",
+            },
+          ],
+        }),
+      ],
+    };
+    expect(usesLocalDownloads(githubPayload)).toBe(false);
+    expect(usesLocalDownloads([release("v0.3.1")])).toBe(false);
+    expect(usesLocalDownloads(localPayload)).toBe(true);
+    expect(usesLocalDownloads({ localDownloads: true, releases: [] })).toBe(true);
   });
 });
 

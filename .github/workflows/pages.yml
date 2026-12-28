@@ -1,6 +1,6 @@
 name: Pages
 
-# 把静态产品页发到 GitHub Pages，供搜索引擎抓取。
+# 把静态项目主页构建并发布到 GitHub Pages（推送主干或发布新 Release 时自动刷新）。
 on:
   push:
     branches: [main]
@@ -14,7 +14,11 @@ on:
       - "public/robots.txt"
       - "public/sitemap.xml"
       - "public/manifest.webmanifest"
+      - "scripts/build-site.mjs"
+      - "scripts/sync-releases.mjs"
       - ".github/workflows/pages.yml"
+  release:
+    types: [published, edited, deleted]
   workflow_dispatch:
 
 permissions:
@@ -36,21 +40,29 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'release' && 'main' || github.ref }}
 
-      - name: Assemble site
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Sync GitHub Releases
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/sync-releases.mjs --out site/releases.json
+
+      - name: Build site
         run: |
           set -euo pipefail
-          mkdir -p _site/screenshots
-          cp -R site/. _site/
-          cp public/og.png public/app-icon.png public/favicon.png public/apple-touch-icon.png _site/
-          cp public/robots.txt public/sitemap.xml public/manifest.webmanifest _site/
-          cp docs/screenshots/*.jpg _site/screenshots/
-          rel_hash="$(sha256sum _site/releases.js | cut -c1-12)"
-          sed -i "s|\"./releases.js\"|\"./releases.js?v=${rel_hash}\"|g" _site/app.js
-          css_hash="$(sha256sum _site/styles.css | cut -c1-12)"
-          js_hash="$(sha256sum _site/app.js | cut -c1-12)"
-          sed -i "s|./styles.css\"|./styles.css?v=${css_hash}\"|g" _site/index.html
-          sed -i "s|./app.js\"|./app.js?v=${js_hash}\"|g" _site/index.html
+          npm run site:build
+          rm -f .site-dist/*.gz .site-dist/*.br
+          touch .site-dist/.nojekyll
 
       - name: Setup Pages
         uses: actions/configure-pages@v6
@@ -58,7 +70,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5
         with:
-          path: _site
+          path: .site-dist
 
       - name: Deploy
         id: deployment

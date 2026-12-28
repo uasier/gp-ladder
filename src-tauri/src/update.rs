@@ -440,6 +440,7 @@ pub fn check_update(force: bool) -> Result<UpdateCheck, String> {
 pub fn is_allowed_release_host(host: &str) -> bool {
     let h = host.to_ascii_lowercase();
     h == "github.com"
+        || h == "uasier.github.io"
         || h == "gp.uasier.com"
         || h.ends_with(".githubusercontent.com")
 }
@@ -808,6 +809,7 @@ mod tests {
 
         assert!(validate_release_url("https://github.com/uasier/gp-ladder/releases/download/v0.2.12/a.dmg").is_ok());
         assert!(validate_release_url("https://objects.githubusercontent.com/github-production-release-asset/a.dmg").is_ok());
+        assert!(validate_release_url("https://uasier.github.io/gp-ladder/").is_ok());
         assert!(validate_release_url("https://gp.uasier.com/downloads/v0.2.12/a.dmg").is_ok());
         assert!(validate_release_url("http://github.com/uasier/gp-ladder/releases/download/v0.2.12/a.dmg").is_err());
         assert!(validate_release_url("https://evil.example.com/a.dmg").is_err());

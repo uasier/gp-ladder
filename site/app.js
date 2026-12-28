@@ -1,6 +1,7 @@
 import {
   PLATFORMS,
-  DOWNLOAD_ORIGIN,
+  GITHUB_RELEASES_API,
+  usesLocalDownloads,
   normalizeReleases,
   latestStable,
   assetFor,
@@ -11,13 +12,22 @@ import {
 
 const $ = (selector) => document.querySelector(selector);
 const shots = [
-  { title: "连涨天梯", cap: "按连涨天数分档，把市场梯队展开来看。" },
-  { title: "涨停天梯", cap: "按连板高度排列，观察涨停梯队的变化。" },
+  {
+    title: "连涨天梯",
+    cap: "三栏沉浸式工作台，按连涨天数分档，右侧分屏直看 45 日前复权 K 线与筹码。",
+  },
+  {
+    title: "涨停天梯",
+    cap: "按连板高度排列，清晰标注首封时间、炸板次数与板块热度。",
+  },
   {
     title: "昨日涨停",
-    cap: "跟踪昨日涨停、今日竞价后红盘且涨幅 2%–8% 的标的。",
+    cap: "跟踪昨日涨停、今日竞价后红盘且涨幅 2%–8% 的标的，支持条件组合筛选。",
   },
-  { title: "短线分析", cap: "结合量价、动能与风险，多一个整理思路的视角。" },
+  {
+    title: "短线分析",
+    cap: "DeepSeek 结合量价、动能与风险给出 0–100 短线评分，并沉淀复盘档案。",
+  },
 ];
 
 const tablist = $("#showcase-tabs");
@@ -146,9 +156,7 @@ const dateLabel = (value) => {
   return Number.isNaN(date.getTime()) ? "" : shanghaiDateFmt.format(date);
 };
 
-const downloadOrigin = location.hostname.endsWith(".github.io")
-  ? DOWNLOAD_ORIGIN
-  : location.origin;
+const resolveDownloadHref = (url) => new URL(url, location.origin).href;
 
 function selectRelease(tag) {
   const release = releaseByTag.get(tag);
@@ -161,7 +169,7 @@ function selectRelease(tag) {
   for (const { platform: p, link, filename, meta } of platformEls) {
     const asset = assetFor(release, p.id);
     if (asset) {
-      link.href = new URL(asset.browser_download_url, downloadOrigin).href;
+      link.href = resolveDownloadHref(asset.browser_download_url);
       link.removeAttribute("aria-disabled");
       link.removeAttribute("tabindex");
       link.setAttribute(
@@ -193,7 +201,7 @@ function renderHistoryItemContent(release) {
   const downloads = PLATFORMS.map((p) => {
     const asset = assetFor(release, p.id);
     return asset
-      ? `<a href="${esc(new URL(asset.browser_download_url, downloadOrigin).href)}" aria-label="下载 ${esc(release.tag_name)} ${esc(p.label)}" title="${esc(asset.name)}"><span>${esc(p.label)}</span><small>${esc(sizeLabel(asset.size))} ↓</small></a>`
+      ? `<a href="${esc(resolveDownloadHref(asset.browser_download_url))}" aria-label="下载 ${esc(release.tag_name)} ${esc(p.label)}" title="${esc(asset.name)}"><span>${esc(p.label)}</span><small>${esc(sizeLabel(asset.size))} ↓</small></a>`
       : `<span class="history-missing">${esc(p.label)} · 未提供</span>`;
   }).join("");
   return `<div class="history-notes">${renderNotes(release.body)}</div><div class="history-assets">${downloads}<a class="release-link" href="${esc(release.html_url)}" target="_blank" rel="noopener noreferrer">完整发布说明 ↗</a></div>`;
@@ -261,18 +269,30 @@ async function loadReleases() {
   loadingReleases = true;
   selector.setAttribute("aria-busy", "true");
   const isGithubPages = location.hostname.endsWith(".github.io");
-  const sources = [
-    isGithubPages ? `${DOWNLOAD_ORIGIN}/api/releases` : document.body.dataset.releasesApi,
-    "./releases.json",
-  ].filter(Boolean);
+  const configuredApi = document.body.dataset.releasesApi || "./releases.json";
+  const sources = [];
+  const pushSource = (url, kind) => {
+    if (url && !sources.some((item) => item.url === url)) {
+      sources.push({ url, kind });
+    }
+  };
+  if (isGithubPages || configuredApi.endsWith(".json")) {
+    pushSource("./releases.json", "static");
+    pushSource(GITHUB_RELEASES_API, "github");
+  } else {
+    pushSource(configuredApi, "mirror");
+    pushSource("./releases.json", "static");
+    pushSource(GITHUB_RELEASES_API, "github");
+  }
   try {
     for (const [index, source] of sources.entries()) {
       try {
-        const payload = await fetchJson(source);
-        releases = normalizeReleases(payload, { localDownloads: true });
+        const payload = await fetchJson(source.url);
+        const localDownloads = usesLocalDownloads(payload);
+        releases = normalizeReleases(payload, { localDownloads });
         if (!releases.length) throw new Error("No published releases");
         releaseByTag = new Map(releases.map((row) => [row.tag_name, row]));
-        latest = latestStable(releases, payload.latest);
+        latest = latestStable(releases, payload?.latest);
         const selected = latest || releases[0];
         selector.innerHTML = releases
           .map(
@@ -287,14 +307,15 @@ async function loadReleases() {
           : `${selected.tag_name} · 预览版`;
         selectRelease(selected.tag_name);
         renderHistory();
-        const cached = index > 0 || payload.stale;
-        status.classList.toggle("is-warning", Boolean(cached));
-        status.textContent = cached
-          ? `显示已缓存的版本${payload.updatedAt ? `（${dateLabel(payload.updatedAt)}）` : ""}。安装包由官网服务器提供。`
+        const usedFallback = index > 0 && source.kind === "static";
+        const isStale = Boolean(payload?.stale);
+        status.classList.toggle("is-warning", usedFallback || isStale);
+        status.textContent = usedFallback || isStale
+          ? `显示已缓存的版本${payload?.updatedAt ? `（${dateLabel(payload.updatedAt)}）` : ""}。安装包由 ${localDownloads ? "官网服务器" : "GitHub Releases"} 提供。`
           : "";
         return;
       } catch (error) {
-        if (!isGithubPages && index === 0 && error?.status === 503) break;
+        if (source.kind === "mirror" && error?.status === 503) break;
       }
     }
     selector.innerHTML = "<option>版本列表暂不可用</option>";

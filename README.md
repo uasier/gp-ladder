@@ -8,7 +8,7 @@
 
 Tonghuashun consecutive-gain rankings, East Money limit-up boards, and yesterday’s limit-up watchlist — a local A-share desktop / Android app.
 
-安装包见 [下载官网](https://gp.uasier.com/#download) 或 [GitHub Releases](https://github.com/uasier/gp-ladder/releases)。官网：[gp.uasier.com](https://gp.uasier.com/)
+安装包见 [项目主页](https://uasier.github.io/gp-ladder/#download) 或 [GitHub Releases](https://github.com/uasier/gp-ladder/releases)。项目主页：[uasier.github.io/gp-ladder](https://uasier.github.io/gp-ladder/)
 
 抓取在软件内部完成，不依赖本机 Python、uv 或仓库脚本。打开只读本地快照；点击「刷新实时数据」才会联网。
 
@@ -150,11 +150,11 @@ npm run server
 └── README.md
 ```
 
-## 下载官网
+## 项目主页（GitHub Pages）
 
-官网地址：<https://gp.uasier.com/>。提供 macOS、Windows、Android 安装包、历史版本、更新说明和安装帮助。服务器会缓存 GitHub Releases 的版本元数据和附件，页面下载直接从官网服务器提供；尚未发布的应用功能不会自动成为可下载安装包的一部分。
+项目主页地址：<https://uasier.github.io/gp-ladder/>。通过 GitHub Actions 自动部署至 GitHub Pages，并在每次发布新版本时自动同步 GitHub Releases 清单；页面提供 macOS、Windows、Android 安装包直连下载、历史版本、更新说明、界面预览和安装帮助。
 
-运行 `npm run site:build` 生成 `.site-dist/` 静态产物，不编译桌面安装包。服务器部署、端口、证书更新与回滚见 [官网部署说明](deploy/website/README.md)。GitHub Pages 保留为静态镜像，规范地址指向新官网。
+运行 `npm run site:build` 可在本地生成 `.site-dist/` 静态产物（运行 `node scripts/sync-releases.mjs` 可手动同步 `site/releases.json`）。如需自建国内镜像缓存节点，部署说明见 [自托管部署说明](deploy/website/README.md)。
 
 ## 发布
 

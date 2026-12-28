@@ -16,7 +16,7 @@
     <meta name="robots" content="index,follow" />
     <meta name="application-name" content="连涨天梯" />
     <meta name="theme-color" content="#0b0f17" />
-    <link rel="canonical" href="https://gp.uasier.com/" />
+    <link rel="canonical" href="https://uasier.github.io/gp-ladder/" />
     <link rel="icon" type="image/png" sizes="32x32" href="./favicon.png" />
     <link rel="icon" type="image/png" href="./app-icon.png" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
@@ -31,8 +31,8 @@
       property="og:description"
       content="开源、免费、本地优先的 A 股行情工作台。支持 macOS、Windows 和 Android，下载最新版或历史版本。"
     />
-    <meta property="og:url" content="https://gp.uasier.com/" />
-    <meta property="og:image" content="https://gp.uasier.com/og.png" />
+    <meta property="og:url" content="https://uasier.github.io/gp-ladder/" />
+    <meta property="og:image" content="https://uasier.github.io/gp-ladder/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta
@@ -45,7 +45,7 @@
       name="twitter:description"
       content="三个榜单，一个工作台。免费下载 macOS、Windows、Android 版。"
     />
-    <meta name="twitter:image" content="https://gp.uasier.com/og.png" />
+    <meta name="twitter:image" content="https://uasier.github.io/gp-ladder/og.png" />
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -57,8 +57,8 @@
             "applicationCategory": "FinanceApplication",
             "operatingSystem": "macOS, Windows, Android",
             "inLanguage": "zh-CN",
-            "url": "https://gp.uasier.com/",
-            "downloadUrl": "https://gp.uasier.com/#download",
+            "url": "https://uasier.github.io/gp-ladder/",
+            "downloadUrl": "https://uasier.github.io/gp-ladder/#download",
             "offers": {
               "@type": "Offer",
               "price": "0",
@@ -73,7 +73,7 @@
           {
             "@type": "WebSite",
             "name": "连涨天梯",
-            "url": "https://gp.uasier.com/",
+            "url": "https://uasier.github.io/gp-ladder/",
             "inLanguage": "zh-CN"
           },
           {
@@ -108,7 +108,7 @@
                 "name": "如何下载连涨天梯？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "在官网下载区选择版本与系统，下载 macOS DMG、Windows 安装包或 Android APK。安装包由官网服务器提供，应用内「设置 → 关于」也可检查更新。"
+                  "text": "在项目主页下载区选择版本与系统，下载 macOS DMG、Windows 安装包或 Android APK。安装包直连 GitHub Releases 提供，应用内「设置 → 关于」也可检查更新。"
                 }
               },
               {
@@ -126,7 +126,7 @@
     </script>
   </head>
   <body
-    data-releases-api="./api/releases"
+    data-releases-api="./releases.json"
   >
     <svg
       class="icon-defs"
@@ -365,7 +365,7 @@
               <img
                 src="screenshots/analysis.jpg"
                 width="2000"
-                height="1200"
+                height="1156"
                 loading="lazy"
                 decoding="async"
                 alt="DeepSeek 短线分析：个股动能、量价与 0 到 100 短线评分"
@@ -374,7 +374,7 @@
           </div>
         </div>
         <div class="preview-caption">
-          <p id="showcase-cap">按连涨天数分档，把市场梯队展开来看。</p>
+          <p id="showcase-cap">三栏沉浸式工作台，按连涨天数分档，右侧分屏直看 45 日前复权 K 线与筹码。</p>
           <span>界面示意，非实时行情</span>
         </div>
         <div class="product-facts">
@@ -404,24 +404,24 @@
             </div>
             <h3>三个榜单，连起市场脉络</h3>
             <p>
-              连涨看持续性，涨停看梯队，昨涨看延续。切换视角，保留你的筛选习惯。
+              连涨看持续性，涨停看梯队，昨涨看延续。全新三栏分屏支持 45 日前复权 K 线、板块热度透视与历史回溯复盘。
             </p>
             <div class="board-stack">
               <div>
                 <span class="board-number">01</span><strong>连涨天梯</strong
-                ><span>同花顺连续上涨榜</span
+                ><span>本机行情库连续上涨分档</span
                 ><i class="mini-bars" aria-hidden="true"
                   ><b></b><b></b><b></b><b></b><b></b
                 ></i>
               </div>
               <div>
                 <span class="board-number">02</span><strong>涨停天梯</strong
-                ><span>东方财富涨停池</span
+                ><span>连板高度与首封 / 炸板追踪</span
                 ><span class="board-mark" aria-hidden="true">↗</span>
               </div>
               <div>
                 <span class="board-number">03</span><strong>昨日涨停</strong
-                ><span>跟踪昨日涨停表现</span
+                ><span>竞价红盘 2%–8% 延续观察</span
                 ><span class="board-mark" aria-hidden="true">↗</span>
               </div>
             </div>
@@ -432,7 +432,7 @@
             </div>
             <h3>把注意力留给关注的标的</h3>
             <p>
-              行业、天数、涨幅、换手，多条件组合筛选。也可以把关注的股票放进自选池，记下加入日期、价格和原因。
+              行业、天数、涨幅、换手与量比多条件组合筛选，支持保存自定义策略预设；自选池支持分组、批量操作及目标/止损价格提醒。
             </p>
             <div class="filter-demo" aria-hidden="true">
               <span>行业 <b>半导体</b></span
@@ -447,7 +447,7 @@
             <h3>多一个分析视角</h3>
             <p>
               接入自己的 DeepSeek API
-              Key，从量价、动能和风险看个股，辅助整理短线思路。
+              Key，支持个股短线复盘与 AI 快速选股，自动沉淀复盘档案并支持多股横向对比。
             </p>
             <div class="ai-demo" aria-hidden="true">
               <span>DeepSeek</span>
@@ -462,7 +462,7 @@
             <div>
               <h3>数据留在本地，节奏由你掌握</h3>
               <p>
-                打开读取本地快照，按需刷新行情。自选记录保存在本机，刷新现价不会改写当时记下的价格。
+                打开读取本地快照，支持 A 股交易时段自动刷新。自选与复盘记录保存在本机，随时一键导出分析归档。
               </p>
             </div>
             <div class="file-types">
@@ -564,14 +564,21 @@
             </article>
           </div>
           <div class="download-footer">
-            <span>安装包由官网服务器提供</span
+            <span>安装包直连 GitHub Releases 提供</span
             ><a href="#install-help"
               >安装遇到问题？ <span aria-hidden="true">↘</span></a
             >
           </div>
           <noscript
             ><p>
-              请启用 JavaScript 加载版本与系统选项，安装包由官网服务器直接提供。
+              请启用 JavaScript 加载版本与系统选项，或直接前往
+              <a
+                href="https://github.com/uasier/gp-ladder/releases"
+                target="_blank"
+                rel="noopener noreferrer"
+                >GitHub Releases</a
+              >
+              下载安装包。
             </p></noscript
           >
         </div>
@@ -653,9 +660,7 @@
           <details class="faq">
             <summary>如何下载连涨天梯？</summary>
             <p>
-              在官网下载区选择版本与系统，下载 macOS DMG、Windows 安装包或
-              Android APK。安装包由官网服务器提供，应用内「设置 →
-              关于」也可检查更新。
+              在项目主页下载区选择版本与系统，下载 macOS DMG、Windows 安装包或 Android APK。安装包直连 GitHub Releases 提供，应用内「设置 → 关于」也可检查更新。
             </p>
             <p>
               Mac 可在「关于本机」查看芯片类型：Apple M 系列选 Apple

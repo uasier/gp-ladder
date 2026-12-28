@@ -1,7 +1,7 @@
 import type { AppPage } from "./types"
 
-/** 对外下载官网，搜索引擎与社交分享以此为准。 */
-export const SITE_URL = "https://gp.uasier.com"
+/** 对外项目主页（GitHub Pages），搜索引擎与社交分享以此为准。 */
+export const SITE_URL = "https://uasier.github.io/gp-ladder"
 
 export const REPO_URL = "https://github.com/uasier/gp-ladder"
 
@@ -156,7 +156,7 @@ export const FAQ_ITEMS: { question: string; answer: string }[] = [
   {
     question: "如何下载连涨天梯？",
     answer:
-      "在官网下载区选择版本与系统，下载 macOS DMG、Windows 安装包或 Android APK。安装包由官网服务器提供，应用内「设置 → 关于」也可检查更新。",
+      "在项目主页下载区选择版本与系统，下载 macOS DMG、Windows 安装包或 Android APK。安装包直连 GitHub Releases 提供，应用内「设置 → 关于」也可检查更新。",
   },
   {
     question: "连涨天梯会给出买入卖出建议吗？",

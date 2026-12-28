@@ -31,6 +31,24 @@ export const PLATFORMS = [
 ];
 
 export const DOWNLOAD_ORIGIN = "https://gp.uasier.com";
+export const PAGES_ORIGIN = "https://uasier.github.io/gp-ladder";
+export const GITHUB_RELEASES_API =
+  "https://api.github.com/repos/uasier/gp-ladder/releases?per_page=30";
+
+export function usesLocalDownloads(payload) {
+  if (!payload || Array.isArray(payload)) return false;
+  if (typeof payload.localDownloads === "boolean") return payload.localDownloads;
+  const rows = Array.isArray(payload.releases) ? payload.releases : [];
+  for (const row of rows) {
+    const assets = Array.isArray(row?.assets) ? row.assets : [];
+    for (const asset of assets) {
+      if (String(asset?.browser_download_url || "").startsWith("/downloads/")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 export function isSafeTag(tag) {
   return typeof tag === "string" && /^v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(tag);

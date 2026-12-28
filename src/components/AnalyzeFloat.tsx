@@ -41,10 +41,10 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
 
   useEffect(() => {
     if (!open) return
-    const width = Math.min(460, Math.max(280, window.innerWidth - 16))
+    const width = Math.min(540, Math.max(280, window.innerWidth - 28))
     setPos({
-      x: Math.max(8, window.innerWidth - width - 20),
-      y: 72,
+      x: Math.max(8, window.innerWidth - width - 16),
+      y: 64,
     })
   }, [open, title])
 

@@ -139,8 +139,8 @@ describe("product landing", () => {
     expect(html).toContain("连涨天梯")
     expect(html).toContain("三个榜单")
     expect(html).toContain("更新历史")
-    expect(html).toContain('data-releases-api="./api/releases"')
-    expect(html).toContain("安装包由官网服务器提供")
+    expect(html).toContain('data-releases-api="./releases.json"')
+    expect(html).toContain("安装包直连 GitHub Releases 提供")
     expect(html).toContain("涨停天梯")
     expect(html).toContain("昨日涨停")
     expect(html).toContain("screenshots/lxsz.jpg")
@@ -160,8 +160,10 @@ describe("product landing", () => {
   it("deploys via GitHub Pages from site/", () => {
     const yml = read(".github/workflows/pages.yml")
     expect(yml).toMatch(/actions\/deploy-pages@v\d+/)
-    expect(yml).toContain("cp -R site/. _site/")
+    expect(yml).toContain("npm run site:build")
+    expect(yml).toContain("scripts/sync-releases.mjs")
     expect(yml).toContain("docs/screenshots")
+    expect(yml).toContain("release:")
   })
 })
 
