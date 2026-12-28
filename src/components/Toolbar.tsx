@@ -2,6 +2,7 @@ import { memo, type RefObject } from "react"
 import { isDeepseekConfigured } from "../api"
 import type { AppPage, SettingsView, UpdateCheck } from "../types"
 import { AutoRefreshText } from "./AutoRefreshText"
+import { BrandIcon } from "./BrandIcon"
 import { RelativeTime } from "./RelativeTime"
 
 type Props = {
@@ -81,11 +82,7 @@ export const Toolbar = memo(function Toolbar({
       <div className="brand-section">
         <div className="brand-mark" title="连涨天梯 · 短线行情终端">
           <span className="brand-badge" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M4 18V6" />
-              <path d="m7 15 4-4 3 3 6-6" />
-              <path d="M16 8h4v4" />
-            </svg>
+            <BrandIcon size={24} />
           </span>
           <h1 className="brand-name">连涨天梯</h1>
           {settings?.version ? <span className="version-pill">{settings.version}</span> : null}

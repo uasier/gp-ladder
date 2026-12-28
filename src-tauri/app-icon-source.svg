@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="bg" cx="28%" cy="18%" r="92%">
+      <stop offset="0%" stop-color="#1b2436" />
+      <stop offset="55%" stop-color="#0f1522" />
+      <stop offset="100%" stop-color="#090c14" />
+    </radialGradient>
+    <radialGradient id="glow" cx="74%" cy="28%" r="48%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.28" />
+      <stop offset="55%" stop-color="#f43f5e" stop-opacity="0.1" />
+      <stop offset="100%" stop-color="#f43f5e" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="step1" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#9f1239" />
+      <stop offset="100%" stop-color="#e11d48" />
+    </linearGradient>
+    <linearGradient id="step2" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#be123c" />
+      <stop offset="100%" stop-color="#f43f5e" />
+    </linearGradient>
+    <linearGradient id="step3" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#e11d48" />
+      <stop offset="100%" stop-color="#fb7185" />
+    </linearGradient>
+    <linearGradient id="step4" x1="0" y1="1" x2="0.8" y2="0">
+      <stop offset="0%" stop-color="#f43f5e" />
+      <stop offset="55%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#fde047" />
+    </linearGradient>
+    <linearGradient id="arc" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#fb7185" stop-opacity="0.28" />
+      <stop offset="65%" stop-color="#fbbf24" stop-opacity="0.88" />
+      <stop offset="100%" stop-color="#fef08a" stop-opacity="1" />
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)" />
+  <rect width="1024" height="1024" fill="url(#glow)" />
+  <g stroke="#ffffff" stroke-opacity="0.055" stroke-width="2">
+    <line x1="176" y1="784" x2="848" y2="784" />
+    <line x1="176" y1="628" x2="848" y2="628" />
+    <line x1="176" y1="472" x2="848" y2="472" />
+    <line x1="176" y1="316" x2="848" y2="316" />
+  </g>
+  <path d="M 220 598 Q 474 470 732 204" fill="none" stroke="url(#arc)" stroke-width="30" stroke-linecap="round" />
+  <path d="M 654 202 L 742 194 L 734 282" fill="none" stroke="#fef08a" stroke-width="30" stroke-linecap="round" stroke-linejoin="round" />
+  <rect x="196" y="666" width="124" height="170" rx="28" fill="url(#step1)" />
+  <rect x="356" y="556" width="124" height="280" rx="28" fill="url(#step2)" />
+  <rect x="516" y="440" width="124" height="396" rx="28" fill="url(#step3)" />
+  <rect x="676" y="320" width="144" height="516" rx="30" fill="url(#step4)" />
+  <rect x="702" y="344" width="92" height="16" rx="8" fill="#ffffff" fill-opacity="0.48" />
+</svg>

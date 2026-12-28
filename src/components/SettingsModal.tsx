@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { isDeepseekConfigured, listReleaseHistory, testDeepseek } from "../api"
 import { useDialogFocus } from "../hooks/useDialogFocus"
 import { errorMessage } from "../storage"
+import { BrandIcon } from "./BrandIcon"
 import "./SettingsModal.css"
 import {
   DEFAULT_ANALYSIS_PROMPT,
@@ -824,10 +825,7 @@ export function SettingsModal({
           <div id="settings-panel-about" role="tabpanel" aria-labelledby="settings-tab-about" className="settings-pane about-pane">
             <div className="about-brand">
               <div className="about-badge">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
-                  <polyline points="16 7 22 7 22 13" />
-                </svg>
+                <BrandIcon size={48} />
               </div>
               <div className="about-meta">
                 <div className="about-title-row">
