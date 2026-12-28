@@ -519,7 +519,6 @@ async fn install_update(app: tauri::AppHandle) -> Result<String, String> {
 #[cfg(feature = "desktop")]
 #[tauri::command]
 async fn reveal_app_log(app: tauri::AppHandle) -> Result<String, String> {
-    use tauri_plugin_opener::OpenerExt;
     let path = applog::log_path().ok_or_else(|| "日志文件尚未就绪".to_string())?;
     let parent = path.parent().map(std::path::Path::to_path_buf);
     block_in(move || {
@@ -536,6 +535,7 @@ async fn reveal_app_log(app: tauri::AppHandle) -> Result<String, String> {
     }
     #[cfg(not(mobile))]
     {
+        use tauri_plugin_opener::OpenerExt;
         app.opener()
             .reveal_item_in_dir(&path)
             .map_err(|e| format!("无法打开日志目录: {e}"))?;

@@ -159,7 +159,7 @@ describe("product landing", () => {
 
   it("deploys via GitHub Pages from site/", () => {
     const yml = read(".github/workflows/pages.yml")
-    expect(yml).toContain("actions/deploy-pages@v4")
+    expect(yml).toMatch(/actions\/deploy-pages@v\d+/)
     expect(yml).toContain("cp -R site/. _site/")
     expect(yml).toContain("docs/screenshots")
   })
