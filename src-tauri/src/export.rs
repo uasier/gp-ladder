@@ -1,6 +1,5 @@
 //! 把内存快照写成 CSV / JSON / HTML，不再请求外部行情。
 
-use crate::crawl::FIELDS;
 use crate::format::format_optional_number;
 use crate::fsutil;
 use crate::highlight::{self, is_highlight_stock};
@@ -8,6 +7,19 @@ use crate::types::{ExportResult, Snapshot, StockRow};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+const BASE_FIELDS: &[&str] = &[
+    "序号",
+    "股票代码",
+    "股票简称",
+    "收盘价(元)",
+    "最高价(元)",
+    "最低价(元)",
+    "连涨天数",
+    "连续涨跌幅",
+    "累计换手率",
+    "所属行业",
+];
 
 const EXTRA_FIELDS: &[&str] = &[
     "平均涨幅/天",
@@ -88,8 +100,8 @@ fn write_csv(rows: &[StockRow], path: &Path) -> Result<(), String> {
             break;
         }
     }
-    let mut fieldnames: Vec<&str> = Vec::with_capacity(FIELDS.len() + EXTRA_FIELDS.len());
-    fieldnames.extend_from_slice(FIELDS);
+    let mut fieldnames: Vec<&str> = Vec::with_capacity(BASE_FIELDS.len() + EXTRA_FIELDS.len());
+    fieldnames.extend_from_slice(BASE_FIELDS);
     for (idx, extra) in EXTRA_FIELDS.iter().enumerate() {
         if extra_present[idx] && !fieldnames.contains(extra) {
             fieldnames.push(extra);
@@ -299,22 +311,27 @@ pub fn write_xlsx_export(base: &Path, path: &str, bytes: &[u8]) -> Result<PathBu
     Ok(dest)
 }
 
+/// 解码前端在二进制 IPC 请求头 `x-export-path` 中传入的 `encodeURIComponent` UTF-8 路径。
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-pub fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
-    let raw = input.trim();
-    if raw.is_empty() || !raw.len().is_multiple_of(2) || raw.len() > 8_000_000 {
-        return Err("导出内容无效".into());
+pub fn percent_decode_utf8(input: &str) -> Result<String, String> {
+    let raw = input.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' {
+            if i + 2 >= raw.len() {
+                return Err("导出路径编码无效".into());
+            }
+            let hi = hex_value(raw[i + 1])?;
+            let lo = hex_value(raw[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
     }
-    let mut out = Vec::with_capacity(raw.len() / 2);
-    let bytes = raw.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        let hi = hex_value(bytes[index])?;
-        let lo = hex_value(bytes[index + 1])?;
-        out.push((hi << 4) | lo);
-        index += 2;
-    }
-    Ok(out)
+    String::from_utf8(out).map_err(|_| "导出路径不是有效的 UTF-8".into())
 }
 
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
@@ -323,7 +340,7 @@ fn hex_value(byte: u8) -> Result<u8, String> {
         b'0'..=b'9' => Ok(byte - b'0'),
         b'a'..=b'f' => Ok(byte - b'a' + 10),
         b'A'..=b'F' => Ok(byte - b'A' + 10),
-        _ => Err("导出内容无效".into()),
+        _ => Err("导出路径编码无效".into()),
     }
 }
 
@@ -503,8 +520,11 @@ mod tests {
         assert_eq!(fs::read(&saved).unwrap(), bytes);
         assert!(write_xlsx_export(&dir, "notes.txt", &bytes).is_err());
         assert!(write_xlsx_export(&dir, "empty.xlsx", b"nope").is_err());
-        assert!(decode_hex("zz").is_err());
-        assert_eq!(decode_hex("504b").unwrap(), b"PK");
+        assert_eq!(
+            percent_decode_utf8("/tmp/%E8%87%AA%E9%80%89%202026.xlsx").unwrap(),
+            "/tmp/自选 2026.xlsx"
+        );
+        assert!(percent_decode_utf8("%zz").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

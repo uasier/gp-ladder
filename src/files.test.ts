@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { rowsToCsv, rowsToJson, timestampName } from "./files"
+import type { StockRow } from "./types"
 
 describe("rowsToCsv", () => {
   it("includes extra columns when present", () => {
@@ -20,7 +21,7 @@ describe("rowsToCsv", () => {
   })
 
   it("exports volume ratio as a number column and leaves old snapshots blank", () => {
-    const rows = [
+    const rows: StockRow[] = [
       { 股票代码: "000001", 量比: "1.25" },
       { 股票代码: "000002", 量比: "0.00" },
       { 股票代码: "000003" },

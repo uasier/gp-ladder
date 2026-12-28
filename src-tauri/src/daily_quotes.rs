@@ -35,6 +35,26 @@ static LIVE_HOST: Mutex<Option<(String, bool)>> = Mutex::new(None);
 static LIVE_QUOTE_DATE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
 static CACHE: Mutex<Option<HashMap<String, Arc<DailyQuotes>>>> = Mutex::new(None);
 
+/// 回收多余的全市场日行情内存缓存。
+pub fn trim_caches() {
+    if let Ok(mut guard) = CACHE.lock() {
+        if let Some(map) = guard.as_mut() {
+            while map.len() > 8 {
+                if let Some(oldest) = map.keys().min().cloned() {
+                    map.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    if let Ok(mut guard) = LIVE_QUOTE_DATE.lock() {
+        if guard.as_ref().is_some_and(|(at, _)| at.elapsed() >= LIVE_DATE_TTL) {
+            *guard = None;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyQuote {
@@ -260,6 +280,45 @@ fn probe_live(date: &str, cancel: Option<&AtomicBool>) -> Result<LiveProbe, Stri
     }
 }
 
+fn fetch_clist_page_resilient(
+    page: u32,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<DailyQuote>, String> {
+    let mut last_err = format!("东方财富行情第 {page} 页为空");
+    for attempt in 0u8..3 {
+        if is_cancelled(cancel) {
+            return Err("已取消".into());
+        }
+        if attempt > 0 {
+            let backoff_ms = if attempt == 1 { 300 } else { 700 };
+            std::thread::sleep(Duration::from_millis(backoff_ms));
+            if is_cancelled(cancel) {
+                return Err("已取消".into());
+            }
+        }
+        match fetch_clist_page(page, cancel) {
+            Ok((_, page_items)) if !page_items.is_empty() => {
+                let parsed: Vec<DailyQuote> = page_items
+                    .iter()
+                    .filter_map(quote_from_clist)
+                    .collect();
+                if !parsed.is_empty() {
+                    return Ok(parsed);
+                }
+                last_err = format!("东方财富行情第 {page} 页无有效记录");
+            }
+            Ok(_) => {
+                last_err = format!("东方财富行情第 {page} 页为空");
+            }
+            Err(err) if err == "已取消" => return Err(err),
+            Err(err) => {
+                last_err = err;
+            }
+        }
+    }
+    Err(last_err)
+}
+
 fn fetch_live_rest(
     date: &str,
     first: Vec<Value>,
@@ -280,12 +339,15 @@ fn fetch_live_rest(
         }
     }
     if pages > 1 {
-        let queue = Mutex::new((2..=pages).map(|page| page as u32).collect::<Vec<_>>());
+        let queue = Mutex::new((2..=pages).rev().map(|page| page as u32).collect::<Vec<_>>());
         let extra = Mutex::new(Vec::<Vec<DailyQuote>>::with_capacity(pages as usize));
-        let errors = Mutex::new(Vec::<String>::new());
-        let workers = 6.min(pages as usize);
+        let failed_pages = Mutex::new(Vec::<(u32, String)>::new());
+        let consecutive_failures = std::sync::atomic::AtomicUsize::new(0);
+        // 限制并发在 4 路以内，降低限流风险；单页失败不直接熔断全队列。
+        let workers = 4.min(pages as usize);
         std::thread::scope(|scope| {
             for _ in 0..workers {
+                let consecutive_failures = &consecutive_failures;
                 scope.spawn(|| loop {
                     if is_cancelled(cancel) {
                         break;
@@ -297,31 +359,24 @@ fn fetch_live_rest(
                     let Some(page) = page else {
                         break;
                     };
-                    match fetch_clist_page(page, cancel) {
-                        Ok((_, page_items)) if page_items.is_empty() => {
-                            if let Ok(mut errs) = errors.lock() {
-                                errs.push(format!("东方财富行情第 {page} 页为空"));
-                            }
-                            if let Ok(mut pages) = queue.lock() {
-                                pages.clear();
-                            }
-                        }
-                        Ok((_, page_items)) => {
-                            // 在工作线程内立即完成解析并释放 Value DOM，降低峰值内存占用。
-                            let parsed: Vec<DailyQuote> = page_items
-                                .iter()
-                                .filter_map(quote_from_clist)
-                                .collect();
+                    match fetch_clist_page_resilient(page, cancel) {
+                        Ok(parsed) => {
+                            consecutive_failures.store(0, Ordering::Relaxed);
                             if let Ok(mut guard) = extra.lock() {
                                 guard.push(parsed);
                             }
                         }
+                        Err(err) if err == "已取消" => break,
                         Err(err) => {
-                            if let Ok(mut errs) = errors.lock() {
-                                errs.push(err);
+                            let streak = consecutive_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                            if let Ok(mut errs) = failed_pages.lock() {
+                                errs.push((page, err));
                             }
-                            if let Ok(mut pages) = queue.lock() {
-                                pages.clear();
+                            if streak >= 6 {
+                                if let Ok(mut pages) = queue.lock() {
+                                    pages.clear();
+                                }
+                                break;
                             }
                         }
                     }
@@ -331,20 +386,50 @@ fn fetch_live_rest(
         if is_cancelled(cancel) {
             return Err("已取消".into());
         }
-        let live_error = errors
-            .lock()
-            .ok()
-            .and_then(|errs| errs.first().cloned());
-        if let Some(err) = live_error {
-            return Err(err);
-        }
         if let Ok(mut guard) = extra.lock() {
             for page_quotes in guard.drain(..) {
                 for quote in page_quotes {
                     map.insert(quote.code.clone(), quote);
                 }
             }
-        };
+        }
+        let mut remaining_failures = failed_pages
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner());
+        if !remaining_failures.is_empty() && remaining_failures.len() <= 5 {
+            let mut still_failed = Vec::new();
+            for (page, _) in remaining_failures.drain(..) {
+                if is_cancelled(cancel) {
+                    return Err("已取消".into());
+                }
+                std::thread::sleep(Duration::from_millis(400));
+                match fetch_clist_page_resilient(page, cancel) {
+                    Ok(parsed) => {
+                        for quote in parsed {
+                            map.insert(quote.code.clone(), quote);
+                        }
+                    }
+                    Err(err) if err == "已取消" => return Err(err),
+                    Err(err) => still_failed.push((page, err)),
+                }
+            }
+            remaining_failures = still_failed;
+        }
+        if !remaining_failures.is_empty() && map.len() + 50 < total as usize {
+            let (page, err) = &remaining_failures[0];
+            return Err(format!("东方财富第 {page} 页拉取失败: {err}"));
+        }
+        if !remaining_failures.is_empty() {
+            applog::warn(
+                "quotes",
+                format!(
+                    "{date} 当日行情容错跳过 {} 页，已获取 {}/{} 只",
+                    remaining_failures.len(),
+                    map.len(),
+                    total
+                ),
+            );
+        }
     }
     if map.len() + 50 < total as usize {
         return Err(format!(

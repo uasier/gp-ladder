@@ -6,6 +6,8 @@ use crate::types::StockRow;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -456,7 +458,92 @@ impl RegexScore {
     }
 }
 
+const INLINE_SCORE_OPEN: &str = "<!--GP_SCORE:";
+const INLINE_SCORE_CLOSE: &str = "-->";
+
+fn inline_score_instruction(scene: &str) -> &'static str {
+    let labels = match scene.trim().to_ascii_lowercase().as_str() {
+        "zt" => "不宜接力|谨慎参与|可关注|强势连板",
+        _ => "不宜追高|谨慎参与|可关注|短线活跃",
+    };
+    if labels.contains("连板") {
+        "\n\n在完成以上全部 Markdown 研判后，请另起最后一行严格按以下格式输出单行短线评分（禁止夹杂在其他段落中）：\n<!--GP_SCORE:{\"score\": 0, \"label\": \"不宜接力|谨慎参与|可关注|强势连板\", \"reason\": \"不超过28字的一句核心理由\"}-->"
+    } else {
+        "\n\n在完成以上全部 Markdown 研判后，请另起最后一行严格按以下格式输出单行短线评分（禁止夹杂在其他段落中）：\n<!--GP_SCORE:{\"score\": 0, \"label\": \"不宜追高|谨慎参与|可关注|短线活跃\", \"reason\": \"不超过28字的一句核心理由\"}-->"
+    }
+}
+
+/// 从单次合并输出中提取末尾 `<!--GP_SCORE:{...}-->` 并返回干净的正文与评分卡。
+pub fn extract_inline_score(raw: &str) -> (String, Option<ScoreCard>) {
+    let Some(start) = raw.rfind(INLINE_SCORE_OPEN) else {
+        return (raw.trim_end().to_string(), None);
+    };
+    let after = &raw[start + INLINE_SCORE_OPEN.len()..];
+    let (json_part, tail_after) = if let Some(close_rel) = after.find(INLINE_SCORE_CLOSE) {
+        (&after[..close_rel], &after[close_rel + INLINE_SCORE_CLOSE.len()..])
+    } else {
+        (after, "")
+    };
+    let card = parse_score_payload(json_part);
+    let mut cleaned = String::with_capacity(raw.len());
+    cleaned.push_str(raw[..start].trim_end());
+    let trailing = tail_after.trim();
+    if !trailing.is_empty() {
+        if !cleaned.is_empty() {
+            cleaned.push('\n');
+        }
+        cleaned.push_str(trailing);
+    }
+    if card.score.is_some() {
+        (cleaned, Some(card))
+    } else {
+        (cleaned, None)
+    }
+}
+
+/// 解析一条 OpenAI 兼容 SSE `data:` 行，提取正文增量（返回 `Ok(Some(delta))`、忽略空帧 `Ok(None)`、结束标记 `Err(())`）。
+fn parse_sse_line(line: &str) -> Result<Option<String>, ()> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with(':') {
+        return Ok(None);
+    }
+    let Some(data) = trimmed.strip_prefix("data:") else {
+        return Ok(None);
+    };
+    let payload_str = data.trim();
+    if payload_str.is_empty() {
+        return Ok(None);
+    }
+    if payload_str == "[DONE]" {
+        return Err(());
+    }
+    let Ok(val) = serde_json::from_str::<Value>(payload_str) else {
+        return Ok(None);
+    };
+    if let Some(content) = val
+        .pointer("/choices/0/delta/content")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(Some(content.to_string()));
+    }
+    Ok(None)
+}
+
 pub fn analyze_stock(settings: &AppSettings, req: AnalyzeRequest) -> Result<AnalyzeResult, String> {
+    let cancel = AtomicBool::new(false);
+    analyze_stock_stream(settings, req, &cancel, |_| {})
+}
+
+pub fn analyze_stock_stream(
+    settings: &AppSettings,
+    req: AnalyzeRequest,
+    cancel: &AtomicBool,
+    mut on_delta: impl FnMut(&str),
+) -> Result<AnalyzeResult, String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err("已取消分析".into());
+    }
     let base = if settings.deepseek_base_url.trim().is_empty() {
         DEFAULT_BASE_URL.to_string()
     } else {
@@ -477,19 +564,19 @@ pub fn analyze_stock(settings: &AppSettings, req: AnalyzeRequest) -> Result<Anal
         settings.deepseek_model.trim().to_string()
     };
 
-    let (analysis_template, score_template) = match req.scene.trim().to_ascii_lowercase().as_str() {
+    let scene_key = req.scene.trim().to_ascii_lowercase();
+    let (analysis_template, score_template, use_inline_score) = match scene_key.as_str() {
         "jjzt" => {
             let a = settings
                 .jjzt_analysis_prompt
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(DEFAULT_JJZT_ANALYSIS_PROMPT);
-            let s = settings
+            let custom_s = settings
                 .jjzt_score_prompt
                 .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(DEFAULT_JJZT_SCORE_PROMPT);
-            (a, s)
+                .filter(|s| !s.trim().is_empty());
+            (a, custom_s.unwrap_or(DEFAULT_JJZT_SCORE_PROMPT), custom_s.is_none())
         }
         "zt" => {
             let a = settings
@@ -497,12 +584,11 @@ pub fn analyze_stock(settings: &AppSettings, req: AnalyzeRequest) -> Result<Anal
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(DEFAULT_ZT_ANALYSIS_PROMPT);
-            let s = settings
+            let custom_s = settings
                 .zt_score_prompt
                 .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(DEFAULT_ZT_SCORE_PROMPT);
-            (a, s)
+                .filter(|s| !s.trim().is_empty());
+            (a, custom_s.unwrap_or(DEFAULT_ZT_SCORE_PROMPT), custom_s.is_none())
         }
         _ => {
             let a = if settings.analysis_prompt.trim().is_empty() {
@@ -510,36 +596,62 @@ pub fn analyze_stock(settings: &AppSettings, req: AnalyzeRequest) -> Result<Anal
             } else {
                 settings.analysis_prompt.as_str()
             };
+            let is_default_score = settings.score_prompt.trim().is_empty()
+                || settings.score_prompt.trim() == DEFAULT_SCORE_PROMPT.trim();
             let s = if settings.score_prompt.trim().is_empty() {
                 DEFAULT_SCORE_PROMPT
             } else {
                 settings.score_prompt.as_str()
             };
-            (a, s)
+            (a, s, is_default_score)
         }
     };
-    let analysis_user = append_facts(&fill_stock_prompt(analysis_template, &name, &code), &req.facts);
+    let mut analysis_user = append_facts(&fill_stock_prompt(analysis_template, &name, &code), &req.facts);
+    if use_inline_score {
+        analysis_user.push_str(inline_score_instruction(&scene_key));
+    }
     crate::applog::info(
         "deepseek",
-        format!("开始分析 {name} {code} scene={}", req.scene),
+        format!("开始流式分析 {name} {code} scene={}", req.scene),
     );
-    let analysis = chat_completion(&base, key, &model, &analysis_user, Duration::from_secs(120))?;
-    let score_user = fill_score_prompt(score_template, &name, &code, &analysis);
-    let score_raw = match chat_completion_json(
+    let raw_analysis = chat_completion_stream(
         &base,
         key,
         &model,
-        "你是严格的短线交易评分器。只输出合法 JSON 对象，字段包含 score、label、reason，禁止额外解释或 Markdown 包装。",
-        &score_user,
-        Duration::from_secs(60),
-    ) {
-        Ok(raw) => raw,
-        Err(err) => {
-            crate::applog::warn("deepseek", format!("评分调用失败 {code}: {err}"));
-            String::new()
-        }
+        "你是短线交易助手。只看未来1–5个交易日，用短句，先结论后证据。没有公开来源就写“未查到公开信息”。禁止编造，禁止长段落和长期基本面故事。",
+        &analysis_user,
+        Duration::from_secs(180),
+        cancel,
+        &mut on_delta,
+    )?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err("已取消分析".into());
+    }
+    let (analysis, inline_card) = if use_inline_score {
+        extract_inline_score(&raw_analysis)
+    } else {
+        (raw_analysis, None)
     };
-    let card = parse_score_payload(&score_raw);
+    let card = if let Some(parsed) = inline_card {
+        parsed
+    } else {
+        let score_user = fill_score_prompt(score_template, &name, &code, &analysis);
+        let score_raw = match chat_completion_json(
+            &base,
+            key,
+            &model,
+            "你是严格的短线交易评分器。只输出合法 JSON 对象，字段包含 score、label、reason，禁止额外解释或 Markdown 包装。",
+            &score_user,
+            Duration::from_secs(60),
+        ) {
+            Ok(raw) => raw,
+            Err(err) => {
+                crate::applog::warn("deepseek", format!("评分调用失败 {code}: {err}"));
+                String::new()
+            }
+        };
+        parse_score_payload(&score_raw)
+    };
     crate::applog::info(
         "deepseek",
         format!(
@@ -556,23 +668,6 @@ pub fn analyze_stock(settings: &AppSettings, req: AnalyzeRequest) -> Result<Anal
         score_reason: card.reason,
         model,
     })
-}
-
-fn chat_completion(
-    base: &str,
-    api_key: &str,
-    model: &str,
-    user_content: &str,
-    timeout: Duration,
-) -> Result<String, String> {
-    chat_completion_with_system(
-        base,
-        api_key,
-        model,
-        "你是短线交易助手。只看未来1–5个交易日，用短句，先结论后证据。没有公开来源就写“未查到公开信息”。禁止编造，禁止长段落和长期基本面故事。",
-        user_content,
-        timeout,
-    )
 }
 
 fn is_private_or_local_ip(ip: std::net::IpAddr) -> bool {
@@ -691,6 +786,7 @@ fn build_chat_body(
     system_content: &str,
     user_content: &str,
     json_mode: bool,
+    stream: bool,
 ) -> Value {
     let reasoning = is_reasoning_model(model);
     let messages = if reasoning {
@@ -710,6 +806,9 @@ fn build_chat_body(
     let mut obj = serde_json::Map::new();
     obj.insert("model".into(), Value::String(model.to_string()));
     obj.insert("messages".into(), messages);
+    if stream {
+        obj.insert("stream".into(), Value::Bool(true));
+    }
     if !reasoning {
         obj.insert("temperature".into(), json!(0.2));
         if json_mode {
@@ -717,18 +816,6 @@ fn build_chat_body(
         }
     }
     Value::Object(obj)
-}
-
-#[allow(dead_code)]
-pub(crate) fn chat_completion_with_system(
-    base: &str,
-    api_key: &str,
-    model: &str,
-    system_content: &str,
-    user_content: &str,
-    timeout: Duration,
-) -> Result<String, String> {
-    chat_completion_inner(base, api_key, model, system_content, user_content, timeout, false)
 }
 
 pub(crate) fn chat_completion_json(
@@ -740,6 +827,131 @@ pub(crate) fn chat_completion_json(
     timeout: Duration,
 ) -> Result<String, String> {
     chat_completion_inner(base, api_key, model, system_content, user_content, timeout, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn chat_completion_stream(
+    base: &str,
+    api_key: &str,
+    model: &str,
+    system_content: &str,
+    user_content: &str,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    on_delta: &mut impl FnMut(&str),
+) -> Result<String, String> {
+    validate_base_url(base)?;
+    let url = format!("{base}/chat/completions");
+    let client = http::client(true)?;
+    let mut attempt = 0u8;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("已取消分析".into());
+        }
+        attempt += 1;
+        let body = build_chat_body(model, system_content, user_content, false, true);
+        let mut req = client
+            .post(&url)
+            .timeout(timeout)
+            .header("content-type", "application/json")
+            .header("accept", "text/event-stream, application/json")
+            .json(&body);
+        if !api_key.trim().is_empty() {
+            req = req.bearer_auth(api_key);
+        }
+        let send = req.send();
+        let response = match send {
+            Ok(resp) => resp,
+            Err(err) if attempt < 2 && (err.is_timeout() || err.is_connect()) => {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err("已取消分析".into());
+                }
+                std::thread::sleep(Duration::from_millis(1200));
+                continue;
+            }
+            Err(err) => return Err(format!("请求模型接口失败: {}", err.without_url())),
+        };
+        let status = response.status();
+        let retryable = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504);
+        if retryable && attempt < 2 {
+            let delay = retry_delay_from_headers(&response);
+            drop(response);
+            if cancel.load(Ordering::SeqCst) {
+                return Err("已取消分析".into());
+            }
+            std::thread::sleep(delay);
+            continue;
+        }
+        if !status.is_success() {
+            let bytes = http::read_bounded(response)?;
+            let text = String::from_utf8_lossy(&bytes);
+            return Err(format_api_error(status.as_u16(), &text));
+        }
+
+        // 若第三方兼容接口忽略 stream=true 并直接返回 application/json，则平滑降级解析整包。
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if content_type.contains("application/json") {
+            let bytes = http::read_bounded(response)?;
+            let payload: Value =
+                serde_json::from_slice(&bytes).map_err(|e| format!("模型接口返回不是 JSON: {e}"))?;
+            let content =
+                extract_message_content(&payload).ok_or_else(|| "模型未返回文本内容".to_string())?;
+            on_delta(&content);
+            return Ok(content);
+        }
+
+        let mut reader = BufReader::new(response);
+        let mut line = String::new();
+        let mut full = String::with_capacity(2048);
+        let mut saw_sse_line = false;
+        let mut raw_fallback = String::new();
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Err("已取消分析".into());
+            }
+            line.clear();
+            let n = reader
+                .read_line(&mut line)
+                .map_err(|e| format!("读取流式响应失败: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.starts_with("data:") || trimmed.starts_with("event:") || trimmed.starts_with(':') {
+                saw_sse_line = true;
+            } else if !saw_sse_line && raw_fallback.len() < 256 * 1024 {
+                raw_fallback.push_str(&line);
+            }
+            match parse_sse_line(&line) {
+                Ok(Some(delta)) => {
+                    full.push_str(&delta);
+                    on_delta(&delta);
+                }
+                Ok(None) => {}
+                Err(()) => break,
+            }
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Err("已取消分析".into());
+        }
+        if !full.trim().is_empty() {
+            return Ok(full);
+        }
+        if !raw_fallback.trim().is_empty() {
+            if let Ok(payload) = serde_json::from_str::<Value>(&raw_fallback) {
+                if let Some(content) = extract_message_content(&payload) {
+                    on_delta(&content);
+                    return Ok(content);
+                }
+            }
+        }
+        return Err("模型未返回文本内容".into());
+    }
 }
 
 fn chat_completion_inner(
@@ -757,7 +969,7 @@ fn chat_completion_inner(
     let mut attempt = 0u8;
     loop {
         attempt += 1;
-        let body = build_chat_body(model, system_content, user_content, json_mode);
+        let body = build_chat_body(model, system_content, user_content, json_mode, false);
         let mut req = client
             .post(&url)
             .timeout(timeout)
@@ -1006,5 +1218,36 @@ mod tests {
         let card2 = parse_score_payload(multi);
         assert_eq!(card2.score, Some(77));
         assert_eq!(card2.label.as_deref(), Some("观察"));
+    }
+
+    #[test]
+    fn extract_inline_score_strips_comment_and_parses_card() {
+        let raw = "## 短线结论\n量价齐升，可关注。\n\n<!--GP_SCORE:{\"score\": 84, \"label\": \"可关注\", \"reason\": \"放量突破且承接稳健\"}-->";
+        let (body, card) = extract_inline_score(raw);
+        assert_eq!(body, "## 短线结论\n量价齐升，可关注。");
+        let card = card.expect("expected inline score card");
+        assert_eq!(card.score, Some(84));
+        assert_eq!(card.label.as_deref(), Some("可关注"));
+        assert_eq!(card.reason.as_deref(), Some("放量突破且承接稳健"));
+
+        let no_marker = "## 短线结论\n普通分析正文";
+        let (body2, card2) = extract_inline_score(no_marker);
+        assert_eq!(body2, no_marker);
+        assert!(card2.is_none());
+    }
+
+    #[test]
+    fn parse_sse_line_handles_delta_comments_and_done() {
+        assert_eq!(parse_sse_line("\n"), Ok(None));
+        assert_eq!(parse_sse_line(": keep-alive\n"), Ok(None));
+        assert_eq!(
+            parse_sse_line("data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n"),
+            Ok(Some("你好".into()))
+        );
+        assert_eq!(
+            parse_sse_line("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"思考中\"}}]}\n"),
+            Ok(None)
+        );
+        assert_eq!(parse_sse_line("data: [DONE]\n"), Err(()));
     }
 }

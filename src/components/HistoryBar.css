@@ -1,13 +1,16 @@
-.history-bar {
+.history-bar-wrap {
   flex: 0 0 auto;
+  border-bottom: 1px solid var(--gold-border);
+  background: var(--gold-bg);
+}
+
+.history-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
   padding: 6px 14px;
-  border-bottom: 1px solid var(--gold-border);
-  background: var(--gold-bg);
   color: var(--text);
   font-size: 12px;
 }
@@ -44,4 +47,131 @@
   color: var(--text);
   font-family: var(--font-mono);
   font-size: 11.5px;
+}
+
+.history-diff-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px 10px;
+  border-top: 1px dashed var(--gold-border);
+  background: var(--surface-subtle);
+  font-size: 12px;
+}
+
+.history-diff-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.history-diff-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.history-diff-pill.is-promoted {
+  border-color: var(--up-border);
+  color: var(--up);
+}
+
+.history-diff-pill.is-entrant {
+  border-color: var(--gold-border);
+  color: var(--gold);
+}
+
+button.history-diff-pill.is-dropped {
+  cursor: pointer;
+  border-color: var(--down-border);
+  color: var(--down);
+}
+
+button.history-diff-pill.is-dropped.is-active {
+  background: var(--down-bg);
+}
+
+.history-diff-sectors {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.history-sector-chip {
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  border: 1px solid var(--border);
+}
+
+.history-sector-chip.is-up {
+  color: var(--up);
+  border-color: var(--up-border);
+}
+
+.history-sector-chip.is-down {
+  color: var(--down);
+  border-color: var(--down-border);
+}
+
+.history-diff-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.history-diff-list-label {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.history-stock-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+button.history-stock-chip.is-promoted {
+  cursor: pointer;
+  border-color: var(--up-border);
+}
+
+button.history-stock-chip.is-promoted:hover {
+  background: var(--surface-hover);
+}
+
+.history-stock-chip em {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.history-stock-chip.is-promoted em {
+  color: var(--up);
+  font-weight: 700;
+}
+
+.history-stock-chip.is-dropped {
+  color: var(--muted);
 }

@@ -492,12 +492,6 @@ pub fn validate_release_url(url: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-#[allow(dead_code)]
-pub fn open_url(url: &str) -> Result<(), String> {
-    let _validated = validate_release_url(url)?;
-    Err("请通过桌面端 opener 或浏览器打开该链接".into())
-}
-
 #[cfg_attr(
     any(not(feature = "desktop"), target_os = "android", target_os = "ios"),
     allow(dead_code)
@@ -985,11 +979,11 @@ mod tests {
     }
 
     #[test]
-    fn open_url_rejects_unsafe_schemes_and_control_chars() {
-        assert!(open_url("").is_err());
-        assert!(open_url("javascript:alert(1)").is_err());
-        assert!(open_url("file:///etc/passwd").is_err());
-        assert!(open_url("https://example.com/\nfoo").is_err());
+    fn release_url_rejects_unsafe_schemes_and_control_chars() {
+        assert!(validate_release_url("").is_err());
+        assert!(validate_release_url("javascript:alert(1)").is_err());
+        assert!(validate_release_url("file:///etc/passwd").is_err());
+        assert!(validate_release_url("https://example.com/\nfoo").is_err());
     }
 
     #[test]

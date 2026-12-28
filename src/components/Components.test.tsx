@@ -1,0 +1,259 @@
+// @vitest-environment happy-dom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { AnalyzeFloat, stripStreamingScoreTail } from "./AnalyzeFloat"
+import { HistoryBar } from "./HistoryBar"
+import { SettingsModal } from "./SettingsModal"
+import { StockKlineCard } from "./StockKlineCard"
+import { WatchlistBatchModal } from "./WatchlistBatchModal"
+import type { HistoryDiff } from "../historyDiff"
+import type { SettingsView, StockKlineView } from "../types"
+
+vi.mock("../api", () => ({
+  isDeepseekConfigured: (s: SettingsView | null | undefined) => Boolean(s?.hasDeepseekKey),
+  listReleaseHistory: vi.fn().mockResolvedValue([]),
+  testDeepseek: vi.fn().mockResolvedValue("ok"),
+  refreshWatchlistQuotes: vi.fn().mockResolvedValue([]),
+  getStockKline: vi.fn(),
+}))
+
+vi.mock("../kline", async () => {
+  const actual = await vi.importActual<typeof import("../kline")>("../kline")
+  const sampleBars = Array.from({ length: 50 }, (_, i) => {
+    const d = new Date(Date.UTC(2026, 7, 1 + i))
+    return {
+      date: d.toISOString().slice(0, 10),
+      open: 10 + i * 0.1,
+      high: 10.6 + i * 0.1,
+      low: 9.8 + i * 0.1,
+      close: 10.3 + i * 0.1,
+      volume: 10000 + i * 100,
+      changePct: 1.5,
+      turnover: 2.3,
+    }
+  })
+  const sampleView: StockKlineView = {
+    code: "600519",
+    name: "贵州茅台",
+    source: "东方财富前复权日K",
+    bars: sampleBars,
+  }
+  return {
+    ...actual,
+    loadStockKline: vi.fn().mockResolvedValue(sampleView),
+    clearStockKline: vi.fn(),
+  }
+})
+
+afterEach(() => {
+  cleanup()
+})
+
+describe("StockKlineCard integration", () => {
+  it("renders 20/45/90D switcher, MA20 legend, and Watchlist reference lines", async () => {
+    render(
+      <StockKlineCard
+        code="600519"
+        watchEntry={{
+          code: "600519",
+          name: "贵州茅台",
+          industry: "白酒",
+          addedDate: "2026-10-01",
+          addedPrice: 12.0,
+          reason: "观察",
+          source: "lxsz",
+          targetPrice: 14.5,
+          stopPrice: 10.5,
+          createdAt: "2026-10-01",
+          updatedAt: "2026-10-01",
+        }}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/近 45 日 K 线走势/)).toBeTruthy()
+    })
+    expect(screen.getByText(/MA20/)).toBeTruthy()
+    expect(screen.getByText(/成本 12\.00/)).toBeTruthy()
+    expect(screen.getByText(/目标 14\.50/)).toBeTruthy()
+    expect(screen.getByText(/止损 10\.50/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole("button", { name: "20日" }))
+    expect(screen.getByText(/近 20 日 K 线走势/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole("button", { name: "90日" }))
+    expect(screen.getByText(/近 50 日 K 线走势/)).toBeTruthy()
+  })
+})
+
+describe("AnalyzeFloat streaming & cancel integration", () => {
+  it("streams markdown live while stripping partial GP_SCORE tail and triggers cancel", () => {
+    const onCancel = vi.fn()
+    render(
+      <AnalyzeFloat
+        open
+        loading
+        streamText={"## 短线结论\n量价齐升。\n<!--GP_SCORE:{\"score\":80"}
+        error={null}
+        result={null}
+        title="贵州茅台 600519"
+        board="lxsz"
+        onClose={vi.fn()}
+        onCancel={onCancel}
+        onRetry={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText(/实时生成中/)).toBeTruthy()
+    expect(screen.getByText("量价齐升。")).toBeTruthy()
+    expect(screen.queryByText(/GP_SCORE/)).toBeNull()
+
+    fireEvent.click(screen.getByRole("button", { name: "停止生成" }))
+    expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it("strips incomplete HTML comment prefix during streaming", () => {
+    expect(stripStreamingScoreTail("正文内容\n<!--GP_")).toBe("正文内容")
+    expect(stripStreamingScoreTail("正文内容\n<!--GP_SCORE:{\"score\":90}-->")).toBe("正文内容")
+    expect(stripStreamingScoreTail("正文内容")).toBe("正文内容")
+  })
+})
+
+describe("HistoryBar diff integration", () => {
+  it("steps dates, toggles diff, and expands dropped stocks", () => {
+    const onChangeDate = vi.fn()
+    const onToggleDiff = vi.fn()
+    const onSelectStock = vi.fn()
+    const diff: HistoryDiff = {
+      currentDate: "2026-12-28",
+      prevDate: "2026-12-25",
+      prevTotal: 10,
+      currTotal: 12,
+      promoted: [
+        { code: "000001", name: "龙头甲", industry: "算力", prevDays: 2, currDays: 3, changePct: 10, price: "12.00" },
+      ],
+      entrants: [
+        { code: "000002", name: "新进乙", industry: "算力", prevDays: 0, currDays: 1, changePct: 9.9, price: "8.00" },
+      ],
+      dropped: [
+        { code: "000003", name: "断板丙", industry: "半导体", prevDays: 2, currDays: 0, changePct: -4, price: "9.00" },
+      ],
+      promotionRate: 10,
+      risingSectors: [{ industry: "算力", prevCount: 1, currCount: 2, delta: 1 }],
+      coolingSectors: [{ industry: "半导体", prevCount: 2, currCount: 1, delta: -1 }],
+    }
+
+    render(
+      <HistoryBar
+        dates={["2026-12-28", "2026-12-25", "2026-12-24"]}
+        selectedDate="2026-12-28"
+        loading={false}
+        diffOpen
+        diff={diff}
+        onChangeDate={onChangeDate}
+        onToggleDiff={onToggleDiff}
+        onSelectStock={onSelectStock}
+        onExit={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "← 前一日" }))
+    expect(onChangeDate).toHaveBeenCalledWith("2026-12-25")
+
+    fireEvent.click(screen.getByRole("button", { name: "收起对比" }))
+    expect(onToggleDiff).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole("button", { name: /龙头甲/ }))
+    expect(onSelectStock).toHaveBeenCalledWith("000001")
+
+    expect(screen.queryByText(/断板丙/)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: /断板\/退出/ }))
+    expect(screen.getByText(/断板丙/)).toBeTruthy()
+  })
+})
+
+describe("SettingsModal masked API key & backup integration", () => {
+  const baseSettings: SettingsView = {
+    found: true,
+    builtin: true,
+    maxPages: 0,
+    cachePath: "/tmp/snap.json",
+    version: "0.3.2",
+    hasDeepseekKey: true,
+    deepseekApiKey: "",
+    deepseekApiKeyMasked: "sk-a***7890",
+    deepseekBaseUrl: "https://api.deepseek.com",
+    deepseekModel: "deepseek-chat",
+    analysisPrompt: "分析提示词",
+    scorePrompt: "评分提示词",
+    stockPickPrompt: "选股提示词",
+  }
+
+  it("keeps masked key untouched unless cleared, and exposes backup export", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    const onExportBackup = vi.fn().mockResolvedValue("已导出备份")
+
+    render(
+      <SettingsModal
+        open
+        settings={baseSettings}
+        saving={false}
+        initialTab="crawl"
+        update={null}
+        updateChecking={false}
+        updateInstalling={false}
+        updateError={null}
+        onClose={vi.fn()}
+        onSave={onSave}
+        onCheckUpdate={vi.fn()}
+        onOpenRelease={vi.fn()}
+        onInstallUpdate={vi.fn()}
+        onExportBackup={onExportBackup}
+        onImportBackup={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "导出完整备份 (.json)" }))
+    await waitFor(() => {
+      expect(screen.getByText("已导出备份")).toBeTruthy()
+    })
+
+    // Save without touching API key -> deepseekApiKey omitted from patch
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }))
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect("deepseekApiKey" in onSave.mock.calls[0][0]).toBe(false)
+
+    // Switch to DeepSeek tab, verify masked key hint and explicit clear
+    fireEvent.click(screen.getByRole("tab", { name: /DeepSeek/ }))
+    expect(screen.getByText(/sk-a\*\*\*7890/)).toBeTruthy()
+    const clearBtn = screen.getByTitle(/清除已保存的 API Key/)
+    expect(clearBtn.textContent).toBe("清除")
+    fireEvent.click(clearBtn)
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }))
+    expect(onSave.mock.calls[1][0].deepseekApiKey).toBe("")
+  })
+})
+
+describe("WatchlistBatchModal Escape isolation", () => {
+  it("closes cleanly on Escape without bubbling to outer listeners", () => {
+    const onClose = vi.fn()
+    const outerKey = vi.fn()
+    window.addEventListener("keydown", outerKey)
+    try {
+      render(
+        <WatchlistBatchModal
+          open
+          existingCodes={new Set()}
+          onClose={onClose}
+          onSubmitBatch={vi.fn()}
+        />,
+      )
+      const dialog = screen.getByRole("dialog", { name: "批量导入自选代码" })
+      fireEvent.keyDown(dialog, { key: "Escape" })
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(outerKey).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener("keydown", outerKey)
+    }
+  })
+})

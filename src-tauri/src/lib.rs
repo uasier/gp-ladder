@@ -1,6 +1,5 @@
 mod applog;
 mod board;
-mod crawl;
 mod daily_quotes;
 mod deepseek;
 mod enrich;
@@ -12,9 +11,12 @@ mod holders;
 mod http;
 mod jjzt;
 mod market_db;
+mod market_sqlite;
 mod pipeline;
 mod quotes;
 mod refresh;
+mod secret_store;
+mod service;
 mod settings;
 mod snapshot;
 mod stock_character;
@@ -233,19 +235,7 @@ async fn refresh_watchlist_quotes(
     let cfg = settings.get()?;
     let store = Arc::clone(&store);
     let requested = codes.unwrap_or_default();
-    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
-    block_in(move || {
-        let targets = store.quote_targets(requested.as_slice())?;
-        let mut quotes = std::thread::scope(|scope| {
-            let preload = scope.spawn(|| market_db::preload_recent_days(&dir));
-            let res = quotes::fetch_code_quotes(&targets);
-            let _ = preload.join();
-            res
-        })?;
-        quotes::attach_local_moves(&dir, &mut quotes);
-        Ok(quotes)
-    })
-    .await
+    block_in(move || service::refresh_watchlist_quotes(&store, &cfg, &requested)).await
 }
 
 #[cfg(feature = "desktop")]
@@ -299,13 +289,14 @@ async fn export_snapshot(
         let dest = crate::export::safe_web_export_path(&dir, &path)?;
         #[cfg(not(mobile))]
         let dest = crate::export::join_export_path(&dir, &path)?;
-        if let Some(d) = date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let db_dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
-            let snap = market_db::snapshot_for_date(&db_dir, kind, d)?;
-            return crate::export::write_snapshot_file(&snap, &dest, &format);
-        }
-        let snap = refresh::load_ladder(refresh.as_ref(), &cfg, kind);
-        crate::export::write_snapshot_file(&snap, &dest, &format)
+        service::export_snapshot_to_path(
+            refresh.as_ref(),
+            &cfg,
+            kind,
+            date.as_deref(),
+            &dest,
+            &format,
+        )
     })
     .await
 }
@@ -314,13 +305,21 @@ async fn export_snapshot(
 #[tauri::command]
 async fn save_watch_export(
     app: tauri::AppHandle,
-    path: String,
-    data_hex: String,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<String, String> {
+    let encoded_path = request
+        .headers()
+        .get("x-export-path")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "缺少导出路径".to_string())?;
+    let path = crate::export::percent_decode_utf8(encoded_path)?;
+    let tauri::ipc::InvokeBody::Raw(raw_bytes) = request.body() else {
+        return Err("导出内容无效".into());
+    };
+    let bytes = raw_bytes.clone();
     let dir = export_dir_path(&app)?;
     block_in(move || {
         std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建导出目录: {e}"))?;
-        let bytes = crate::export::decode_hex(&data_hex)?;
         #[cfg(mobile)]
         let safe_path = crate::export::safe_web_export_path(&dir, &path)?;
         #[cfg(mobile)]
@@ -357,16 +356,7 @@ async fn get_stock_kline(
     limit: Option<usize>,
 ) -> Result<stock_character::StockKlineView, String> {
     let cfg = settings.get()?;
-    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
-    let take = limit.unwrap_or(45);
-    block_in(move || {
-        match stock_character::lookup_stock_kline(&code, take) {
-            Ok(view) if !view.bars.is_empty() => Ok(view),
-            Ok(view) => Ok(market_db::local_kline_view(&dir, &code, take).unwrap_or(view)),
-            Err(err) => market_db::local_kline_view(&dir, &code, take).ok_or(err),
-        }
-    })
-    .await
+    block_in(move || service::get_stock_kline(&cfg, &code, limit)).await
 }
 
 #[cfg(feature = "desktop")]
@@ -375,8 +365,7 @@ async fn get_history_dates(
     settings: tauri::State<'_, Arc<SettingsState>>,
 ) -> Result<Vec<String>, String> {
     let cfg = settings.get()?;
-    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
-    block_in(move || Ok(market_db::list_available_dates(&dir))).await
+    block_in(move || Ok(service::get_history_dates(&cfg))).await
 }
 
 #[cfg(feature = "desktop")]
@@ -388,8 +377,7 @@ async fn get_history_snapshot(
 ) -> Result<types::Snapshot, String> {
     let cfg = settings.get()?;
     let kind = board::BoardKind::parse(board.as_deref());
-    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
-    block_in(move || market_db::snapshot_for_date(&dir, kind, &date)).await
+    block_in(move || service::get_history_snapshot(&cfg, kind, &date)).await
 }
 
 #[cfg(feature = "desktop")]
@@ -439,6 +427,50 @@ impl DesktopAiSlots {
 }
 
 #[cfg(feature = "desktop")]
+struct DesktopAnalyzeCancels(std::sync::Mutex<std::collections::HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>);
+
+#[cfg(feature = "desktop")]
+impl DesktopAnalyzeCancels {
+    fn new() -> Self {
+        Self(std::sync::Mutex::new(std::collections::HashMap::new()))
+    }
+
+    fn register(&self, request_id: u64) -> Arc<std::sync::atomic::AtomicBool> {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if let Ok(mut map) = self.0.lock() {
+            map.insert(request_id, Arc::clone(&flag));
+        }
+        flag
+    }
+
+    fn remove(&self, request_id: u64) {
+        if let Ok(mut map) = self.0.lock() {
+            map.remove(&request_id);
+        }
+    }
+
+    fn cancel(&self, request_id: u64) {
+        if let Ok(map) = self.0.lock() {
+            if request_id == 0 {
+                for flag in map.values() {
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            } else if let Some(flag) = map.get(&request_id) {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AnalyzeStreamDeltaEvent {
+    request_id: u64,
+    delta: String,
+}
+
+#[cfg(feature = "desktop")]
 #[tauri::command]
 async fn analyze_stock(
     settings: tauri::State<'_, Arc<SettingsState>>,
@@ -450,6 +482,58 @@ async fn analyze_stock(
         .ok_or_else(|| "已有 AI 分析任务正在进行，请稍候".to_string())?;
     let cfg = settings.get()?;
     block_in(move || crate::deepseek::analyze_stock(&cfg, request)).await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+fn cancel_analyze(
+    cancels: tauri::State<'_, Arc<DesktopAnalyzeCancels>>,
+    request_id: u64,
+) {
+    cancels.cancel(request_id);
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn analyze_stock_stream(
+    app: tauri::AppHandle,
+    settings: tauri::State<'_, Arc<SettingsState>>,
+    ai_slots: tauri::State<'_, DesktopAiSlots>,
+    cancels: tauri::State<'_, Arc<DesktopAnalyzeCancels>>,
+    request_id: u64,
+    request: deepseek::AnalyzeRequest,
+) -> Result<deepseek::AnalyzeResult, String> {
+    let _permit = ai_slots
+        .try_acquire()
+        .ok_or_else(|| "已有 AI 分析任务正在进行，请稍候".to_string())?;
+    let cfg = settings.get()?;
+    let cancel_store = Arc::clone(&cancels);
+    let cancel_flag = cancel_store.register(request_id);
+    struct CancelCleanup {
+        store: Arc<DesktopAnalyzeCancels>,
+        id: u64,
+    }
+    impl Drop for CancelCleanup {
+        fn drop(&mut self) {
+            self.store.remove(self.id);
+        }
+    }
+    let _cleanup = CancelCleanup {
+        store: cancel_store,
+        id: request_id,
+    };
+    block_in(move || {
+        crate::deepseek::analyze_stock_stream(&cfg, request, &cancel_flag, |chunk| {
+            let _ = app.emit(
+                "analyze-stream",
+                AnalyzeStreamDeltaEvent {
+                    request_id,
+                    delta: chunk.to_string(),
+                },
+            );
+        })
+    })
+    .await
 }
 
 #[cfg(feature = "desktop")]
@@ -475,21 +559,7 @@ async fn test_deepseek_connection(
     model: Option<String>,
 ) -> Result<String, String> {
     let cfg = settings.get()?;
-    let effective_key = if api_key.trim().is_empty() {
-        cfg.deepseek_api_key.clone()
-    } else {
-        api_key
-    };
-    let effective_base = base_url
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| cfg.deepseek_base_url.clone());
-    let effective_model = model
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| cfg.deepseek_model.clone());
-    block_in(move || {
-        crate::deepseek::test_connection(&effective_key, &effective_base, &effective_model)
-    })
-    .await
+    block_in(move || service::test_deepseek_with_defaults(&cfg, api_key, base_url, model)).await
 }
 
 #[cfg(feature = "desktop")]
@@ -616,6 +686,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(refresh_state)
         .manage(DesktopAiSlots::new())
+        .manage(Arc::new(DesktopAnalyzeCancels::new()))
         .setup(|app| {
             let log_dir = app
                 .path()
@@ -669,6 +740,8 @@ pub fn run() {
             get_history_snapshot,
             get_daily_quotes,
             analyze_stock,
+            analyze_stock_stream,
+            cancel_analyze,
             pick_stocks,
             get_app_logs,
             get_app_log_path,

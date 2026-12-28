@@ -1,8 +1,8 @@
 //! 东方财富涨停池：按连板数构成涨停天梯。
 
-use crate::format::{
-    format_fund_amount, format_price, format_signed_percent, json_to_optional_float, shanghai_today,
-};
+use crate::format::{format_fund_amount, json_to_optional_float, shanghai_today};
+#[cfg(test)]
+use crate::format::{format_price, format_signed_percent};
 use crate::http::{self, USER_AGENT};
 use crate::types::StockRow;
 use chrono::{Datelike, Days, Weekday};
@@ -74,6 +74,7 @@ fn zttj_text(value: &Value) -> String {
     }
 }
 
+#[cfg(test)]
 pub fn row_from_pool_item(item: &Value, index: usize) -> Option<StockRow> {
     let code = item.get("c").and_then(Value::as_str)?.trim().to_string();
     if code.is_empty() {
@@ -160,57 +161,6 @@ pub(crate) fn fetch_pool(date: &str, cancel: Option<&AtomicBool>) -> Result<Vec<
         }
     }
     Ok(all)
-}
-
-#[allow(dead_code)]
-pub fn fetch_recent_pool(on_progress: impl Fn(&str)) -> Result<(Vec<Value>, String), String> {
-    let mut date = shanghai_today();
-    let mut last_err = String::new();
-    for offset in 0..14 {
-        if offset > 0 {
-            date = date.checked_sub_days(Days::new(1)).unwrap_or(date);
-        }
-        if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
-            continue;
-        }
-        let stamp = date.format("%Y%m%d").to_string();
-        on_progress(&format!("正在抓取涨停池 {stamp}"));
-        match fetch_pool(&stamp, None).or_else(|_| fetch_pool(&stamp, None)) {
-            Ok(pool) if !pool.is_empty() => return Ok((pool, stamp)),
-            Ok(_) => last_err = format!("{stamp} 无涨停数据"),
-            Err(err) => return Err(err),
-        }
-    }
-    Err(if last_err.is_empty() {
-        "未获取到涨停池数据".into()
-    } else {
-        last_err
-    })
-}
-
-#[allow(dead_code)]
-pub fn crawl_limit_up(on_progress: impl Fn(&str)) -> Result<(Vec<StockRow>, String), String> {
-    let (pool, stamp) = fetch_recent_pool(on_progress)?;
-    let mut rows = Vec::new();
-    for (i, item) in pool.iter().enumerate() {
-        if let Some(row) = row_from_pool_item(item, i + 1) {
-            rows.push(row);
-        }
-    }
-    if rows.is_empty() {
-        return Err(format!("{stamp} 涨停池无法解析"));
-    }
-    Ok((rows, stamp))
-}
-
-#[allow(dead_code)]
-pub fn is_auction_seal(fbt: &Value) -> bool {
-    let n = match fbt {
-        Value::Number(num) => num.as_i64().unwrap_or(0),
-        Value::String(s) => s.replace(':', "").parse::<i64>().unwrap_or(0),
-        _ => 0,
-    };
-    (91_500..=92_559).contains(&n)
 }
 
 /// 将东方财富涨停池的封板元信息叠加到本机行情库计算出的涨停天梯上（不覆盖已算出的连板天数）。
@@ -391,14 +341,6 @@ mod tests {
         assert_eq!(row["首次封板"], "09:25:00");
         assert_eq!(row["涨停统计"], "5天2板");
         assert_eq!(row["所属行业"], "电子元件");
-    }
-
-    #[test]
-    fn auction_seal_window() {
-        assert!(is_auction_seal(&json!(92500)));
-        assert!(is_auction_seal(&json!(91500)));
-        assert!(!is_auction_seal(&json!(93000)));
-        assert!(!is_auction_seal(&json!(0)));
     }
 
     #[test]

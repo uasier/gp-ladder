@@ -1,6 +1,7 @@
 use crate::applog;
 use crate::deepseek::{DEFAULT_ANALYSIS_PROMPT, DEFAULT_BASE_URL, DEFAULT_MODEL, DEFAULT_SCORE_PROMPT};
 use crate::fsutil;
+use crate::secret_store;
 use crate::stock_pick::DEFAULT_STOCK_PICK_PROMPT;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -181,6 +182,31 @@ pub fn load_from_file(path: &Path) -> AppSettings {
         }
     }
     migrate_legacy_prompts(&mut settings);
+    if secret_store::is_enabled() {
+        let file_key = settings.deepseek_api_key.trim().to_string();
+        if !file_key.is_empty() {
+            // 将旧版 settings.json 中的明文 Key 自动迁移进系统密钥链，并清除磁盘明文。
+            match secret_store::store_api_key(&file_key) {
+                Ok(()) => {
+                    let mut scrubbed = settings.clone();
+                    scrubbed.deepseek_api_key.clear();
+                    if let Ok(raw) = serde_json::to_string_pretty(&scrubbed) {
+                        let _ = fsutil::write_atomic_mode(path, raw, Some(0o600));
+                    }
+                    applog::info("settings", "已将 DeepSeek API Key 迁移至系统密钥链保存");
+                }
+                Err(err) => {
+                    applog::warn("settings", format!("{err}，继续使用本机受限配置文件"));
+                }
+            }
+        } else {
+            match secret_store::load_api_key() {
+                Ok(Some(secret)) => settings.deepseek_api_key = secret,
+                Ok(None) => {}
+                Err(err) => applog::warn("settings", err),
+            }
+        }
+    }
     apply_env(&mut settings);
     settings
 }
@@ -212,6 +238,23 @@ pub fn save_to_file(path: &Path, settings: &AppSettings) -> Result<(), String> {
     let mut to_save = settings.clone();
     if to_save.deepseek_api_key_from_env {
         to_save.deepseek_api_key.clear();
+    } else if secret_store::is_enabled() {
+        let key = to_save.deepseek_api_key.trim().to_string();
+        if key.is_empty() {
+            if let Err(err) = secret_store::delete_api_key() {
+                applog::warn("settings", err);
+            }
+        } else {
+            match secret_store::store_api_key(&key) {
+                Ok(()) => {
+                    // 密钥已安全存入 OS Keychain，不再把明文落入 settings.json
+                    to_save.deepseek_api_key.clear();
+                }
+                Err(err) => {
+                    applog::warn("settings", format!("{err}，降级写入 0o600 受限配置文件"));
+                }
+            }
+        }
     }
     let raw = serde_json::to_string_pretty(&to_save).map_err(|e| e.to_string())?;
     fsutil::write_atomic_mode(path, raw, Some(0o600)).map_err(|e| format!("写入设置失败: {e}"))
@@ -269,12 +312,6 @@ pub fn load(app: &AppHandle) -> AppSettings {
         }
     }
     settings
-}
-
-#[cfg(feature = "desktop")]
-#[allow(dead_code)]
-pub fn save(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
-    save_to_file(&config_path(app)?, settings)
 }
 
 pub fn resolved_cache_path(settings: &AppSettings) -> PathBuf {

@@ -387,6 +387,10 @@ fn run_refresh(
             };
             let cache_path = pipeline::cache_path(&settings, board);
             state.store_snapshot_cache(board, cache_path, Arc::new(snap));
+            crate::market_db::trim_day_cache(36);
+            crate::daily_quotes::trim_caches();
+            crate::stock_character::trim_expired_caches();
+            crate::holders::trim_expired_caches();
             emit_event("done", &progress, None);
             applog::info("refresh", progress);
         }

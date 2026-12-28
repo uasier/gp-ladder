@@ -8,6 +8,7 @@ import { AnalysisArticle } from "./AnalysisArticle"
 type Props = {
   open: boolean
   loading: boolean
+  streamText?: string
   error: string | null
   result: AnalyzeResult | null
   title: string
@@ -15,6 +16,20 @@ type Props = {
   onClose: () => void
   onCancel?: () => void
   onRetry: () => void
+}
+
+/** 流式输出阶段剥离末尾正在生成的 <!--GP_SCORE:... 标记，避免原始注释闪现。 */
+export function stripStreamingScoreTail(text: string): string {
+  const markerIdx = text.lastIndexOf("<!--GP_SCORE")
+  if (markerIdx !== -1) return text.slice(0, markerIdx).trimEnd()
+  const partialIdx = text.lastIndexOf("<!--")
+  if (partialIdx !== -1 && text.length - partialIdx <= 20) {
+    const tail = text.slice(partialIdx)
+    if ("<!--GP_SCORE:".startsWith(tail)) {
+      return text.slice(0, partialIdx).trimEnd()
+    }
+  }
+  return text
 }
 
 const SCENE_NAMES: Record<BoardKind, { name: string; tag: string }> = {
@@ -30,9 +45,10 @@ function clampPos(x: number, y: number) {
   }
 }
 
-export function AnalyzeFloat({ open, loading, error, result, title, board = "lxsz", onClose, onCancel, onRetry }: Props) {
+export function AnalyzeFloat({ open, loading, streamText = "", error, result, title, board = "lxsz", onClose, onCancel, onRetry }: Props) {
   const isMobile = useIsMobile()
   const panel = useRef<HTMLDivElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x: 48, y: 72 })
   const [elapsedSec, setElapsedSec] = useState(0)
   const posRef = useRef(pos)
@@ -94,6 +110,18 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
     if (!result?.analysis) return
     void copy(result.analysis)
   }
+
+  const visibleStreamText = loading ? stripStreamingScoreTail(streamText) : ""
+
+  useEffect(() => {
+    if (!loading || !visibleStreamText) return
+    const el = bodyRef.current
+    if (!el) return
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
+    if (nearBottom) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [loading, visibleStreamText])
 
   if (!open) return null
 
@@ -215,9 +243,9 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
               className="btn"
               style={{ padding: "4px 8px", fontSize: 12 }}
               onClick={onCancel}
-              title="取消本次分析请求"
+              title="停止当前 AI 流式生成"
             >
-              取消
+              停止生成
             </button>
           ) : null}
           <button type="button" className="btn" style={{ padding: "4px 8px", fontSize: 12 }} onClick={onClose} title="关闭 (Esc)">
@@ -233,7 +261,7 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
         <div className="score-meta">
           <div className="score-label">
             {loading
-              ? `深度研判中…${elapsedSec > 0 ? ` (${elapsedSec}s)` : ""}`
+              ? `${visibleStreamText ? "实时生成中…" : "深度研判中…"}${elapsedSec > 0 ? ` (${elapsedSec}s)` : ""}`
               : result?.scoreLabel
                 ? result.scoreLabel
                 : error
@@ -251,15 +279,23 @@ export function AnalyzeFloat({ open, loading, error, result, title, board = "lxs
             </div>
           ) : (
             <div className="muted" style={{ fontSize: 11.5 }}>
-              正在生成短线研判与评分（推理模型耗时稍长）
+              {visibleStreamText
+                ? `已流式输出 ${visibleStreamText.length} 字，完成后自动解析短线评分`
+                : "正在连接模型并流式生成短线研判（推理模型首字稍慢）"}
             </div>
           )}
         </div>
       </div>
-      <div className="analyze-float-body">
+      <div ref={bodyRef} className="analyze-float-body">
         {loading ? (
           <div className="an-loading">
             <div className="an-loading-bar" />
+            {visibleStreamText ? (
+              <div className="an-streaming-wrap">
+                <AnalysisArticle text={visibleStreamText} />
+                <span className="an-stream-cursor" aria-hidden="true" />
+              </div>
+            ) : null}
           </div>
         ) : error ? (
           <div className="analyze-error" role="alert">

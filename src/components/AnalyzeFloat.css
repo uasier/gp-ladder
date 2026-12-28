@@ -249,6 +249,23 @@ html[data-theme="dark"] .an-p strong {
   from { transform: translateX(-100%); }
   to { transform: translateX(350%); }
 }
+.an-streaming-wrap {
+  position: relative;
+}
+.an-stream-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 14px;
+  margin-left: 2px;
+  vertical-align: -2px;
+  border-radius: 1px;
+  background: var(--accent, #6366f1);
+  animation: an-blink 0.9s steps(2, start) infinite;
+}
+@keyframes an-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
 
 .analyze-mobile-mask {
   position: fixed;

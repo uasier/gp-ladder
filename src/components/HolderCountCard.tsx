@@ -1,40 +1,16 @@
-import { memo, useEffect, useState } from "react"
-import { clearHolderCount, loadHolderCount, presentHolder, type HolderCount, type HolderPresentation } from "../holders"
-import { errorMessage } from "../storage"
-
-type Phase = { kind: "loading" } | { kind: "error"; message: string } | HolderCount
+import { memo } from "react"
+import { useAsyncStockResource } from "../hooks/useAsyncStockResource"
+import { clearHolderCount, loadHolderCount, presentHolder, type HolderPresentation } from "../holders"
 
 export const HolderCountCard = memo(function HolderCountCard({ code }: { code: string }) {
-  const [attempt, setAttempt] = useState(0)
-  const [phase, setPhase] = useState<Phase>({ kind: "loading" })
-
-  useEffect(() => {
-    let alive = true
-    setPhase({ kind: "loading" })
-    loadHolderCount(code).then(
-      (value) => {
-        if (alive) setPhase(value)
-      },
-      (error: unknown) => {
-        if (!alive) return
-        setPhase({ kind: "error", message: errorMessage(error, "股东人数数据源暂时无法访问") })
-      },
-    )
-    return () => {
-      alive = false
-    }
-  }, [code, attempt])
-
-  const view = presentHolder(phase)
+  const { phase, retry } = useAsyncStockResource(code, loadHolderCount, clearHolderCount, "股东人数数据源暂时无法访问")
+  const view = presentHolder(phase.kind === "ok" ? phase.data : phase)
   return (
     <div className="drawer-card-group holder-card">
       <div className="drawer-group-title">
         <span>{view.title}</span>
       </div>
-      <HolderBody view={view} onRetry={() => {
-        clearHolderCount(code)
-        setAttempt((value) => value + 1)
-      }} />
+      <HolderBody view={view} onRetry={retry} />
     </div>
   )
 })

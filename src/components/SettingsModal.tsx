@@ -50,6 +50,8 @@ type Props = {
   onCheckUpdate: () => void
   onOpenRelease: (url?: string) => void
   onInstallUpdate: () => void
+  onExportBackup?: () => Promise<string>
+  onImportBackup?: (rawJson: string) => Promise<string>
 }
 
 export function SettingsModal({
@@ -67,8 +69,13 @@ export function SettingsModal({
   onCheckUpdate,
   onOpenRelease,
   onInstallUpdate,
+  onExportBackup,
+  onImportBackup,
 }: Props) {
   const [tab, setTab] = useState<Tab>("crawl")
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [backupFeedback, setBackupFeedback] = useState<{ ok: boolean; message: string } | null>(null)
+  const backupFileRef = useRef<HTMLInputElement>(null)
   const [maxPagesText, setMaxPagesText] = useState("0")
   const [apiKey, setApiKey] = useState("")
   const [clearSavedKey, setClearSavedKey] = useState(false)
@@ -143,6 +150,7 @@ export function SettingsModal({
     })
     setTestResult(null)
     setSaveError(null)
+    setBackupFeedback(null)
     setTab(initialTab)
     setActiveScene(initialPromptScene)
     setActiveKind("analysis")
@@ -385,6 +393,85 @@ export function SettingsModal({
                 <summary>本地快照缓存路径</summary>
                 <p className="muted tip" style={{ wordBreak: "break-all" }}>{settings.cachePath}</p>
               </details>
+            ) : null}
+            {onExportBackup || onImportBackup ? (
+              <div className="settings-section-card" style={{ marginTop: 14 }}>
+                <div className="section-card-header">
+                  <span className="section-card-title">配置与自选完整备份</span>
+                  <span className="section-card-hint">包含自选池、筛选方案、提示词与复盘历史（不含 API Key）</span>
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  {onExportBackup ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={backupBusy}
+                      onClick={() => {
+                        setBackupBusy(true)
+                        setBackupFeedback(null)
+                        void onExportBackup()
+                          .then((msg) => {
+                            if (mountedRef.current) setBackupFeedback({ ok: true, message: msg })
+                          })
+                          .catch((err) => {
+                            if (mountedRef.current) setBackupFeedback({ ok: false, message: errorMessage(err, "导出备份失败") })
+                          })
+                          .finally(() => {
+                            if (mountedRef.current) setBackupBusy(false)
+                          })
+                      }}
+                    >
+                      导出完整备份 (.json)
+                    </button>
+                  ) : null}
+                  {onImportBackup ? (
+                    <>
+                      <input
+                        ref={backupFileRef}
+                        type="file"
+                        accept=".json,application/json"
+                        style={{ display: "none" }}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0]
+                          e.target.value = ""
+                          if (!file) return
+                          setBackupBusy(true)
+                          setBackupFeedback(null)
+                          void file
+                            .text()
+                            .then((raw) => onImportBackup(raw))
+                            .then((msg) => {
+                              if (mountedRef.current) setBackupFeedback({ ok: true, message: msg })
+                            })
+                            .catch((err) => {
+                              if (mountedRef.current) setBackupFeedback({ ok: false, message: errorMessage(err, "恢复备份失败") })
+                            })
+                            .finally(() => {
+                              if (mountedRef.current) setBackupBusy(false)
+                            })
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={backupBusy}
+                        onClick={() => backupFileRef.current?.click()}
+                      >
+                        {backupBusy ? "处理中…" : "导入恢复 (.json)"}
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+                {backupFeedback ? (
+                  <p
+                    className={backupFeedback.ok ? "muted" : "up"}
+                    style={{ margin: "8px 0 0", fontSize: 12 }}
+                    role={backupFeedback.ok ? "status" : "alert"}
+                  >
+                    {backupFeedback.message}
+                  </p>
+                ) : null}
+              </div>
             ) : null}
           </div>
         ) : tab === "deepseek" ? (

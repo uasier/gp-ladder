@@ -3,9 +3,9 @@
 use crate::board::BoardKind;
 use crate::daily_quotes::{self, DailyQuote, DailyQuotes};
 use crate::format::{format_price, format_signed_percent, shanghai_today, to_optional_float};
-use crate::fsutil;
+use crate::market_sqlite;
 use crate::snapshot;
-use crate::stock_character::{KlineBar, StockKlineView};
+use crate::stock_character::StockKlineView;
 use crate::types::{Snapshot, StockRow};
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 use serde::{Deserialize, Serialize};
@@ -15,23 +15,38 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
 
 const LOOKBACK_CALENDAR_DAYS: i64 = 45;
 const RETENTION_CALENDAR_DAYS: i64 = 90;
 const REFRESH_RECENT: usize = 2;
-const MAX_DAY_CACHE: usize = 64;
+const MAX_DAY_CACHE: usize = 48;
 
 struct CachedDayEntry {
-    mtime: Option<SystemTime>,
-    len: u64,
+    stamp: Option<(u64, u64, u64, u64)>,
     day: Arc<DayFile>,
     sorted_by_code: bool,
 }
 
-fn day_cache() -> &'static Mutex<HashMap<PathBuf, CachedDayEntry>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedDayEntry>>> = OnceLock::new();
+fn day_cache() -> &'static Mutex<HashMap<(PathBuf, String), CachedDayEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), CachedDayEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 将内存日行情缓存裁剪到最近 N 条，控制常驻内存占用。
+pub fn trim_day_cache(max_entries: usize) {
+    let Ok(mut cache) = day_cache().lock() else {
+        return;
+    };
+    while cache.len() > max_entries {
+        let Some(oldest) = cache
+            .keys()
+            .min_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+            .cloned()
+        else {
+            break;
+        };
+        cache.remove(&oldest);
+    }
 }
 
 fn is_sorted_by_code(rows: &[StoredBar]) -> bool {
@@ -49,10 +64,10 @@ fn find_bar<'a>(day: &'a DayFile, sorted: bool, code: &str) -> Option<&'a Stored
     }
 }
 
-/// 并发预热本地行情库缓存（供自选池刷新现价时与网络请求重叠执行）。
+/// 预热本地 SQLite 行情库（确保旧 JSON 已迁移，无需把全市场 45 天搬入内存）。
 pub fn preload_recent_days(dir: &Path) {
     if dir.is_dir() {
-        let _ = load_days_cached(dir, &lookback_dates(shanghai_today()));
+        let _ = market_sqlite::ensure_migrated(dir);
     }
 }
 
@@ -137,86 +152,42 @@ pub fn snapshot_for_date(dir: &Path, board: BoardKind, date: &str) -> Result<Sna
     Ok(snap)
 }
 
-/// 离线回退：直接从本地行情库提取单股最近 N 个交易日走势。
+/// 离线回退：通过 SQLite `(code, trade_date)` 索引直接提取单股最近 N 个交易日走势（< 1ms）。
 pub fn local_kline_view(dir: &Path, code: &str, limit: usize) -> Option<StockKlineView> {
-    if !dir.is_dir() {
-        return None;
-    }
-    let mut dates: Vec<String> = stored_dates(dir).into_iter().collect();
-    dates.sort();
-    let take = limit.clamp(10, 90);
-    if dates.len() > take {
-        dates = dates.split_off(dates.len() - take);
-    }
-    let days = load_days_cached_with_meta(dir, &dates);
-    let mut bars = Vec::with_capacity(days.len());
-    let mut name = String::new();
-    for (day, sorted) in &days {
-        if let Some(bar) = find_bar(day, *sorted, code) {
-            if !bar.name.trim().is_empty() {
-                name = bar.name.clone();
-            }
-            let open = bar.prev_close.filter(|v| *v > 0.0).unwrap_or(bar.close);
-            bars.push(KlineBar {
-                date: day.date.clone(),
-                open,
-                high: bar.high.unwrap_or(bar.close.max(open)),
-                low: bar.low.unwrap_or(bar.close.min(open)),
-                close: bar.close,
-                volume: 0.0,
-                change_pct: bar.change_pct,
-                turnover: bar.turnover,
-            });
-        }
-    }
-    if bars.is_empty() {
-        return None;
-    }
-    Some(StockKlineView {
-        code: code.to_string(),
-        name,
-        source: "本地行情库日线".into(),
-        bars,
-    })
-}
-
-fn holiday_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+    market_sqlite::query_stock_kline(dir, code, limit)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-struct DayFile {
-    date: String,
+pub(crate) struct DayFile {
+    pub(crate) date: String,
     #[serde(default)]
-    source: String,
-    rows: Vec<StoredBar>,
+    pub(crate) source: String,
+    pub(crate) rows: Vec<StoredBar>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct StoredBar {
-    code: String,
+pub(crate) struct StoredBar {
+    pub(crate) code: String,
     #[serde(default)]
-    name: String,
+    pub(crate) name: String,
     #[serde(default)]
-    industry: String,
-    close: f64,
+    pub(crate) industry: String,
     #[serde(default)]
-    high: Option<f64>,
+    pub(crate) open: Option<f64>,
+    pub(crate) close: f64,
     #[serde(default)]
-    low: Option<f64>,
+    pub(crate) high: Option<f64>,
     #[serde(default)]
-    prev_close: Option<f64>,
+    pub(crate) low: Option<f64>,
     #[serde(default)]
-    change_pct: Option<f64>,
+    pub(crate) prev_close: Option<f64>,
     #[serde(default)]
-    turnover: Option<f64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-struct HolidayFile {
-    dates: Vec<String>,
+    pub(crate) volume: Option<f64>,
+    #[serde(default)]
+    pub(crate) change_pct: Option<f64>,
+    #[serde(default)]
+    pub(crate) turnover: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -261,47 +232,32 @@ pub fn trade_date_from_quote(quote_at: &str) -> String {
     last_weekday(shanghai_today()).format("%Y-%m-%d").to_string()
 }
 
-/// 只读已有行情库，并把当日行情接在后面。不联网补历史。
+/// 只读已有行情库（通过 SQLite 索引仅加载目标股票），并把当日行情接在后面。不联网补历史。
 pub fn moves_for_codes(dir: &Path, live: &[LivePoint]) -> HashMap<String, LocalMove> {
     if live.is_empty() {
         return HashMap::new();
     }
-    let stored_days = if dir.is_dir() {
-        load_days_cached_with_meta(dir, &lookback_dates(shanghai_today()))
-    } else {
-        Vec::new()
-    };
     let mut wanted_codes: Vec<&str> = live.iter().map(|point| point.code.as_str()).collect();
     wanted_codes.sort_unstable();
     wanted_codes.dedup();
-    let mut calendar_set: BTreeSet<String> = stored_days
-        .iter()
-        .map(|(day, _)| day.date.clone())
-        .collect();
-    let mut by_code: HashMap<&str, Vec<(&str, Cow<'_, StoredBar>)>> =
+
+    let min_date = (shanghai_today() - Duration::days(LOOKBACK_CALENDAR_DAYS))
+        .format("%Y-%m-%d")
+        .to_string();
+    let (cal_from_db, hist_from_db) = market_sqlite::query_codes_history(dir, &wanted_codes, &min_date)
+        .unwrap_or_default();
+
+    let mut calendar_set: BTreeSet<String> = cal_from_db.into_iter().collect();
+    let mut by_code: HashMap<String, Vec<(String, Cow<'_, StoredBar>)>> =
         HashMap::with_capacity(wanted_codes.len());
-    for (day, sorted) in &stored_days {
-        let date = day.date.as_str();
-        if *sorted {
-            for &code in &wanted_codes {
-                if let Some(bar) = find_bar(day, true, code) {
-                    by_code
-                        .entry(code)
-                        .or_insert_with(|| Vec::with_capacity(stored_days.len() + 1))
-                        .push((date, Cow::Borrowed(bar)));
-                }
-            }
-        } else {
-            let wanted_set: HashSet<&str> = wanted_codes.iter().copied().collect();
-            for bar in &day.rows {
-                if let Some(&code) = wanted_set.get(bar.code.as_str()) {
-                    by_code
-                        .entry(code)
-                        .or_insert_with(|| Vec::with_capacity(stored_days.len() + 1))
-                        .push((date, Cow::Borrowed(bar)));
-                }
-            }
-        }
+    for (code, entries) in hist_from_db {
+        by_code.insert(
+            code,
+            entries
+                .into_iter()
+                .map(|(d, b)| (d, Cow::Owned(b)))
+                .collect(),
+        );
     }
     for point in live {
         if !is_iso_date(&point.date) || point.close <= 0.0 {
@@ -312,15 +268,17 @@ pub fn moves_for_codes(dir: &Path, live: &[LivePoint]) -> HashMap<String, LocalM
             code: point.code.clone(),
             name: point.name.clone(),
             industry: String::new(),
+            open: None,
             close: point.close,
             high: point.high,
             low: point.low,
             prev_close: point.prev_close,
+            volume: None,
             change_pct: point.change_pct,
             turnover: point.turnover,
         };
-        let series = by_code.entry(point.code.as_str()).or_default();
-        if let Some((_, existing)) = series.iter_mut().find(|(date, _)| *date == point.date.as_str()) {
+        let series = by_code.entry(point.code.clone()).or_default();
+        if let Some((_, existing)) = series.iter_mut().find(|(date, _)| date == &point.date) {
             let owned = existing.to_mut();
             if owned.name.is_empty() {
                 owned.name = bar.name;
@@ -332,7 +290,7 @@ pub fn moves_for_codes(dir: &Path, live: &[LivePoint]) -> HashMap<String, LocalM
             owned.change_pct = bar.change_pct.or(owned.change_pct);
             owned.turnover = bar.turnover.or(owned.turnover);
         } else {
-            series.push((point.date.as_str(), Cow::Owned(bar)));
+            series.push((point.date.clone(), Cow::Owned(bar)));
         }
     }
     let calendar_owned: Vec<String> = calendar_set.into_iter().collect();
@@ -341,15 +299,15 @@ pub fn moves_for_codes(dir: &Path, live: &[LivePoint]) -> HashMap<String, LocalM
     let mut out = HashMap::with_capacity(by_code.len());
     for (code, mut entries) in by_code {
         if !entries.windows(2).all(|w| w[0].0 < w[1].0) {
-            entries.sort_by(|left, right| left.0.cmp(right.0));
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
             entries.dedup_by(|left, right| left.0 == right.0);
         }
         let bars: Vec<(&str, &StoredBar)> = entries
             .iter()
-            .map(|(date, bar)| (*date, bar.as_ref()))
+            .map(|(date, bar)| (date.as_str(), bar.as_ref()))
             .collect();
         if let Some(item) = move_of(&bars, &calendar, &calendar_index) {
-            out.insert(code.to_string(), item);
+            out.insert(code, item);
         }
     }
     out
@@ -465,10 +423,10 @@ pub fn build_limit_up(
 }
 
 fn is_final_historical_day(dir: &Path, date: &str) -> bool {
-    let Some((day, _)) = load_day_cached_entry(&dir.join(format!("{date}.json"))) else {
+    let Some(source) = market_sqlite::day_source(dir, date) else {
         return false;
     };
-    !day.rows.is_empty() && day.source != "eastmoney-live" && !day.source.is_empty()
+    source != "eastmoney-live" && !source.is_empty()
 }
 
 fn prepare_days(
@@ -586,16 +544,19 @@ fn prune_old_days(dir: &Path, today: NaiveDate) {
     let cutoff = (today - Duration::days(RETENTION_CALENDAR_DAYS))
         .format("%Y-%m-%d")
         .to_string();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        let Some(date) = name.strip_suffix(".json") else {
-            continue;
-        };
-        if is_iso_date(date) && date < cutoff.as_str() {
-            let _ = fs::remove_file(entry.path());
+    let _ = market_sqlite::prune_old_days(dir, &cutoff);
+    if let Ok(mut cache) = day_cache().lock() {
+        cache.retain(|(d, date), _| d != dir || date.as_str() >= cutoff.as_str());
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(date) = name.strip_suffix(".json") else {
+                continue;
+            };
+            if is_iso_date(date) && date < cutoff.as_str() {
+                let _ = fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -657,10 +618,12 @@ fn stored_from_quote(quote: &DailyQuote) -> Option<StoredBar> {
         code: quote.code.clone(),
         name: quote.name.clone(),
         industry: quote.industry.clone(),
+        open: quote.open.filter(|value| value.is_finite() && *value > 0.0),
         close,
         high: quote.high.filter(|value| value.is_finite() && *value > 0.0),
         low: quote.low.filter(|value| value.is_finite() && *value > 0.0),
         prev_close: quote.prev_close.filter(|value| value.is_finite() && *value > 0.0),
+        volume: quote.volume.filter(|value| value.is_finite() && *value >= 0.0),
         change_pct: quote.change_pct.filter(|value| value.is_finite()),
         turnover: quote.turnover.filter(|value| value.is_finite() && *value >= 0.0),
     })
@@ -670,29 +633,28 @@ fn save_day(dir: &Path, day: &DayFile) -> Result<(), String> {
     if day.rows.is_empty() {
         return Ok(());
     }
-    let path = dir.join(format!("{}.json", day.date));
-    let raw = serde_json::to_vec(day).map_err(|err| format!("无法序列化行情: {err}"))?;
-    fsutil::write_atomic_fast(&path, &raw).map_err(|err| format!("保存行情库失败: {err}"))?;
-    if let Ok(meta) = fs::metadata(&path) {
-        let mtime = meta.modified().ok();
-        let len = meta.len();
-        let sorted = is_sorted_by_code(&day.rows);
-        if let Ok(mut cache) = day_cache().lock() {
-            if cache.len() >= MAX_DAY_CACHE && !cache.contains_key(&path) {
-                if let Some(oldest) = cache.keys().min().cloned() {
-                    cache.remove(&oldest);
-                }
+    market_sqlite::save_day(dir, day)?;
+    let stamp = market_sqlite::file_stamp(dir);
+    let sorted = is_sorted_by_code(&day.rows);
+    let key = (dir.to_path_buf(), day.date.clone());
+    if let Ok(mut cache) = day_cache().lock() {
+        if cache.len() >= MAX_DAY_CACHE && !cache.contains_key(&key) {
+            if let Some(oldest) = cache
+                .keys()
+                .min_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+                .cloned()
+            {
+                cache.remove(&oldest);
             }
-            cache.insert(
-                path,
-                CachedDayEntry {
-                    mtime,
-                    len,
-                    day: Arc::new(day.clone()),
-                    sorted_by_code: sorted,
-                },
-            );
         }
+        cache.insert(
+            key,
+            CachedDayEntry {
+                stamp,
+                day: Arc::new(day.clone()),
+                sorted_by_code: sorted,
+            },
+        );
     }
     Ok(())
 }
@@ -701,7 +663,7 @@ fn save_day(dir: &Path, day: &DayFile) -> Result<(), String> {
 fn load_days(dir: &Path, candidates: &[String]) -> Vec<DayFile> {
     let mut days = Vec::new();
     for date in candidates {
-        let Some(day) = read_json::<DayFile>(&dir.join(format!("{date}.json"))) else {
+        let Some(day) = market_sqlite::load_day(dir, date) else {
             continue;
         };
         if day.date == *date && !day.rows.is_empty() {
@@ -712,31 +674,36 @@ fn load_days(dir: &Path, candidates: &[String]) -> Vec<DayFile> {
     days
 }
 
-fn load_day_cached_entry(path: &Path) -> Option<(Arc<DayFile>, bool)> {
-    let meta = fs::metadata(path).ok()?;
-    let mtime = meta.modified().ok();
-    let len = meta.len();
-    if let Ok(cache) = day_cache().lock() {
-        if let Some(entry) = cache.get(path) {
-            if entry.mtime == mtime && entry.len == len {
-                return Some((Arc::clone(&entry.day), entry.sorted_by_code));
+fn load_day_cached_entry(dir: &Path, date: &str) -> Option<(Arc<DayFile>, bool)> {
+    let stamp = market_sqlite::file_stamp(dir);
+    let key = (dir.to_path_buf(), date.to_string());
+    if stamp.is_some() {
+        if let Ok(cache) = day_cache().lock() {
+            if let Some(entry) = cache.get(&key) {
+                if entry.stamp == stamp {
+                    return Some((Arc::clone(&entry.day), entry.sorted_by_code));
+                }
             }
         }
     }
-    let parsed = read_json::<DayFile>(path)?;
+    let parsed = market_sqlite::load_day(dir, date)?;
     let sorted = is_sorted_by_code(&parsed.rows);
     let arc = Arc::new(parsed);
+    let fresh_stamp = market_sqlite::file_stamp(dir);
     if let Ok(mut cache) = day_cache().lock() {
-        if cache.len() >= MAX_DAY_CACHE && !cache.contains_key(path) {
-            if let Some(oldest) = cache.keys().min().cloned() {
+        if cache.len() >= MAX_DAY_CACHE && !cache.contains_key(&key) {
+            if let Some(oldest) = cache
+                .keys()
+                .min_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+                .cloned()
+            {
                 cache.remove(&oldest);
             }
         }
         cache.insert(
-            path.to_path_buf(),
+            key,
             CachedDayEntry {
-                mtime,
-                len,
+                stamp: fresh_stamp,
                 day: Arc::clone(&arc),
                 sorted_by_code: sorted,
             },
@@ -748,7 +715,7 @@ fn load_day_cached_entry(path: &Path) -> Option<(Arc<DayFile>, bool)> {
 fn load_days_cached_with_meta(dir: &Path, dates: &[String]) -> Vec<(Arc<DayFile>, bool)> {
     let mut days = Vec::with_capacity(dates.len());
     for date in dates {
-        let Some((day, sorted)) = load_day_cached_entry(&dir.join(format!("{date}.json"))) else {
+        let Some((day, sorted)) = load_day_cached_entry(dir, date) else {
             continue;
         };
         if day.date == *date && !day.rows.is_empty() {
@@ -767,55 +734,19 @@ fn load_days_cached(dir: &Path, dates: &[String]) -> Vec<Arc<DayFile>> {
 }
 
 fn stored_dates(dir: &Path) -> HashSet<String> {
-    let mut dates = HashSet::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return dates;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        let Some(date) = name.strip_suffix(".json") else {
-            continue;
-        };
-        if is_iso_date(date) && entry.metadata().map(|m| m.len() > 2).unwrap_or(false) {
-            dates.insert(date.to_string());
-        }
-    }
-    dates
+    market_sqlite::stored_dates(dir)
 }
 
-fn is_iso_date(text: &str) -> bool {
+pub(crate) fn is_iso_date(text: &str) -> bool {
     text.len() == 10 && NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
 }
 
-fn holiday_path(dir: &Path) -> PathBuf {
-    dir.join("holidays.json")
-}
-
 fn load_holidays(dir: &Path) -> HashSet<String> {
-    read_json::<HolidayFile>(&holiday_path(dir))
-        .map(|file| file.dates.into_iter().collect())
-        .unwrap_or_default()
+    market_sqlite::load_holidays(dir)
 }
 
 fn remember_holiday(dir: &Path, date: &str) -> Result<(), String> {
-    let _guard = holiday_lock()
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    let mut dates = load_holidays(dir);
-    dates.insert(date.to_string());
-    let mut list: Vec<_> = dates.into_iter().collect();
-    list.sort();
-    write_json(&holiday_path(dir), &HolidayFile { dates: list })
-}
-
-fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    let raw = serde_json::to_vec(value).map_err(|err| format!("无法序列化行情: {err}"))?;
-    fsutil::write_atomic_fast(path, raw).map_err(|err| format!("保存行情库失败: {err}"))
-}
-
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
-    let raw = fs::read(path).ok()?;
-    serde_json::from_slice(&raw).ok()
+    market_sqlite::remember_holiday(dir, date)
 }
 
 fn collect_candidate_histories<'a, D: Borrow<DayFile>>(
@@ -1321,10 +1252,12 @@ mod tests {
             code: code.into(),
             name: "样例".into(),
             industry: "银行".into(),
+            open: Some(prev),
             close,
             high: Some(close + 0.1),
             low: Some(close - 0.1),
             prev_close: Some(prev),
+            volume: Some(12345.0),
             change_pct: Some((close - prev) / prev * 100.0),
             turnover,
         }
@@ -1541,9 +1474,42 @@ mod tests {
         save_day(&dir, &day("2026-12-20", vec![bar("000001", 10.5, 10.0, Some(1.2))])).unwrap();
         remember_holiday(&dir, "2026-10-01").unwrap();
         prune_old_days(&dir, today);
-        assert!(!dir.join("2026-01-05.json").exists());
-        assert!(dir.join("2026-12-20.json").exists());
-        assert!(dir.join("holidays.json").exists());
+        let dates = stored_dates(&dir);
+        assert!(!dates.contains("2026-01-05"));
+        assert!(dates.contains("2026-12-20"));
+        assert!(load_holidays(&dir).contains("2026-10-01"));
+        assert!(dir.join("market.sqlite").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_json_files_auto_migrate_to_sqlite_and_cleanup() {
+        let dir = std::env::temp_dir().join(format!("gp-migrate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let legacy_day = day("2026-11-10", vec![named("600519", "贵州茅台", 1528.0, 1500.0)]);
+        fs::write(
+            dir.join("2026-11-10.json"),
+            serde_json::to_vec(&legacy_day).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("holidays.json"),
+            br#"{"dates":["2026-10-01","2026-10-02"]}"#,
+        )
+        .unwrap();
+
+        let dates = list_available_dates(&dir);
+        assert_eq!(dates, vec!["2026-11-10"]);
+        assert!(load_holidays(&dir).contains("2026-10-01"));
+        assert!(dir.join("market.sqlite").is_file());
+        assert!(!dir.join("2026-11-10.json").exists());
+        assert!(!dir.join("holidays.json").exists());
+
+        let kline = local_kline_view(&dir, "600519", 10).unwrap();
+        assert_eq!(kline.bars.len(), 1);
+        assert_eq!(kline.bars[0].close, 1528.0);
+        assert_eq!(kline.bars[0].volume, 12345.0);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -271,11 +271,6 @@ pub fn error(source: &str, message: impl Into<String>) {
     log("error", source, message);
 }
 
-#[allow(dead_code)]
-pub fn debug(source: &str, message: impl Into<String>) {
-    log("debug", source, message);
-}
-
 pub fn snapshot(limit: usize) -> Vec<LogEntry> {
     let n = limit.clamp(1, MEM_CAP);
     let g = state().lock().unwrap_or_else(|e| e.into_inner());

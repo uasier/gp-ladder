@@ -307,6 +307,39 @@ pub fn fetch_eastmoney_snapshots(
     if is_cancelled() {
         return Err("已取消".into());
     }
+    let missing_codes: Vec<String> = secid_pairs
+        .iter()
+        .filter(|(code, _)| !metrics.contains_key(code))
+        .map(|(code, _)| code.clone())
+        .collect();
+    if !missing_codes.is_empty() && (succeeded == 0 || failed > 0) {
+        on_progress(&format!(
+            "东方财富部分失败，改用腾讯行情补齐 {} 只…",
+            missing_codes.len()
+        ));
+        match fetch_tencent_snapshots(&missing_codes, cancel) {
+            Ok(fallback) if !fallback.is_empty() => {
+                applog::warn(
+                    "quotes",
+                    format!(
+                        "东方财富行情{}，已通过腾讯行情补齐 {}/{} 只",
+                        if succeeded == 0 { "不可用" } else { "部分批次失败" },
+                        fallback.len(),
+                        missing_codes.len()
+                    ),
+                );
+                for (code, item) in fallback {
+                    metrics.entry(code).or_insert(item);
+                }
+                return Ok(metrics);
+            }
+            Ok(_) => {}
+            Err(fb_err) if fb_err == "已取消" => return Err(fb_err),
+            Err(fb_err) => {
+                applog::warn("quotes", format!("腾讯备源实时行情也失败: {fb_err}"));
+            }
+        }
+    }
     if succeeded == 0 && total_batches > 0 {
         return Err(format!("拉取东方财富实时行情失败: {last_err}"));
     }
@@ -533,6 +566,59 @@ pub fn fetch_code_quotes(codes: &[String]) -> Result<Vec<CodeQuote>, String> {
     if pairs.is_empty() {
         return Ok(Vec::new());
     }
+    let eastmoney_res = fetch_eastmoney_code_quotes(&pairs);
+    let mut by_code: HashMap<String, CodeQuote> = HashMap::with_capacity(pairs.len());
+    let mut em_error: Option<String> = None;
+    match eastmoney_res {
+        Ok(list) => {
+            for q in list {
+                by_code.insert(q.code.clone(), q);
+            }
+        }
+        Err(err) => {
+            em_error = Some(err);
+        }
+    }
+    let missing: Vec<String> = pairs
+        .iter()
+        .filter(|(code, _)| !by_code.contains_key(code))
+        .map(|(code, _)| code.clone())
+        .collect();
+    if !missing.is_empty() && (em_error.is_some() || by_code.len() * 2 < pairs.len()) {
+        match fetch_tencent_code_quotes(&missing) {
+            Ok(fallback) if !fallback.is_empty() => {
+                applog::warn(
+                    "quotes",
+                    format!(
+                        "东方财富自选现价{}，已用腾讯行情补齐 {}/{} 只",
+                        if em_error.is_some() { "不可用" } else { "不完整" },
+                        fallback.len(),
+                        missing.len()
+                    ),
+                );
+                for q in fallback {
+                    by_code.entry(q.code.clone()).or_insert(q);
+                }
+            }
+            Ok(_) => {}
+            Err(fb_err) => {
+                applog::warn("quotes", format!("腾讯备源自选现价失败: {fb_err}"));
+            }
+        }
+    }
+    if by_code.is_empty() {
+        return Err(em_error.unwrap_or_else(|| "未获取到这些股票的现价".into()));
+    }
+    let mut quotes = Vec::with_capacity(by_code.len());
+    for (code, _) in &pairs {
+        if let Some(q) = by_code.remove(code) {
+            quotes.push(q);
+        }
+    }
+    Ok(quotes)
+}
+
+fn fetch_eastmoney_code_quotes(pairs: &[(String, String)]) -> Result<Vec<CodeQuote>, String> {
     let chunks: Vec<String> = pairs
         .chunks(50)
         .map(|chunk| {
@@ -614,10 +700,192 @@ pub fn fetch_code_quotes(codes: &[String]) -> Result<Vec<CodeQuote>, String> {
             }
         };
     }
-    if quotes.is_empty() {
-        return Err("未获取到这些股票的现价".into());
-    }
     Ok(quotes)
+}
+
+/// 腾讯财经股票前缀映射：沪市 `sh`、深市 `sz`、北交所 `bj`。
+pub fn tencent_symbol(code: &str) -> Option<String> {
+    let trimmed = code.trim();
+    if trimmed.len() != 6 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if trimmed.starts_with('6') {
+        Some(format!("sh{trimmed}"))
+    } else if trimmed.starts_with('0') || trimmed.starts_with('3') {
+        Some(format!("sz{trimmed}"))
+    } else if trimmed.starts_with("92") || trimmed.starts_with('4') || trimmed.starts_with('8') {
+        Some(format!("bj{trimmed}"))
+    } else {
+        None
+    }
+}
+
+fn parse_tencent_float(fields: &[&str], idx: usize) -> Option<f64> {
+    let raw = fields.get(idx)?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    raw.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn format_tencent_datetime(raw: &str) -> String {
+    let s = raw.trim();
+    if s.len() >= 14 && s.as_bytes()[..14].iter().all(|b| b.is_ascii_digit()) {
+        return format!(
+            "{}-{}-{} {}:{}:{}",
+            &s[0..4],
+            &s[4..6],
+            &s[6..8],
+            &s[8..10],
+            &s[10..12],
+            &s[12..14]
+        );
+    }
+    String::new()
+}
+
+fn parse_tencent_quote_line(line: &str) -> Option<(CodeQuote, QuoteMetrics)> {
+    let eq = line.find('=')?;
+    let body = line[eq + 1..].trim().trim_end_matches(';').trim();
+    let inner = body.strip_prefix('"')?.strip_suffix('"')?;
+    if inner.is_empty() {
+        return None;
+    }
+    let fields: Vec<&str> = inner.split('~').collect();
+    if fields.len() < 40 {
+        return None;
+    }
+    let name = fields.get(1)?.trim().to_string();
+    let code = fields.get(2)?.trim().to_string();
+    quote_secid(&code)?;
+    let price = parse_tencent_float(&fields, 3).filter(|v| *v > 0.0);
+    let prev_close = parse_tencent_float(&fields, 4).filter(|v| *v > 0.0);
+    let open = parse_tencent_float(&fields, 5).filter(|v| *v > 0.0);
+    let quote_at = format_tencent_datetime(fields.get(30).copied().unwrap_or(""));
+    let change_pct = parse_tencent_float(&fields, 32);
+    let high = parse_tencent_float(&fields, 33).filter(|v| *v > 0.0);
+    let low = parse_tencent_float(&fields, 34).filter(|v| *v > 0.0);
+    let amount = fields
+        .get(35)
+        .and_then(|s| s.split('/').nth(2))
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .or_else(|| {
+            parse_tencent_float(&fields, 37)
+                .filter(|v| *v >= 0.0)
+                .map(|wan| wan * 10_000.0)
+        });
+    let turnover = parse_tencent_float(&fields, 38).filter(|v| *v >= 0.0);
+    let pe = parse_tencent_float(&fields, 39);
+    let float_mcap = parse_tencent_float(&fields, 44)
+        .filter(|v| *v > 0.0)
+        .map(|yi| yi * 100_000_000.0);
+    let total_mcap = parse_tencent_float(&fields, 45)
+        .filter(|v| *v > 0.0)
+        .map(|yi| yi * 100_000_000.0);
+    let volume_ratio = parse_tencent_float(&fields, 49).filter(|v| *v >= 0.0);
+    let quote_ts = if quote_at.len() == 19 {
+        chrono::NaiveDateTime::parse_from_str(&quote_at, "%Y-%m-%d %H:%M:%S")
+            .ok()
+            .and_then(|dt| {
+                chrono::FixedOffset::east_opt(8 * 3600)
+                    .and_then(|tz| dt.and_local_timezone(tz).single())
+            })
+            .map(|dt| dt.timestamp() as f64)
+    } else {
+        None
+    };
+
+    let metrics = QuoteMetrics {
+        price,
+        change_pct,
+        amount,
+        turnover,
+        volume_ratio,
+        pe,
+        high,
+        low,
+        open,
+        prev_close,
+        total_mcap,
+        float_mcap,
+        retail_amount: None,
+        retail_pct: None,
+        quote_ts,
+    };
+    let code_quote = CodeQuote {
+        code,
+        name,
+        industry: String::new(),
+        price,
+        change_pct,
+        quote_at,
+        open,
+        high,
+        low,
+        prev_close,
+        turnover,
+        volume_ratio,
+        amount,
+        pe,
+        retail_pct: None,
+        retail_amount: None,
+        rise_days: None,
+        rise_pct: None,
+        rise_turnover: None,
+        limit_days: None,
+        limit_pct: None,
+        limit_turnover: None,
+        limit_stat: String::new(),
+    };
+    Some((code_quote, metrics))
+}
+
+fn fetch_tencent_raw(
+    codes: &[String],
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<(CodeQuote, QuoteMetrics)>, String> {
+    let symbols: Vec<String> = codes
+        .iter()
+        .filter_map(|c| tencent_symbol(c))
+        .collect();
+    if symbols.is_empty() {
+        return Ok(Vec::new());
+    }
+    let headers = [
+        ("User-Agent", USER_AGENT),
+        ("Referer", "https://gu.qq.com/"),
+    ];
+    let mut out = Vec::with_capacity(symbols.len());
+    for chunk in symbols.chunks(60) {
+        if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
+            return Err("已取消".into());
+        }
+        let url = format!("https://qt.gtimg.cn/q={}", chunk.join(","));
+        let text = http::get_text(&url, &headers, Duration::from_secs(10))?;
+        for line in text.lines() {
+            if let Some(parsed) = parse_tencent_quote_line(line) {
+                out.push(parsed);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn fetch_tencent_snapshots(
+    codes: &[String],
+    cancel: Option<&AtomicBool>,
+) -> Result<HashMap<String, QuoteMetrics>, String> {
+    let items = fetch_tencent_raw(codes, cancel)?;
+    Ok(items
+        .into_iter()
+        .map(|(q, m)| (q.code, m))
+        .collect())
+}
+
+fn fetch_tencent_code_quotes(codes: &[String]) -> Result<Vec<CodeQuote>, String> {
+    let items = fetch_tencent_raw(codes, None)?;
+    Ok(items.into_iter().map(|(q, _)| q).collect())
 }
 
 #[cfg(test)]
@@ -713,5 +981,32 @@ mod tests {
         assert_eq!(quote.open, Some(1670.0));
         assert!(quote.quote_at.contains('-'));
         assert!(parse_code_quote(&serde_json::json!({"f12": "111111"})).is_none());
+    }
+
+    #[test]
+    fn tencent_symbol_and_line_parser_extract_full_metrics() {
+        assert_eq!(tencent_symbol("600519").as_deref(), Some("sh600519"));
+        assert_eq!(tencent_symbol("000001").as_deref(), Some("sz000001"));
+        assert_eq!(tencent_symbol("300750").as_deref(), Some("sz300750"));
+        assert_eq!(tencent_symbol("920001").as_deref(), Some("bj920001"));
+        assert_eq!(tencent_symbol("111111"), None);
+
+        let sample = r#"v_sh600519="1~贵州茅台~600519~1528.00~1531.49~1531.03~27727~13391~14336~1528.00~12~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~~20261228150548~-3.49~-0.23~1548.58~1519.00~1528.00/27727/4248801419~27727~424880~0.22~23.25~~1548.58~1519.00~1.93~19101.25~19101.25~7.99~1684.64~1378.34~1.05~12~";"#;
+        let (q, m) = parse_tencent_quote_line(sample).unwrap();
+        assert_eq!(q.code, "600519");
+        assert_eq!(q.name, "贵州茅台");
+        assert_eq!(q.price, Some(1528.0));
+        assert_eq!(q.prev_close, Some(1531.49));
+        assert_eq!(q.open, Some(1531.03));
+        assert_eq!(q.high, Some(1548.58));
+        assert_eq!(q.low, Some(1519.0));
+        assert_eq!(q.change_pct, Some(-0.23));
+        assert_eq!(q.turnover, Some(0.22));
+        assert_eq!(q.pe, Some(23.25));
+        assert_eq!(q.volume_ratio, Some(1.05));
+        assert_eq!(q.amount, Some(4_248_801_419.0));
+        assert_eq!(q.quote_at, "2026-12-28 15:05:48");
+        assert_eq!(m.float_mcap, Some(1_910_125_000_000.0));
+        assert_eq!(m.total_mcap, Some(1_910_125_000_000.0));
     }
 }

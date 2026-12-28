@@ -30,6 +30,13 @@ fn cache_map() -> &'static Mutex<HashMap<String, CacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 回收过期的股东户数内存缓存。
+pub fn trim_expired_caches() {
+    if let Ok(mut cache) = cache_map().lock() {
+        cache.retain(|_, entry| entry.at.elapsed() < CACHE_TTL);
+    }
+}
+
 fn flight_map() -> &'static Mutex<HolderFlightMap> {
     static FLIGHT: OnceLock<Mutex<HolderFlightMap>> = OnceLock::new();
     FLIGHT.get_or_init(|| Mutex::new(HashMap::new()))

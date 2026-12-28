@@ -198,53 +198,6 @@ pub fn save_cache(path: &Path, rows: &[StockRow], updated_at: &str) -> Result<()
     fsutil::write_atomic_fast(path, raw).map_err(|e| format!("保存快照失败: {e}"))
 }
 
-#[allow(dead_code)]
-pub fn from_engine_event(value: &Value) -> Snapshot {
-    if value.get("rows").is_some() {
-        return from_payload_owned(value.clone());
-    }
-    Snapshot::empty()
-}
-
-#[allow(dead_code)]
-fn from_payload_owned(mut value: Value) -> Snapshot {
-    let updated_at = value
-        .get("updated_at")
-        .or_else(|| value.get("updatedAt"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    let rows = match value.get_mut("rows").map(Value::take) {
-        Some(Value::Array(arr)) => arr.into_iter().filter_map(row_from_value_owned).collect(),
-        _ => Vec::new(),
-    };
-    build_snapshot(rows, updated_at)
-}
-
-#[allow(dead_code)]
-fn row_from_value_owned(value: Value) -> Option<StockRow> {
-    let Value::Object(obj) = value else {
-        return None;
-    };
-    let mut row = StockRow::new();
-    for (key, val) in obj {
-        row.insert(intern_field_key(&key), value_to_string_owned(val));
-    }
-    Some(row)
-}
-
-#[allow(dead_code)]
-fn value_to_string_owned(value: Value) -> String {
-    match value {
-        Value::Null => String::new(),
-        Value::String(s) => s,
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        other => other.to_string(),
-    }
-}
-
 pub fn build_snapshot(rows: Vec<StockRow>, updated_at: Option<String>) -> Snapshot {
     let mut max_days: i64 = 0;
     let mut industries_set: BTreeSet<&str> = BTreeSet::new();
@@ -311,19 +264,5 @@ mod tests {
         assert_eq!(snap.quote_at.as_deref(), Some("2026-09-11 11:00:00"));
         assert_eq!(snap.industries, vec!["银行".to_string()]);
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn engine_snapshot_event_maps_rows() {
-        let value = serde_json::json!({
-            "type": "snapshot",
-            "rows": [{"股票代码": "000002", "连涨天数": "5", "所属行业": "电子"}],
-            "updated_at": "2026-09-12 09:00:00",
-            "count": 1
-        });
-        let snap = from_engine_event(&value);
-        assert_eq!(snap.count, 1);
-        assert_eq!(snap.max_days, 5);
-        assert_eq!(snap.rows[0]["股票代码"], "000002");
     }
 }

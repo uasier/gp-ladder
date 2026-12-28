@@ -4,8 +4,9 @@
 //! 前复权（fqt=1）的开高低收只用于连涨和波动；不复权（fqt=0）的涨跌额、涨跌幅用于判断收盘涨停。
 //! 权重、满分刻度和样本下限是本应用的产品规则，不是交易所标准，也没有做过收益回测。
 
+use crate::applog;
 use crate::http::{self, USER_AGENT};
-use crate::quotes::quote_secid;
+use crate::quotes::{quote_secid, tencent_symbol};
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 #[cfg(test)]
 use chrono::{Datelike, Duration, TimeZone};
@@ -197,7 +198,20 @@ fn kline_cache_map() -> &'static Mutex<HashMap<String, KlineCacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn cache_kline_bars(code: &str, name: &str, bars: &[ParsedBar]) -> Arc<StockKlineView> {
+const TENCENT_KLINE_URL: &str = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get";
+
+/// 回收已过期的股性与日 K 缓存条目。
+pub fn trim_expired_caches() {
+    let now = shanghai_now(Utc::now());
+    if let Ok(mut cache) = cache_store_map().lock() {
+        cache.retain(|_, entry| is_entry_fresh(entry, now));
+    }
+    if let Ok(mut cache) = kline_cache_map().lock() {
+        cache.retain(|_, entry| entry.at.elapsed() < KLINE_CACHE_TTL);
+    }
+}
+
+fn cache_kline_bars(code: &str, name: &str, bars: &[ParsedBar], source: &str) -> Arc<StockKlineView> {
     let converted: Vec<KlineBar> = bars
         .iter()
         .filter(|b| b.close.is_finite() && b.close > 0.0)
@@ -215,7 +229,7 @@ fn cache_kline_bars(code: &str, name: &str, bars: &[ParsedBar]) -> Arc<StockKlin
     let view = Arc::new(StockKlineView {
         code: code.to_string(),
         name: name.to_string(),
-        source: "东方财富前复权日K".into(),
+        source: source.into(),
         bars: converted,
     });
     if let Ok(mut cache) = kline_cache_map().lock() {
@@ -254,11 +268,19 @@ pub fn lookup_stock_kline(code: &str, limit: usize) -> Result<StockKlineView, St
         Some(view) => view,
         None => {
             let secid = quote_secid(&code).ok_or_else(|| "暂不支持该股票代码".to_string())?;
-            let parsed = fetch_kline(&secid, 1)?;
-            if parsed.code != code {
-                return Err("日 K 返回的代码和请求不一致".into());
+            match fetch_kline(&secid, 1) {
+                Ok(parsed) if parsed.code == code && !parsed.bars.is_empty() => {
+                    cache_kline_bars(&code, &parsed.name, &parsed.bars, "东方财富前复权日K")
+                }
+                Ok(_) | Err(_) => match fetch_tencent_kline(&code, KLINE_LIMIT) {
+                    Ok(parsed) if !parsed.bars.is_empty() => {
+                        applog::warn("kline", format!("{code} 东方财富日 K 不可用，已切换腾讯财经日 K"));
+                        cache_kline_bars(&code, &parsed.name, &parsed.bars, "腾讯财经前复权日K")
+                    }
+                    Ok(_) => return Err("日 K 数据源没有返回有效 K 线".into()),
+                    Err(err) => return Err(err),
+                },
             }
-            cache_kline_bars(&code, &parsed.name, &parsed.bars)
         }
     };
     let start = full.bars.len().saturating_sub(take);
@@ -267,6 +289,103 @@ pub fn lookup_stock_kline(code: &str, limit: usize) -> Result<StockKlineView, St
         name: full.name.clone(),
         source: full.source.clone(),
         bars: full.bars[start..].to_vec(),
+    })
+}
+
+fn fetch_tencent_kline(code: &str, limit: usize) -> Result<ParsedKline, String> {
+    let symbol = tencent_symbol(code).ok_or_else(|| "暂不支持该股票代码".to_string())?;
+    let query = [("param", format!("{symbol},day,,,{limit},qfq"))];
+    let headers = [
+        ("User-Agent", USER_AGENT),
+        ("Referer", "https://gu.qq.com/"),
+    ];
+    let mut last = "腾讯日 K 数据源暂时无法访问".to_string();
+    for &trust_env in http::trust_env_candidates() {
+        match http::get_json(
+            TENCENT_KLINE_URL,
+            &query,
+            &headers,
+            StdDuration::from_secs(12),
+            trust_env,
+        ) {
+            Ok(payload) => match parse_tencent_kline_payload(&payload, code, &symbol) {
+                Ok(parsed) => return Ok(parsed),
+                Err(err) => last = err,
+            },
+            Err(err) => last = err,
+        }
+    }
+    Err(public_kline_error(&last))
+}
+
+fn parse_tencent_kline_payload(
+    payload: &serde_json::Value,
+    code: &str,
+    symbol: &str,
+) -> Result<ParsedKline, String> {
+    let stock = payload
+        .get("data")
+        .and_then(|d| d.get(symbol))
+        .ok_or_else(|| "日 K 数据源没有返回行情".to_string())?;
+    let rows = stock
+        .get("qfqday")
+        .or_else(|| stock.get("day"))
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "日 K 数据源返回无法解析".to_string())?;
+    let name = stock
+        .get("qt")
+        .and_then(|qt| qt.get(symbol))
+        .and_then(|arr| arr.get(1))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    let mut bars = Vec::with_capacity(rows.len());
+    let mut prev_close: Option<f64> = None;
+    for row in rows {
+        let Some(arr) = row.as_array() else {
+            continue;
+        };
+        if arr.len() < 6 {
+            continue;
+        }
+        let Some(date) = arr[0].as_str().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()) else {
+            continue;
+        };
+        let num = |idx: usize| -> Option<f64> {
+            arr.get(idx).and_then(|v| {
+                v.as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+            })
+        };
+        let (Some(open), Some(close), Some(high), Some(low), Some(volume)) =
+            (num(1), num(2), num(3), num(4), num(5))
+        else {
+            continue;
+        };
+        if !close.is_finite() || close <= 0.0 {
+            continue;
+        }
+        let change = prev_close.map(|p| close - p);
+        let pct = prev_close.filter(|p| *p > 0.0).map(|p| (close - p) / p * 100.0);
+        prev_close = Some(close);
+        bars.push(ParsedBar {
+            date,
+            open,
+            close,
+            high,
+            low,
+            volume,
+            pct,
+            change,
+            turnover: None,
+        });
+    }
+    Ok(ParsedKline {
+        code: code.to_string(),
+        name,
+        bars,
     })
 }
 
@@ -374,7 +493,7 @@ fn fetch_and_evaluate(code: &str) -> Result<CharacterView, String> {
         return Err("日 K 返回的代码和请求不一致".into());
     }
     let name = if !raw.name.is_empty() { raw.name } else { adjusted.name };
-    let _ = cache_kline_bars(code, &name, &adjusted.bars);
+    let _ = cache_kline_bars(code, &name, &adjusted.bars, "东方财富前复权日K");
     let listing_start = raw.bars.len() < KLINE_LIMIT && adjusted.bars.len() < KLINE_LIMIT;
     let days = join_bars(&raw.bars, &adjusted.bars);
     if days.is_empty() {
@@ -1294,5 +1413,33 @@ mod tests {
         assert!(is_entry_fresh(&entry, shanghai(2026, 4, 1, 14, 50)));
         assert!(!is_entry_fresh(&entry, shanghai(2026, 4, 1, 15, 6)));
         assert!(!is_entry_fresh(&entry, shanghai(2026, 4, 2, 10, 0)));
+    }
+
+    #[test]
+    fn tencent_kline_parser_supports_qfqday_and_day() {
+        let payload = serde_json::json!({
+            "code": 0,
+            "data": {
+                "sh600519": {
+                    "qfqday": [
+                        ["2026-12-23", "1527.00", "1535.84", "1539.75", "1519.11", "30461.0"],
+                        ["2026-12-24", "1529.57", "1526.75", "1538.00", "1518.00", "20362.0"]
+                    ],
+                    "qt": {
+                        "sh600519": ["1", "贵州茅台", "600519"]
+                    }
+                }
+            }
+        });
+        let parsed = parse_tencent_kline_payload(&payload, "600519", "sh600519").unwrap();
+        assert_eq!(parsed.code, "600519");
+        assert_eq!(parsed.name, "贵州茅台");
+        assert_eq!(parsed.bars.len(), 2);
+        assert_eq!(parsed.bars[0].open, 1527.0);
+        assert_eq!(parsed.bars[0].close, 1535.84);
+        assert_eq!(parsed.bars[0].high, 1539.75);
+        assert_eq!(parsed.bars[0].low, 1519.11);
+        assert_eq!(parsed.bars[0].volume, 30461.0);
+        assert!(parsed.bars[1].pct.unwrap() < 0.0);
     }
 }

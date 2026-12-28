@@ -92,14 +92,6 @@ export async function deliverXlsx(filename: string, bytes: Uint8Array, io: XlsxI
   return "saved"
 }
 
-const HEX_BYTES = Array.from({ length: 256 }, (_, value) => value.toString(16).padStart(2, "0"))
-
-export function bytesToHex(bytes: Uint8Array): string {
-  const parts = new Array<string>(bytes.length)
-  for (let i = 0; i < bytes.length; i += 1) parts[i] = HEX_BYTES[bytes[i]]
-  return parts.join("")
-}
-
 export function downloadBytes(filename: string, bytes: Uint8Array, mime = XLSX_MIME) {
   downloadBlob(filename, new Blob([Uint8Array.from(bytes)], { type: mime }))
 }
@@ -118,7 +110,7 @@ export async function createWatchXlsxIo(): Promise<XlsxIo> {
       })
       return typeof selected === "string" ? selected : null
     },
-    writeFile: (path, bytes) => saveWatchExport(path, bytesToHex(bytes)),
+    writeFile: (path, bytes) => saveWatchExport(path, bytes),
     download: (filename, bytes) => downloadBytes(filename, bytes),
     openPath: async (path) => {
       const { openPath } = await import("@tauri-apps/plugin-opener")

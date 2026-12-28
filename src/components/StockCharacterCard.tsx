@@ -1,49 +1,26 @@
-import { memo, useEffect, useState } from "react"
+import { memo } from "react"
+import { useAsyncStockResource } from "../hooks/useAsyncStockResource"
 import {
   clearStockCharacter,
   loadStockCharacter,
   presentStockCharacter,
   type CharacterPresentation,
-  type StockCharacter,
 } from "../stockCharacter"
-import { errorMessage } from "../storage"
-
-type Phase = { kind: "loading" } | { kind: "error"; message: string } | StockCharacter
 
 export const StockCharacterCard = memo(function StockCharacterCard({ code }: { code: string }) {
-  const [attempt, setAttempt] = useState(0)
-  const [phase, setPhase] = useState<Phase>({ kind: "loading" })
-
-  useEffect(() => {
-    let alive = true
-    setPhase({ kind: "loading" })
-    loadStockCharacter(code).then(
-      (value) => {
-        if (alive) setPhase(value)
-      },
-      (error: unknown) => {
-        if (!alive) return
-        setPhase({ kind: "error", message: errorMessage(error, "日 K 数据源暂时无法访问") })
-      },
-    )
-    return () => {
-      alive = false
-    }
-  }, [code, attempt])
-
-  const view = presentStockCharacter(phase)
+  const { phase, retry } = useAsyncStockResource(
+    code,
+    loadStockCharacter,
+    clearStockCharacter,
+    "日 K 数据源暂时无法访问",
+  )
+  const view = presentStockCharacter(phase.kind === "ok" ? phase.data : phase)
   return (
     <div className="drawer-card-group character-card">
       <div className="drawer-group-title">
         <span>{view.title}</span>
       </div>
-      <CharacterBody
-        view={view}
-        onRetry={() => {
-          clearStockCharacter(code)
-          setAttempt((value) => value + 1)
-        }}
-      />
+      <CharacterBody view={view} onRetry={retry} />
     </div>
   )
 })

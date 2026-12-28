@@ -1,8 +1,8 @@
 use crate::applog;
 use crate::board::BoardKind;
 use crate::deepseek;
-use crate::market_db;
 use crate::refresh::{self, RefreshState};
+use crate::service;
 use crate::settings::{self, SettingsPatch, SettingsState};
 use crate::stock_pick;
 use crate::types::ExportRequest;
@@ -17,14 +17,20 @@ use axum::http::header::{
 };
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_core::Stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -243,20 +249,9 @@ async fn watchlist_quotes(
 ) -> Result<Json<Vec<crate::quotes::CodeQuote>>, ApiError> {
     let cfg = st.settings.get()?;
     let store = Arc::clone(&st.watchlist);
-    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
-    block_in(move || {
-        let codes = store.quote_targets(&body.codes)?;
-        let mut quotes = std::thread::scope(|scope| {
-            let preload = scope.spawn(|| market_db::preload_recent_days(&dir));
-            let res = crate::quotes::fetch_code_quotes(&codes);
-            let _ = preload.join();
-            res
-        })?;
-        crate::quotes::attach_local_moves(&dir, &mut quotes);
-        Ok(quotes)
-    })
-    .await
-    .map(Json)
+    block_in(move || service::refresh_watchlist_quotes(&store, &cfg, &body.codes))
+        .await
+        .map(Json)
 }
 
 async fn save_settings(
@@ -311,19 +306,79 @@ async fn export_snapshot(
         &body.format,
     )?;
     block_in(move || {
-        let res = if let Some(d) = date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let db_dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
-            let snap = market_db::snapshot_for_date(&db_dir, kind, d)?;
-            crate::export::write_snapshot_file(&snap, &dest, &body.format)?
-        } else {
-            let snap = refresh::load_ladder(refresh.as_ref(), &cfg, kind);
-            crate::export::write_snapshot_file(&snap, &dest, &body.format)?
-        };
+        let res = service::export_snapshot_to_path(
+            refresh.as_ref(),
+            &cfg,
+            kind,
+            date.as_deref(),
+            &dest,
+            &body.format,
+        )?;
         crate::export::prune_exports_dir(&exports_dir, MAX_WEB_EXPORT_FILES);
         Ok(res)
     })
     .await
     .map(Json)
+}
+
+struct CancelOnDropSseStream {
+    rx: tokio::sync::mpsc::Receiver<Result<Event, Infallible>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for CancelOnDropSseStream {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Stream for CancelOnDropSseStream {
+    type Item = Result<Event, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+async fn analyze_stock_stream(
+    State(st): State<AppState>,
+    Json(request): Json<deepseek::AnalyzeRequest>,
+) -> Result<Response, ApiError> {
+    let permit = st
+        .ai_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::status(StatusCode::TOO_MANY_REQUESTS, "当前已有 AI 分析任务在运行，请稍候再试"))?;
+    let cfg = st.settings.get()?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_for_worker = Arc::clone(&cancel);
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let outcome = deepseek::analyze_stock_stream(&cfg, request, &cancel_for_worker, |delta| {
+            let ev = Event::default()
+                .event("delta")
+                .data(json!({ "delta": delta }).to_string());
+            if tx.blocking_send(Ok(ev)).is_err() {
+                cancel_for_worker.store(true, Ordering::SeqCst);
+            }
+        });
+        match outcome {
+            Ok(result) => {
+                if let Ok(payload) = serde_json::to_string(&result) {
+                    let _ = tx.blocking_send(Ok(Event::default().event("done").data(payload)));
+                }
+            }
+            Err(err) => {
+                let _ = tx.blocking_send(Ok(Event::default()
+                    .event("error")
+                    .data(json!({ "error": err }).to_string())));
+            }
+        }
+    });
+    Ok(Sse::new(CancelOnDropSseStream { rx, cancel })
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("ping"))
+        .into_response())
 }
 
 async fn analyze_stock(
@@ -425,24 +480,16 @@ async fn get_stock_kline(
     Query(q): Query<KlineQuery>,
 ) -> Result<Json<crate::stock_character::StockKlineView>, ApiError> {
     let cfg = st.settings.get()?;
-    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
     let code = q.code.unwrap_or_default();
-    let take = q.limit.unwrap_or(45);
-    block_in(move || {
-        match crate::stock_character::lookup_stock_kline(&code, take) {
-            Ok(view) if !view.bars.is_empty() => Ok(view),
-            Ok(view) => Ok(market_db::local_kline_view(&dir, &code, take).unwrap_or(view)),
-            Err(err) => market_db::local_kline_view(&dir, &code, take).ok_or(err),
-        }
-    })
-    .await
-    .map(Json)
+    let limit = q.limit;
+    block_in(move || service::get_stock_kline(&cfg, &code, limit))
+        .await
+        .map(Json)
 }
 
 async fn get_history_dates(State(st): State<AppState>) -> Result<Json<Vec<String>>, ApiError> {
     let cfg = st.settings.get()?;
-    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
-    block_in(move || Ok(market_db::list_available_dates(&dir)))
+    block_in(move || Ok(service::get_history_dates(&cfg)))
         .await
         .map(Json)
 }
@@ -458,10 +505,9 @@ async fn get_history_snapshot(
     Query(q): Query<HistorySnapshotQuery>,
 ) -> Result<Json<crate::types::Snapshot>, ApiError> {
     let cfg = st.settings.get()?;
-    let dir = market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
     let kind = BoardKind::parse(q.board.as_deref());
     let date = q.date.unwrap_or_default();
-    block_in(move || market_db::snapshot_for_date(&dir, kind, &date))
+    block_in(move || service::get_history_snapshot(&cfg, kind, &date))
         .await
         .map(Json)
 }
@@ -547,21 +593,8 @@ async fn test_deepseek(
     Json(body): Json<TestDeepseekBody>,
 ) -> Result<Json<Value>, ApiError> {
     let cfg = state.settings.get()?;
-    let effective_key = if body.api_key.trim().is_empty() {
-        cfg.deepseek_api_key.clone()
-    } else {
-        body.api_key
-    };
-    let effective_base = body
-        .base_url
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| cfg.deepseek_base_url.clone());
-    let effective_model = body
-        .model
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| cfg.deepseek_model.clone());
     let msg = block_in(move || {
-        crate::deepseek::test_connection(&effective_key, &effective_base, &effective_model)
+        service::test_deepseek_with_defaults(&cfg, body.api_key, body.base_url, body.model)
     })
     .await?;
     Ok(Json(json!({ "message": msg })))
@@ -595,6 +628,7 @@ fn api_router() -> Router<AppState> {
         .route("/history/snapshot", get(get_history_snapshot))
         .route("/quotes/daily", get(get_daily_quotes))
         .route("/analyze", post(analyze_stock))
+        .route("/analyze/stream", post(analyze_stock_stream))
         .route(
             "/stocks/pick",
             post(pick_stocks).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),

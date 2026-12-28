@@ -177,10 +177,14 @@ export function exportSnapshot(
   })
 }
 
-export function saveWatchExport(path: string, dataHex: string) {
+export function saveWatchExport(path: string, bytes: Uint8Array) {
   if (!isTauri()) return Promise.reject(new Error("网页导出走本地下载"))
-  return invoke<string>("save_watch_export", { path, dataHex })
+  return invoke<string>("save_watch_export", bytes, {
+    headers: { "x-export-path": encodeURIComponent(path) },
+  })
 }
+
+let nextAnalyzeStreamId = 1
 
 export function analyzeStock(request: AnalyzeRequest, options?: { signal?: AbortSignal }) {
   if (isTauri()) return invoke<AnalyzeResult>("analyze_stock", { request })
@@ -190,6 +194,139 @@ export function analyzeStock(request: AnalyzeRequest, options?: { signal?: Abort
     timeoutMs: 210_000,
     signal: options?.signal,
   })
+}
+
+export async function analyzeStockStream(
+  request: AnalyzeRequest,
+  options?: { signal?: AbortSignal; onDelta?: (delta: string) => void },
+): Promise<AnalyzeResult> {
+  if (isTauri()) {
+    const requestId = nextAnalyzeStreamId++
+    const unlisten = await listen<{ requestId: number; delta: string }>("analyze-stream", (e) => {
+      if (e.payload?.requestId === requestId && e.payload.delta) {
+        options?.onDelta?.(e.payload.delta)
+      }
+    })
+    const onAbort = () => {
+      void invoke("cancel_analyze", { requestId }).catch(() => undefined)
+    }
+    const signal = options?.signal
+    if (signal) {
+      if (signal.aborted) {
+        unlisten()
+        throw new Error("已取消本次分析")
+      }
+      signal.addEventListener("abort", onAbort, { once: true })
+    }
+    try {
+      return await invoke<AnalyzeResult>("analyze_stock_stream", { requestId, request })
+    } finally {
+      if (signal) signal.removeEventListener("abort", onAbort)
+      unlisten()
+    }
+  }
+
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null
+  let timedOut = false
+  const callerSignal = options?.signal
+  const onCallerAbort = () => controller?.abort()
+  if (callerSignal && controller) {
+    if (callerSignal.aborted) controller.abort()
+    else callerSignal.addEventListener("abort", onCallerAbort, { once: true })
+  }
+  const timer = controller
+    ? globalThis.setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, 240_000)
+    : null
+
+  try {
+    const res = await fetch("/api/analyze/stream", {
+      method: "POST",
+      signal: controller?.signal ?? callerSignal,
+      headers: {
+        "content-type": "application/json",
+        accept: "text/event-stream",
+      },
+      body: JSON.stringify(request),
+    })
+    if (!res.ok) {
+      const text = await res.text()
+      throw new Error(parseApiError(res.status, text))
+    }
+    if (!res.body) {
+      return analyzeStock(request, { signal: callerSignal })
+    }
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ""
+    let finalResult: AnalyzeResult | null = null
+    let streamError: string | null = null
+
+    const consumeBlock = (block: string) => {
+      let eventName = "message"
+      const dataLines: string[] = []
+      for (const rawLine of block.split(/\r?\n/)) {
+        if (!rawLine || rawLine.startsWith(":")) continue
+        if (rawLine.startsWith("event:")) {
+          eventName = rawLine.slice(6).trim()
+        } else if (rawLine.startsWith("data:")) {
+          dataLines.push(rawLine.slice(5).trimStart())
+        }
+      }
+      if (dataLines.length === 0) return
+      const dataStr = dataLines.join("\n")
+      if (eventName === "delta") {
+        try {
+          const parsed = JSON.parse(dataStr) as { delta?: string }
+          if (parsed.delta) options?.onDelta?.(parsed.delta)
+        } catch {
+          // 忽略格式异常的分片
+        }
+      } else if (eventName === "done") {
+        finalResult = JSON.parse(dataStr) as AnalyzeResult
+      } else if (eventName === "error") {
+        try {
+          const parsed = JSON.parse(dataStr) as { error?: string }
+          streamError = parsed.error || "DeepSeek 分析失败"
+        } catch {
+          streamError = dataStr || "DeepSeek 分析失败"
+        }
+      }
+    }
+
+    while (true) {
+      const { value, done } = await reader.read()
+      if (value) {
+        buffer += decoder.decode(value, { stream: !done })
+        let idx = buffer.search(/\r?\n\r?\n/)
+        while (idx !== -1) {
+          const block = buffer.slice(0, idx)
+          const sepLen = buffer.slice(idx).startsWith("\r\n\r\n") ? 4 : 2
+          buffer = buffer.slice(idx + sepLen)
+          consumeBlock(block)
+          idx = buffer.search(/\r?\n\r?\n/)
+        }
+      }
+      if (done) {
+        const rest = buffer.trim()
+        if (rest) consumeBlock(rest)
+        break
+      }
+    }
+    if (streamError) throw new Error(streamError)
+    if (finalResult) return finalResult
+    throw new Error("流式分析未返回完整结果，请重试")
+  } catch (err) {
+    if (timedOut && !callerSignal?.aborted) {
+      throw new Error("AI 流式分析超时，请稍后重试")
+    }
+    throw err
+  } finally {
+    if (timer != null) globalThis.clearTimeout(timer)
+    if (callerSignal && controller) callerSignal.removeEventListener("abort", onCallerAbort)
+  }
 }
 
 export function pickStocks(request: StockPickRequest, options?: { signal?: AbortSignal }) {

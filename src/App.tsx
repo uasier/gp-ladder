@@ -1,17 +1,6 @@
 import { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react"
 import {
-  analyzeStock,
-  pickStocks,
-  addWatchlist,
   batchAddWatchlist,
-  batchGroupWatchlist,
-  batchRemoveWatchlist,
-  getHistoryDates,
-  getHistorySnapshot,
-  getWatchlist,
-  refreshWatchlistQuotes,
-  removeWatchlist,
-  updateWatchlist,
   cancelRefresh,
   checkUpdate,
   exportSnapshot,
@@ -29,18 +18,12 @@ import {
   writeAppLog,
 } from "./api"
 import {
-  appendAnalyzeHistory,
-  appendPickHistory,
-  clearAnalyzeHistory,
-  clearPickHistory,
-  deleteAnalyzeHistory,
-  deletePickHistory,
-  latestAnalyzeByCode,
-  loadAnalyzeHistory,
-  loadPickHistory,
-  type AiAnalyzeRecord,
-  type AiPickRecord,
-} from "./aiHistory"
+  backupFilename,
+  buildBackupPayload,
+  chunkWatchInputs,
+  parseBackupPayload,
+  promptsToSettingsPatch,
+} from "./backup"
 import {
   applyPresetToFilters,
   buildPresetFromState,
@@ -48,14 +31,6 @@ import {
   saveCustomPresets,
   type FilterPreset,
 } from "./filterPresets"
-import {
-  isAsharesTradingTime,
-  loadAutoRefreshAnytime,
-  loadAutoRefreshSec,
-  saveAutoRefreshAnytime,
-  saveAutoRefreshSec,
-  type AutoRefreshInterval,
-} from "./tradingClock"
 import { FeatureErrorBoundary } from "./components/FeatureErrorBoundary"
 import { Ladder } from "./components/Ladder"
 import { LogPanel } from "./components/LogPanel"
@@ -63,7 +38,12 @@ import { RefreshBanner } from "./components/RefreshBanner"
 import { Toolbar } from "./components/Toolbar"
 import { UpdateBanner } from "./components/UpdateBanner"
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar"
+import { useAiWorkbench } from "./hooks/useAiWorkbench"
+import { useAppShortcuts } from "./hooks/useAppShortcuts"
+import { useAutoRefresh } from "./hooks/useAutoRefresh"
+import { useHistoryReplay } from "./hooks/useHistoryReplay"
 import { useIsMobile } from "./hooks/useIsMobile"
+import { useWatchlistState } from "./hooks/useWatchlistState"
 import { isMobileApp } from "./platform"
 import type { PromptEditorScene } from "./prompt"
 import { applyDocumentSeo } from "./seo"
@@ -76,7 +56,6 @@ import {
   sortRows,
   topIndustriesFromCounts,
 } from "./stock"
-import type { ResolvedStockPickWatch } from "./stockPickWatch"
 import { errorMessage, readStorage, writeStorage } from "./storage"
 import {
   DEFAULT_FILTERS,
@@ -84,7 +63,6 @@ import {
   EMPTY_SNAPSHOT,
   ZT_FILTERS,
   type FilterState,
-  type AnalyzeResult,
   type HighlightRule,
   type AppPage,
   type BoardKind,
@@ -92,13 +70,9 @@ import {
   type Snapshot,
   type SortKey,
   type StockRow,
-  type StockPickRequest,
-  type StockPickResult,
   type UpdateCheck,
   type ViewMode,
 } from "./types"
-import { countWatchAlerts, newestQuoteAt, watchEntryToRow } from "./watchRow"
-import type { WatchDraft, WatchEntry, WatchInput, WatchQuote } from "./watchlist"
 
 const AiHistoryModal = lazy(() =>
   import("./components/AiHistoryModal").then((m) => ({ default: m.AiHistoryModal })),
@@ -145,7 +119,6 @@ const SIDEBAR_KEY = "gp_sidebar_open"
 const SKIP_VERSION_KEY = "gp_skip_version"
 const UPDATE_CHECKED_KEY = "gp_update_checked_at"
 const UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000
-const WATCH_QUOTE_COOLDOWN_MS = 15_000
 const WIDE_SPLIT_MIN_WIDTH = 1180
 
 function preferredTheme(): "dark" | "light" {
@@ -205,28 +178,6 @@ export default function App() {
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false)
   const [sectorHeatOpen, setSectorHeatOpen] = useState(false)
   const [customPresets, setCustomPresets] = useState<FilterPreset[]>(() => loadCustomPresets())
-  const [historyDates, setHistoryDates] = useState<string[]>([])
-  const [historyDate, setHistoryDate] = useState<string | null>(null)
-  const [historySnapshot, setHistorySnapshot] = useState<Snapshot | null>(null)
-  const [historyLoading, setHistoryLoading] = useState(false)
-  const historyReqId = useRef(0)
-  const historyDateRef = useRef<string | null>(null)
-  historyDateRef.current = historyDate
-  const [analyzeHistory, setAnalyzeHistory] = useState<AiAnalyzeRecord[]>(() => loadAnalyzeHistory())
-  const [pickHistory, setPickHistory] = useState<AiPickRecord[]>(() => loadPickHistory())
-  const [aiHistoryOpen, setAiHistoryOpen] = useState(false)
-  const [aiHistoryKeyword, setAiHistoryKeyword] = useState("")
-  const [autoRefreshSec, setAutoRefreshSec] = useState<AutoRefreshInterval>(() => loadAutoRefreshSec())
-  const [autoRefreshAnytime, setAutoRefreshAnytime] = useState<boolean>(() => loadAutoRefreshAnytime())
-  const [autoRefreshDueAt, setAutoRefreshDueAt] = useState<number | null>(() => {
-    const sec = loadAutoRefreshSec()
-    return sec > 0 ? Date.now() + sec * 1000 : null
-  })
-  const [tradingNow, setTradingNow] = useState<boolean>(() => isAsharesTradingTime())
-  const autoRefreshDueAtRef = useRef<number | null>(autoRefreshDueAt)
-  autoRefreshDueAtRef.current = autoRefreshDueAt
-  const autoRefreshAnytimeRef = useRef(autoRefreshAnytime)
-  autoRefreshAnytimeRef.current = autoRefreshAnytime
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
@@ -282,23 +233,6 @@ export default function App() {
   const [logOpen, setLogOpen] = useState(false)
   const [bootError, setBootError] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; item: StockRow } | null>(null)
-  const [analyzeOpen, setAnalyzeOpen] = useState(false)
-  const [analyzeLoading, setAnalyzeLoading] = useState(false)
-  const [analyzeError, setAnalyzeError] = useState<string | null>(null)
-  const [analyzeResult, setAnalyzeResult] = useState<AnalyzeResult | null>(null)
-  const [analyzeTitle, setAnalyzeTitle] = useState("")
-  const [analyzeBoard, setAnalyzeBoard] = useState<BoardKind>("lxsz")
-  const analyzeTarget = useRef<{ item: StockRow; scene: BoardKind } | null>(null)
-  const analyzeReqId = useRef(0)
-  const analyzeAbortRef = useRef<AbortController | null>(null)
-  const [pickOpen, setPickOpen] = useState(false)
-  const [pickLoading, setPickLoading] = useState(false)
-  const [pickError, setPickError] = useState<string | null>(null)
-  const [pickResult, setPickResult] = useState<StockPickResult | null>(null)
-  const [pickSource, setPickSource] = useState<StockPickRequest | null>(null)
-  const pickBusy = useRef(false)
-  const pickReqId = useRef(0)
-  const pickAbortRef = useRef<AbortController | null>(null)
   const keywordRef = useRef<HTMLInputElement>(null)
   const activeSession = useRef(0)
   const refreshingBoardRef = useRef<BoardKind>("lxsz")
@@ -308,43 +242,93 @@ export default function App() {
   boardRef.current = board
   const pageRef = useRef(page)
   pageRef.current = page
-  const [watchlist, setWatchlist] = useState<WatchEntry[]>([])
-  const [watchLoaded, setWatchLoaded] = useState(false)
-  const [watchError, setWatchError] = useState<string | null>(null)
-  const [watchQuotes, setWatchQuotes] = useState<Record<string, WatchQuote>>({})
-  const [quoteRefreshing, setQuoteRefreshing] = useState(false)
-  const [quoteError, setQuoteError] = useState<string | null>(null)
-  const [watchEditor, setWatchEditor] = useState<{ mode: "add" | "edit"; draft: WatchDraft } | null>(null)
-  const [watchEditorSession, setWatchEditorSession] = useState(0)
-  const [watchSaving, setWatchSaving] = useState(false)
-  const [watchEditorError, setWatchEditorError] = useState<string | null>(null)
-  const [watchSelectedCode, setWatchSelectedCode] = useState<string | null>(null)
-  const quoteBusy = useRef(false)
-  const pendingQuoteRefreshRef = useRef(false)
-  const lastWatchQuoteRefreshAtRef = useRef(0)
-  const prevWatchPageRef = useRef(false)
-  const prevWatchCountRef = useRef(0)
-  const watchlistRef = useRef(watchlist)
-  watchlistRef.current = watchlist
-  const watchQuotesRef = useRef(watchQuotes)
-  watchQuotesRef.current = watchQuotes
-  const watchByCode = useMemo(() => {
-    const map = new Map<string, WatchEntry>()
-    for (let i = 0; i < watchlist.length; i += 1) {
-      map.set(watchlist[i].code, watchlist[i])
-    }
-    return map
-  }, [watchlist])
-  const watchedCodes = useMemo(() => new Set(watchByCode.keys()), [watchByCode])
-  const watchAlertCount = useMemo(
-    () => countWatchAlerts(watchlist, watchQuotes).total,
-    [watchlist, watchQuotes],
-  )
-  const latestAiByCode = useMemo(() => latestAnalyzeByCode(analyzeHistory), [analyzeHistory])
   const refreshingRef = useRef(refreshing)
   refreshingRef.current = refreshing
-  const quoteRefreshingRef = useRef(quoteRefreshing)
-  quoteRefreshingRef.current = quoteRefreshing
+
+  const showBanner = useCallback((text: string, tone: BannerState["tone"], reason?: BannerState["reason"]) => {
+    if (bannerTimer.current != null) window.clearTimeout(bannerTimer.current)
+    setBanner((prev) =>
+      prev.text === text && prev.tone === tone && prev.reason === reason
+        ? prev
+        : { text, tone, reason },
+    )
+    if (tone === "success") {
+      bannerTimer.current = window.setTimeout(() => setBanner({ text: "", tone: null }), 1800)
+    }
+  }, [])
+
+  const handleCloseMenu = useCallback(() => setMenu(null), [])
+  const {
+    watchlist,
+    watchlistRef,
+    watchLoaded,
+    watchError,
+    watchQuotes,
+    quoteRefreshing,
+    quoteRefreshingRef,
+    quoteError,
+    quoteUpdatedAt,
+    watchByCode,
+    watchedCodes,
+    watchAlertCount,
+    watchAlertToast,
+    setWatchAlertToast,
+    watchEditor,
+    setWatchEditor,
+    watchEditorSession,
+    watchSaving,
+    watchEditorError,
+    watchSelectedCode,
+    setWatchSelectedCode,
+    watchSelected,
+    loadWatchlist,
+    refreshWatchQuotes,
+    lookupWatchQuote,
+    openWatchFromStock,
+    openWatchFromPick,
+    saveWatch,
+    removeWatch,
+    handleBatchAddWatch,
+    handleBatchRemoveWatch,
+    handleBatchGroupWatch,
+    handleAddWatch,
+    handleEditWatch,
+    handleOpenWatch,
+    handleRefreshWatch,
+    handleRetryWatch,
+    replaceWatchlistFromBackup,
+  } = useWatchlistState({
+    page,
+    pageRef,
+    boardRef,
+    unmountedRef,
+    showBanner,
+    safeLog,
+    onCloseMenu: handleCloseMenu,
+  })
+
+  const clearSelectedStock = useCallback(() => setSelectedCode(null), [])
+  const {
+    historyDates,
+    historyDate,
+    historyDateRef,
+    historySnapshot,
+    historyLoading,
+    historyDiffOpen,
+    historyDiffLoading,
+    historyDiff,
+    loadHistoryDate,
+    handleToggleHistory,
+    handleExitHistory,
+    handleChangeHistoryDate,
+    handleToggleHistoryDiff,
+  } = useHistoryReplay({
+    boardRef,
+    unmountedRef,
+    showBanner,
+    onSelectionClear: clearSelectedStock,
+  })
+
   const activeSnapshot =
     board !== "jjzt" && historyDate && historySnapshot ? historySnapshot : snapshot
 
@@ -439,96 +423,16 @@ export default function App() {
     () => (selectedCode ? rowByCode.get(selectedCode) ?? null : null),
     [rowByCode, selectedCode],
   )
-  const watchSelectedEntry = useMemo(
-    () => (watchSelectedCode ? watchByCode.get(watchSelectedCode) ?? null : null),
-    [watchByCode, watchSelectedCode],
-  )
-  const watchSelected = useMemo(
-    () => (watchSelectedEntry ? watchEntryToRow(watchSelectedEntry, watchQuotes[watchSelectedEntry.code]) : null),
-    [watchSelectedEntry, watchQuotes],
-  )
   const drawerItem = page === "watch" ? watchSelected : selected
   const drawerCode = normalizeStockCode(drawerItem?.["股票代码"])
   const drawerWatch = useMemo(
     () => (drawerCode ? watchByCode.get(drawerCode) ?? null : null),
     [watchByCode, drawerCode],
   )
-  const quoteUpdatedAt = useMemo(() => newestQuoteAt(Object.values(watchQuotes)), [watchQuotes])
   const filtersActive = useMemo(
     () => hasActiveFilters(filters, defaultFiltersForBoard),
     [filters, defaultFiltersForBoard],
   )
-
-  const showBanner = useCallback((text: string, tone: BannerState["tone"], reason?: BannerState["reason"]) => {
-    if (bannerTimer.current != null) window.clearTimeout(bannerTimer.current)
-    setBanner((prev) =>
-      prev.text === text && prev.tone === tone && prev.reason === reason
-        ? prev
-        : { text, tone, reason },
-    )
-    if (tone === "success") {
-      bannerTimer.current = window.setTimeout(() => setBanner({ text: "", tone: null }), 1800)
-    }
-  }, [])
-
-  const loadWatchlist = useCallback(async () => {
-    try {
-      const view = await getWatchlist()
-      setWatchlist(view.items)
-      setWatchError(null)
-    } catch (error) {
-      setWatchError(errorMessage(error, "自选池读取失败"))
-    } finally {
-      setWatchLoaded(true)
-    }
-  }, [])
-
-  const refreshWatchQuotes = useCallback(async (notify = false, targetCodes?: string[]) => {
-    if (quoteBusy.current) {
-      pendingQuoteRefreshRef.current = true
-      return
-    }
-    quoteBusy.current = true
-    setQuoteRefreshing(true)
-    setQuoteError(null)
-    try {
-      const rows = await refreshWatchlistQuotes(targetCodes)
-      if (unmountedRef.current) return
-      if (!targetCodes || targetCodes.length === 0) {
-        lastWatchQuoteRefreshAtRef.current = Date.now()
-      }
-      const validCodes = new Set(watchlistRef.current.map((item) => item.code))
-      setWatchQuotes((prev) => {
-        const next: Record<string, WatchQuote> = {}
-        for (const [code, existing] of Object.entries(prev)) {
-          if (validCodes.has(code)) next[code] = existing
-        }
-        for (const row of rows) next[row.code] = row
-        return next
-      })
-    } catch (error) {
-      if (unmountedRef.current) return
-      const message = errorMessage(error, "刷新自选现价失败")
-      setQuoteError(message)
-      if (notify) showBanner(message, "error")
-    } finally {
-      quoteBusy.current = false
-      if (!unmountedRef.current) {
-        setQuoteRefreshing(false)
-        if (pendingQuoteRefreshRef.current) {
-          pendingQuoteRefreshRef.current = false
-          if (watchlistRef.current.length > 0 && pageRef.current === "watch") {
-            void refreshWatchQuotes(false)
-          }
-        }
-      }
-    }
-  }, [showBanner])
-
-  const lookupWatchQuote = useCallback(async (code: string) => {
-    const rows = await refreshWatchlistQuotes([code])
-    return rows.find((row) => row.code === code) ?? null
-  }, [])
 
   useEffect(() => {
     if (!hasDeepseekKey) return
@@ -618,51 +522,6 @@ export default function App() {
   useEffect(() => {
     applyDocumentSeo(page)
   }, [page])
-
-  useEffect(() => {
-    const onWatch = page === "watch"
-    const justEntered = onWatch && !prevWatchPageRef.current
-    const grew = onWatch && watchlist.length > prevWatchCountRef.current
-    prevWatchPageRef.current = onWatch
-    prevWatchCountRef.current = watchlist.length
-    if (!watchLoaded || watchlist.length === 0) return
-    // 跨页盯盘：首次加载完自选池后静默拉一次现价，确保非自选页也能及时亮起价格提醒角标
-    if (!onWatch) {
-      const hasAnyAlert = watchlist.some((item) => item.targetPrice != null || item.stopPrice != null)
-      const hasAnyQuote = Object.keys(watchQuotesRef.current).length > 0
-      if (hasAnyAlert && !hasAnyQuote) {
-        const elapsed = Date.now() - lastWatchQuoteRefreshAtRef.current
-        if (elapsed >= WATCH_QUOTE_COOLDOWN_MS) {
-          void refreshWatchQuotes(false)
-        }
-      }
-      return
-    }
-    if (justEntered) {
-      const elapsed = Date.now() - lastWatchQuoteRefreshAtRef.current
-      if (elapsed >= WATCH_QUOTE_COOLDOWN_MS) {
-        void refreshWatchQuotes(false)
-        return
-      }
-      const missing = watchlist
-        .filter((item) => !watchQuotesRef.current[item.code])
-        .map((item) => item.code)
-      if (missing.length > 0) {
-        void refreshWatchQuotes(false, missing)
-      }
-      return
-    }
-    if (grew) {
-      const missing = watchlist
-        .filter((item) => !watchQuotesRef.current[item.code])
-        .map((item) => item.code)
-      if (missing.length > 0) {
-        void refreshWatchQuotes(false, missing)
-      } else {
-        void refreshWatchQuotes(false)
-      }
-    }
-  }, [page, watchLoaded, watchlist, refreshWatchQuotes])
 
   useEffect(() => {
     let cancelled = false
@@ -798,8 +657,7 @@ export default function App() {
     }
     if (refreshing) return
     if (historyDateRef.current) {
-      setHistoryDate(null)
-      setHistorySnapshot(null)
+      handleExitHistory()
     }
     const currentBoard = boardRef.current
     refreshingBoardRef.current = currentBoard
@@ -821,99 +679,92 @@ export default function App() {
       showBanner(message, "error")
       safeLog("error", "ui", `刷新失败: ${message}`)
     }
-  }, [refreshing, refreshWatchQuotes, showBanner, pollUntilSettled])
+  }, [handleExitHistory, historyDateRef, refreshing, refreshWatchQuotes, showBanner, pollUntilSettled])
 
   const handleRefreshRef = useRef(handleRefresh)
   handleRefreshRef.current = handleRefresh
 
-  useEffect(() => {
-    if (autoRefreshSec === 0) {
-      autoRefreshDueAtRef.current = null
-      setAutoRefreshDueAt(null)
-      return
-    }
-    const syncTrading = () => {
-      const next = isAsharesTradingTime()
-      setTradingNow((prev) => (prev === next ? prev : next))
-      return next
-    }
-    syncTrading()
-    const nextDue = Date.now() + autoRefreshSec * 1000
-    autoRefreshDueAtRef.current = nextDue
-    setAutoRefreshDueAt(nextDue)
-    const timer = window.setInterval(() => {
-      const isTrading = syncTrading()
-      if (typeof document !== "undefined" && document.hidden) return
-      if (pageRef.current !== "watch" && historyDateRef.current != null) return
-      if (refreshingRef.current || quoteRefreshingRef.current) return
-      if (!autoRefreshAnytimeRef.current && !isTrading) return
-      const due = autoRefreshDueAtRef.current
-      if (due != null && Date.now() >= due) {
-        const renewed = Date.now() + autoRefreshSec * 1000
-        autoRefreshDueAtRef.current = renewed
-        setAutoRefreshDueAt(renewed)
-        void handleRefreshRef.current()
-        // 自动刷新同步检查带提醒的自选标的现价
-        if (
-          pageRef.current !== "watch" &&
-          watchlistRef.current.some((item) => item.targetPrice != null || item.stopPrice != null)
-        ) {
-          void refreshWatchQuotes(false)
-        }
-      }
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [autoRefreshSec, refreshWatchQuotes])
-
-  const handleChangeAutoRefreshSec = useCallback((sec: AutoRefreshInterval) => {
-    setAutoRefreshSec(sec)
-    saveAutoRefreshSec(sec)
-  }, [])
-
-  const handleToggleAutoRefreshAnytime = useCallback(() => {
-    setAutoRefreshAnytime((prev) => {
-      const next = !prev
-      saveAutoRefreshAnytime(next)
-      return next
-    })
-  }, [])
-
-  const autoRefreshState = useMemo(() => {
-    if (autoRefreshSec === 0) {
-      return { badge: null, dueAt: null, active: false, status: "已关闭" }
-    }
-    if (page !== "watch" && historyDate != null) {
-      return { badge: "回溯暂停", dueAt: null, active: false, status: "历史回溯中已暂停" }
-    }
-    if (!autoRefreshAnytime && !tradingNow) {
-      return { badge: "休市暂停", dueAt: null, active: false, status: "非交易时段暂停" }
-    }
-    return { badge: null, dueAt: autoRefreshDueAt, active: true, status: "自动刷新运行中" }
-  }, [autoRefreshSec, autoRefreshAnytime, autoRefreshDueAt, historyDate, page, tradingNow])
-
-  const keyStateRef = useRef({
+  const {
+    autoRefreshSec,
+    autoRefreshAnytime,
+    autoRefreshState,
+    handleChangeAutoRefreshSec,
+    handleToggleAutoRefreshAnytime,
+  } = useAutoRefresh({
     page,
-    menu,
-    watchEditor,
-    watchSaving,
-    moreFiltersOpen,
-    sectorHeatOpen,
-    aiHistoryOpen,
-    settingsOpen,
-    settingsSaving,
-    pickOpen,
-    analyzeOpen,
-    sidebarOpen,
-    selectedCode,
-    watchSelectedCode,
-    filtered,
-    setFilters,
-    handleRefresh,
+    historyDate,
+    pageRef,
+    historyDateRef,
+    refreshingRef,
+    quoteRefreshingRef,
+    watchlistRef,
+    handleRefreshRef,
+    refreshWatchQuotes,
   })
-  keyStateRef.current = {
+
+  const handleOpenDeepseekSettingsFor = useCallback((scene: PromptEditorScene) => {
+    setSettingsTab("deepseek")
+    setSettingsPromptScene(scene)
+    setSettingsOpen(true)
+  }, [])
+
+  const {
+    analyzeHistory,
+    pickHistory,
+    latestAiByCode,
+    aiHistoryTotal,
+    aiHistoryOpen,
+    setAiHistoryOpen,
+    aiHistoryKeyword,
+    handleOpenAiHistory,
+    handleOpenAiHistoryBlank,
+    analyzeOpen,
+    setAnalyzeOpen,
+    analyzeLoading,
+    analyzeStreamText,
+    analyzeError,
+    analyzeResult,
+    analyzeTitle,
+    analyzeBoard,
+    handleAnalyze,
+    handleCancelAnalyze,
+    handleCloseAnalyze,
+    handleRetryAnalyze,
+    handleReopenAnalyzeRecord,
+    pickOpen,
+    setPickOpen,
+    pickLoading,
+    pickError,
+    pickResult,
+    pickSource,
+    handleStockPick,
+    handleCancelPick,
+    handleReopenPickRecord,
+    handleDeleteAnalyzeRecord,
+    handleClearAnalyzeRecords,
+    handleDeletePickRecord,
+    handleClearPickRecords,
+    importHistories,
+  } = useAiWorkbench({
+    board,
+    snapshotBoard,
+    activeSnapshot,
+    filtered,
+    hasDeepseekKey,
+    drawerWatch,
+    pageRef,
+    boardRef,
+    unmountedRef,
+    showBanner,
+    safeLog,
+    onCloseMenu: handleCloseMenu,
+    onOpenDeepseekSettingsFor: handleOpenDeepseekSettingsFor,
+  })
+
+  useAppShortcuts({
     page,
-    menu,
-    watchEditor,
+    menuOpen: menu != null,
+    watchEditorOpen: watchEditor != null,
     watchSaving,
     moreFiltersOpen,
     sectorHeatOpen,
@@ -926,183 +777,30 @@ export default function App() {
     selectedCode,
     watchSelectedCode,
     filtered,
-    setFilters,
-    handleRefresh,
-  }
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const s = keyStateRef.current
-      const target = e.target as HTMLElement | null
-      const tag = target?.tagName
-      const typing =
-        tag === "INPUT" ||
-        tag === "SELECT" ||
-        tag === "TEXTAREA" ||
-        Boolean(target?.isContentEditable)
-      if (e.key === "Escape") {
-        // 按栈顶优先级逐层关闭，避免误关底层抽屉/浮窗
-        if (s.menu) {
-          setMenu(null)
-        } else if (s.watchEditor) {
-          if (!s.watchSaving) setWatchEditor(null)
-        } else if (s.sectorHeatOpen) {
-          setSectorHeatOpen(false)
-        } else if (s.aiHistoryOpen) {
-          setAiHistoryOpen(false)
-        } else if (s.moreFiltersOpen) {
-          setMoreFiltersOpen(false)
-        } else if (s.settingsOpen) {
-          if (!s.settingsSaving) setSettingsOpen(false)
-        } else if (s.pickOpen) {
-          setPickOpen(false)
-        } else if (s.analyzeOpen) {
-          analyzeReqId.current += 1
-          analyzeAbortRef.current?.abort()
-          analyzeAbortRef.current = null
-          setAnalyzeLoading(false)
-          setAnalyzeOpen(false)
-        } else if (s.selectedCode || s.watchSelectedCode) {
-          setSelectedCode(null)
-          setWatchSelectedCode(null)
-        } else if (s.sidebarOpen && typeof window !== "undefined" && window.innerWidth <= 960) {
-          setSidebarOpen(false)
-        }
-        return
-      }
-      if (typing || e.metaKey || e.ctrlKey || e.altKey) return
-      const hasModal =
-        s.settingsOpen ||
-        s.moreFiltersOpen ||
-        s.sectorHeatOpen ||
-        s.aiHistoryOpen ||
-        s.pickOpen ||
-        s.watchEditor != null
-      if (hasModal) return
-      if (e.key === "/") {
-        e.preventDefault()
-        keywordRef.current?.focus()
-        keywordRef.current?.select()
-      } else if (s.page !== "watch" && e.key === "[") {
-        e.preventDefault()
-        setSidebarOpen((cur) => !cur)
-      } else if (
-        s.page !== "watch" &&
-        (e.key === "ArrowDown" || e.key === "j" || e.key === "ArrowUp" || e.key === "k") &&
-        s.filtered.length > 0
-      ) {
-        e.preventDefault()
-        const step = e.key === "ArrowDown" || e.key === "j" ? 1 : -1
-        const idx = s.selectedCode
-          ? s.filtered.findIndex((row) => row["股票代码"] === s.selectedCode)
-          : -1
-        const nextIdx =
-          idx < 0
-            ? step > 0
-              ? 0
-              : s.filtered.length - 1
-            : Math.max(0, Math.min(s.filtered.length - 1, idx + step))
-        const nextCode = s.filtered[nextIdx]?.["股票代码"]
-        if (nextCode) {
-          setSelectedCode(nextCode)
-          window.requestAnimationFrame(() => {
-            document
-              .querySelector<HTMLElement>(`[data-stock-code="${nextCode}"]`)
-              ?.scrollIntoView({ block: "nearest" })
-          })
-        }
-      } else if (s.page !== "watch" && e.key === "1") {
-        s.setFilters((cur) => ({ ...cur, viewMode: "cards" }))
-      } else if (s.page !== "watch" && e.key === "2") {
-        s.setFilters((cur) => ({ ...cur, viewMode: "list" }))
-      } else if (e.key === "r" || e.key === "R") {
-        e.preventDefault()
-        void s.handleRefresh()
-      } else if (e.key === "t" || e.key === "T") {
-        e.preventDefault()
-        setTheme((cur) => (cur === "dark" ? "light" : "dark"))
-      } else if (e.key === "s" || e.key === "S") {
-        e.preventDefault()
-        setSettingsTab("crawl")
-        setSettingsOpen(true)
-      }
-    }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
-  }, [])
-
-  const loadHistoryDate = useCallback(
-    async (targetBoard: BoardKind, date: string) => {
-      if (targetBoard === "jjzt") return
-      const reqId = ++historyReqId.current
-      setHistoryLoading(true)
-      try {
-        const snap = await getHistorySnapshot(targetBoard, date)
-        if (unmountedRef.current || reqId !== historyReqId.current) return
-        setHistoryDate(date)
-        setHistorySnapshot({
-          rows: snap.rows ?? [],
-          updatedAt: snap.updatedAt ?? date,
-          count: snap.count ?? snap.rows?.length ?? 0,
-          maxDays: snap.maxDays ?? 0,
-          quoteAt: snap.quoteAt ?? date,
-          industries: snap.industries ?? [],
-        })
-        setSelectedCode(null)
-      } catch (err) {
-        if (!unmountedRef.current) {
-          showBanner(errorMessage(err, "加载历史交易日快照失败"), "error")
-        }
-      } finally {
-        if (!unmountedRef.current && reqId === historyReqId.current) {
-          setHistoryLoading(false)
-        }
-      }
+    keywordRef,
+    onCloseMenu: handleCloseMenu,
+    onCloseWatchEditor: () => setWatchEditor(null),
+    onCloseSectorHeat: () => setSectorHeatOpen(false),
+    onCloseAiHistory: () => setAiHistoryOpen(false),
+    onCloseMoreFilters: () => setMoreFiltersOpen(false),
+    onCloseSettings: () => setSettingsOpen(false),
+    onClosePick: () => setPickOpen(false),
+    onCloseAnalyze: handleCloseAnalyze,
+    onClearSelection: () => {
+      setSelectedCode(null)
+      setWatchSelectedCode(null)
     },
-    [showBanner],
-  )
-
-  const handleToggleHistory = useCallback(() => {
-    if (boardRef.current === "jjzt") return
-    if (historyDateRef.current) {
-      setHistoryDate(null)
-      setHistorySnapshot(null)
-      return
-    }
-    setHistoryLoading(true)
-    void getHistoryDates()
-      .then((dates) => {
-        if (unmountedRef.current) return
-        setHistoryDates(dates)
-        if (dates.length === 0) {
-          setHistoryLoading(false)
-          showBanner("本机尚未累积历史交易日数据，先刷新一次行情后即可回溯", "error")
-          return
-        }
-        const initialDate = dates.length >= 2 ? dates[1] : dates[0]
-        void loadHistoryDate(boardRef.current, initialDate)
-      })
-      .catch((err) => {
-        if (!unmountedRef.current) {
-          setHistoryLoading(false)
-          showBanner(errorMessage(err, "获取历史交易日列表失败"), "error")
-        }
-      })
-  }, [loadHistoryDate, showBanner])
-
-  const handleExitHistory = useCallback(() => {
-    historyReqId.current += 1
-    setHistoryDate(null)
-    setHistorySnapshot(null)
-    setHistoryLoading(false)
-  }, [])
-
-  const handleChangeHistoryDate = useCallback(
-    (date: string) => {
-      void loadHistoryDate(boardRef.current, date)
+    onCloseSidebar: () => setSidebarOpen(false),
+    onToggleSidebar: () => setSidebarOpen((cur) => !cur),
+    onSelectCode: setSelectedCode,
+    onChangeViewMode: (viewMode) => setFilters((cur) => ({ ...cur, viewMode })),
+    onRefresh: () => void handleRefresh(),
+    onToggleTheme: () => setTheme((cur) => (cur === "dark" ? "light" : "dark")),
+    onOpenSettings: () => {
+      setSettingsTab("crawl")
+      setSettingsOpen(true)
     },
-    [loadHistoryDate],
-  )
+  })
 
   const openPage = useCallback((next: AppPage) => {
     if (next === pageRef.current) return
@@ -1118,8 +816,7 @@ export default function App() {
     boardRef.current = next
     setBoard(next)
     if (next === "jjzt") {
-      setHistoryDate(null)
-      setHistorySnapshot(null)
+      handleExitHistory()
     } else if (historyDateRef.current) {
       void loadHistoryDate(next, historyDateRef.current)
     }
@@ -1133,142 +830,7 @@ export default function App() {
       setSnapshotLoading(true)
     }
     void loadSnapshot(next).catch((error) => showBanner(errorMessage(error, "加载快照失败"), "error"))
-  }, [loadHistoryDate, loadSnapshot, showBanner])
-
-  const openWatchEditor = useCallback((next: { mode: "add" | "edit"; draft: WatchDraft }) => {
-    setWatchEditorError(null)
-    setWatchEditorSession((value) => value + 1)
-    setWatchEditor(next)
-    setMenu(null)
-  }, [])
-
-  const openWatchFromStock = useCallback((item: StockRow) => {
-    const code = normalizeStockCode(item["股票代码"])
-    void import("./watchlist").then(({ draftFromStock, entryToDraft, isWatchCode }) => {
-      if (unmountedRef.current) return
-      if (!isWatchCode(code)) {
-        showBanner("暂不支持该股票代码", "error")
-        return
-      }
-      const existing = watchlistRef.current.find((row) => row.code === code)
-      openWatchEditor(
-        existing
-          ? { mode: "edit", draft: entryToDraft(existing) }
-          : { mode: "add", draft: draftFromStock(item, boardRef.current) },
-      )
-    })
-  }, [openWatchEditor, showBanner])
-
-  const openWatchFromPick = useCallback(
-    (resolved: ResolvedStockPickWatch) => {
-      void import("./watchlist").then(({ entryToDraft }) => {
-        if (unmountedRef.current) return
-        const existing = watchlistRef.current.find((row) => row.code === resolved.code)
-        openWatchEditor(
-          existing
-            ? { mode: "edit", draft: entryToDraft(existing) }
-            : { mode: "add", draft: resolved.draft },
-        )
-      })
-    },
-    [openWatchEditor],
-  )
-
-  async function saveWatch(draft: WatchDraft) {
-    const { draftToInput, validateWatchDraft } = await import("./watchlist")
-    const invalid = validateWatchDraft(draft)
-    if (invalid) {
-      setWatchEditorError(invalid)
-      return
-    }
-    const input = draftToInput(draft)
-    const mode = watchEditor?.mode ?? "add"
-    setWatchSaving(true)
-    setWatchEditorError(null)
-    try {
-      const view = mode === "edit" ? await updateWatchlist(input) : await addWatchlist(input)
-      setWatchlist(view.items)
-      setWatchEditor(null)
-      showBanner(mode === "edit" ? `已更新自选 ${input.name}` : `已加入自选 ${input.name}`, "success")
-    } catch (error) {
-      setWatchEditorError(errorMessage(error, "保存自选失败"))
-    } finally {
-      setWatchSaving(false)
-    }
-  }
-
-  const removeWatch = useCallback(async (code: string) => {
-    const normalized = normalizeStockCode(code) || code
-    try {
-      const view = await removeWatchlist(normalized)
-      if (unmountedRef.current) return
-      setWatchlist(view.items)
-      setWatchQuotes((current) => {
-        const next = { ...current }
-        delete next[normalized]
-        return next
-      })
-      setWatchSelectedCode((cur) => (cur === normalized ? null : cur))
-      showBanner("已移出自选", "success")
-    } catch (error) {
-      if (!unmountedRef.current) showBanner(errorMessage(error, "移出自选失败"), "error")
-      throw error
-    }
-  }, [showBanner])
-
-  const handleBatchAddWatch = useCallback(
-    async (items: WatchInput[]) => {
-      const res = await batchAddWatchlist(items)
-      if (!unmountedRef.current) {
-        setWatchlist(res.view.items)
-        showBanner(`已批量导入 ${res.added} 只自选`, "success")
-        const addedCodes = items.map((item) => item.code)
-        if (addedCodes.length > 0) void refreshWatchQuotes(false, addedCodes)
-      }
-      return res
-    },
-    [refreshWatchQuotes, showBanner],
-  )
-
-  const handleBatchRemoveWatch = useCallback(
-    async (codes: string[]) => {
-      try {
-        const view = await batchRemoveWatchlist(codes)
-        if (unmountedRef.current) return
-        const removedSet = new Set(codes)
-        setWatchlist(view.items)
-        setWatchQuotes((current) => {
-          const next = { ...current }
-          for (const code of removedSet) delete next[code]
-          return next
-        })
-        setWatchSelectedCode((cur) => (cur && removedSet.has(cur) ? null : cur))
-        showBanner(`已批量移除 ${codes.length} 只自选`, "success")
-      } catch (error) {
-        if (!unmountedRef.current) showBanner(errorMessage(error, "批量移除失败"), "error")
-        throw error
-      }
-    },
-    [showBanner],
-  )
-
-  const handleBatchGroupWatch = useCallback(
-    async (codes: string[], group: string) => {
-      try {
-        const view = await batchGroupWatchlist(codes, group)
-        if (unmountedRef.current) return
-        setWatchlist(view.items)
-        showBanner(
-          group ? `已将 ${codes.length} 只自选移至分组「${group}」` : `已清除 ${codes.length} 只自选的分组`,
-          "success",
-        )
-      } catch (error) {
-        if (!unmountedRef.current) showBanner(errorMessage(error, "批量分组失败"), "error")
-        throw error
-      }
-    },
-    [showBanner],
-  )
+  }, [handleExitHistory, historyDateRef, loadHistoryDate, loadSnapshot, setWatchSelectedCode, showBanner])
 
   const handleApplyPreset = useCallback(
     (preset: FilterPreset) => {
@@ -1308,49 +870,6 @@ export default function App() {
 
   const handleOpenSectorHeat = useCallback(() => {
     setSectorHeatOpen(true)
-  }, [])
-
-  const handleOpenAiHistory = useCallback((initialCode = "") => {
-    setAiHistoryKeyword(initialCode)
-    setAiHistoryOpen(true)
-  }, [])
-
-  const handleOpenAiHistoryBlank = useCallback(() => {
-    handleOpenAiHistory("")
-  }, [handleOpenAiHistory])
-
-  const handleReopenAnalyzeRecord = useCallback((rec: AiAnalyzeRecord) => {
-    analyzeTarget.current = null
-    setAnalyzeBoard(rec.scene)
-    setAnalyzeTitle(`${rec.name} ${rec.code}`.trim())
-    setAnalyzeError(null)
-    setAnalyzeLoading(false)
-    setAnalyzeResult({
-      code: rec.code,
-      name: rec.name,
-      analysis: rec.analysis,
-      model: rec.model,
-      score: rec.score,
-      scoreLabel: rec.scoreLabel || null,
-      scoreReason: rec.scoreReason || null,
-    })
-    setAnalyzeOpen(true)
-  }, [])
-
-  const handleReopenPickRecord = useCallback((rec: AiPickRecord) => {
-    setPickError(null)
-    setPickLoading(false)
-    setPickSource({
-      rows: rec.result.picks.map((pick) => ({
-        股票代码: pick.code,
-        股票简称: pick.name,
-      })),
-      scene: rec.result.scene,
-      quoteAt: null,
-      updatedAt: rec.createdAt,
-    })
-    setPickResult(rec.result)
-    setPickOpen(true)
   }, [])
 
   const handleCancel = useCallback(() => {
@@ -1434,37 +953,10 @@ export default function App() {
     setLogOpen((v) => !v)
   }, [])
 
-  const handleAddWatch = useCallback(() => {
-    void import("./watchlist").then(({ blankDraft }) => {
-      if (!unmountedRef.current) openWatchEditor({ mode: "add", draft: blankDraft() })
-    })
-  }, [openWatchEditor])
-
-  const handleEditWatch = useCallback(
-    (entry: WatchEntry) => {
-      void import("./watchlist").then(({ entryToDraft }) => {
-        if (!unmountedRef.current) openWatchEditor({ mode: "edit", draft: entryToDraft(entry) })
-      })
-    },
-    [openWatchEditor],
-  )
-
-  const handleOpenWatch = useCallback((entry: WatchEntry) => {
-    setWatchSelectedCode(entry.code)
-  }, [])
-
-  const handleRefreshWatch = useCallback(() => {
-    void refreshWatchQuotes(true)
-  }, [refreshWatchQuotes])
-
-  const handleRetryWatch = useCallback(() => {
-    void loadWatchlist()
-  }, [loadWatchlist])
-
   const handleCloseDrawer = useCallback(() => {
     setSelectedCode(null)
     setWatchSelectedCode(null)
-  }, [])
+  }, [setWatchSelectedCode])
 
   function dismissUpdate() {
     if (update?.latestVersion) {
@@ -1501,146 +993,63 @@ export default function App() {
 
   function openPickSettings() {
     setPickOpen(false)
-    setSettingsTab("deepseek")
-    setSettingsPromptScene("pick")
-    setSettingsOpen(true)
+    handleOpenDeepseekSettingsFor("pick")
   }
 
-  async function handleStockPick(retrySource?: StockPickRequest) {
-    if (pickBusy.current) {
-      setPickOpen(true)
-      return
-    }
-    if (!retrySource && pageRef.current === "watch") {
-      showBanner("请先回到榜单，再使用 AI 快速选股", "error")
-      return
-    }
-    if (!retrySource && snapshotBoard !== board) {
-      showBanner("请等待当前榜单加载完成", "error")
-      return
-    }
-    const source = retrySource ?? {
-      rows: filtered.map((row) => ({ ...row })),
-      scene: board,
-      quoteAt: activeSnapshot.quoteAt,
-      updatedAt: activeSnapshot.updatedAt,
-    }
-    if (!source.rows.length) {
-      showBanner("当前筛选结果为空，请先调整筛选条件", "error")
-      return
-    }
-    if (!hasDeepseekKey) {
-      openPickSettings()
-      showBanner("请先在设置中填写 DeepSeek API Key", "error", "missing-deepseek-key")
-      return
-    }
-    pickBusy.current = true
-    const reqId = ++pickReqId.current
-    pickAbortRef.current?.abort()
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null
-    pickAbortRef.current = controller
-    setMenu(null)
-    setPickSource(source)
-    setPickOpen(true)
-    setPickLoading(true)
-    setPickError(null)
-    setPickResult(null)
-    try {
-      const result = await pickStocks(source, { signal: controller?.signal })
-      if (unmountedRef.current || reqId !== pickReqId.current) return
-      setPickResult(result)
-      setPickHistory(appendPickHistory(result))
-      safeLog("info", "ui", `AI 选股完成 ${result.candidateCount} 只候选 → ${result.picks.length} 只`)
-    } catch (error) {
-      if (unmountedRef.current || reqId !== pickReqId.current) return
-      const message = errorMessage(error, "AI 选股失败")
-      setPickError(message)
-      safeLog("error", "ui", `AI 选股失败: ${message}`)
-    } finally {
-      if (reqId === pickReqId.current) {
-        pickBusy.current = false
-        pickAbortRef.current = null
-        if (!unmountedRef.current) setPickLoading(false)
+  async function handleExportBackup(): Promise<string> {
+    const payload = buildBackupPayload({
+      watchlist,
+      customPresets,
+      settings,
+      aiAnalyzeHistory: analyzeHistory,
+      aiPickHistory: pickHistory,
+    })
+    const { downloadText } = await import("./files")
+    const filename = backupFilename()
+    downloadText(filename, `${JSON.stringify(payload, null, 2)}\n`, "application/json;charset=utf-8")
+    const summary = `已导出 ${filename}（${payload.watchlist.length} 只自选、${payload.customPresets.length} 套筛选方案、提示词，不含 API Key）`
+    safeLog("info", "backup", summary)
+    return summary
+  }
+
+  async function handleImportBackup(rawJson: string): Promise<string> {
+    const parsed = parseBackupPayload(rawJson)
+    let addedWatch = 0
+    let skippedWatch = 0
+    if (parsed.watchlist.length > 0) {
+      const chunks = chunkWatchInputs(parsed.watchlist)
+      let latestView = null
+      for (const batch of chunks) {
+        const res = await batchAddWatchlist(batch)
+        addedWatch += res.added
+        skippedWatch += res.skipped.length
+        latestView = res.view
+      }
+      if (latestView) {
+        replaceWatchlistFromBackup(latestView.items, addedWatch > 0)
       }
     }
-  }
-
-  function handleCancelPick() {
-    pickReqId.current += 1
-    pickAbortRef.current?.abort()
-    pickAbortRef.current = null
-    pickBusy.current = false
-    setPickLoading(false)
-    setPickError("已取消本次 AI 选股")
-  }
-
-  function handleCancelAnalyze() {
-    analyzeReqId.current += 1
-    analyzeAbortRef.current?.abort()
-    analyzeAbortRef.current = null
-    setAnalyzeLoading(false)
-    setAnalyzeError("已取消本次分析")
-  }
-
-  function handleCloseAnalyze() {
-    analyzeReqId.current += 1
-    analyzeAbortRef.current?.abort()
-    analyzeAbortRef.current = null
-    setAnalyzeLoading(false)
-    setAnalyzeOpen(false)
-  }
-
-  function resolveAnalyzeScene(explicitScene?: BoardKind): BoardKind {
-    if (explicitScene) return explicitScene
-    if (pageRef.current !== "watch") return boardRef.current
-    const src = drawerWatch?.source
-    if (src === "zt" || src === "jjzt" || src === "lxsz") return src
-    return "lxsz"
-  }
-
-  async function handleAnalyze(item: StockRow, explicitScene?: BoardKind) {
-    const code = (item["股票代码"] || "").trim()
-    const name = (item["股票简称"] || "").trim()
-    const scene = resolveAnalyzeScene(explicitScene)
-    analyzeTarget.current = { item, scene }
-    setMenu(null)
-    if (!hasDeepseekKey) {
-      setSettingsTab("deepseek")
-      setSettingsPromptScene(scene)
-      setSettingsOpen(true)
-      showBanner("请先在设置中填写 DeepSeek API Key", "error", "missing-deepseek-key")
-      return
+    let mergedPresets = 0
+    if (parsed.customPresets.length > 0) {
+      setCustomPresets((prev) => {
+        const seen = new Set(prev.map((p) => p.name))
+        const additions = parsed.customPresets.filter((p) => !seen.has(p.name))
+        mergedPresets = additions.length
+        const next = [...additions, ...prev].slice(0, 24)
+        saveCustomPresets(next)
+        return next
+      })
     }
-    const reqId = ++analyzeReqId.current
-    analyzeAbortRef.current?.abort()
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null
-    analyzeAbortRef.current = controller
-    setAnalyzeBoard(scene)
-    setAnalyzeTitle(`${name || "未命名"} ${code}`.trim())
-    setAnalyzeOpen(true)
-    setAnalyzeLoading(true)
-    setAnalyzeError(null)
-    setAnalyzeResult(null)
-    try {
-      const result = await analyzeStock(
-        { code, name, facts: item, scene },
-        { signal: controller?.signal },
-      )
-      if (reqId !== analyzeReqId.current) return
-      setAnalyzeResult(result)
-      setAnalyzeHistory(appendAnalyzeHistory({ code, name, scene, result }))
-      safeLog("info", "ui", `DeepSeek 分析完成 ${code}  score=${result.score ?? "-"}`)
-    } catch (e) {
-      if (reqId !== analyzeReqId.current) return
-      const message = errorMessage(e, "DeepSeek 分析失败")
-      setAnalyzeError(message)
-      safeLog("error", "ui", `DeepSeek 分析失败: ${message}`)
-    } finally {
-      if (reqId === analyzeReqId.current) {
-        analyzeAbortRef.current = null
-        setAnalyzeLoading(false)
-      }
+    const promptPatch = promptsToSettingsPatch(parsed.prompts)
+    if (promptPatch) {
+      const nextView = await saveSettings(promptPatch)
+      setSettings(nextView)
     }
+    importHistories(parsed.aiAnalyzeHistory, parsed.aiPickHistory)
+    const msg = `恢复完成：自选新增 ${addedWatch} 只${skippedWatch > 0 ? `（跳过 ${skippedWatch} 只已存在）` : ""}，筛选方案 +${mergedPresets}${promptPatch ? "，已恢复自定义提示词" : ""}`
+    safeLog("info", "backup", msg)
+    showBanner(msg, "success")
+    return msg
   }
 
   const handleResetFilters = useCallback(() => {
@@ -1705,7 +1114,6 @@ export default function App() {
   }, [])
 
   const useInlineInspector = isWideSplit && !isMobile
-  const aiHistoryTotal = analyzeHistory.length + pickHistory.length
 
   const inspectorNode = drawerItem ? (
     <FeatureErrorBoundary label="标的详情" onReset={handleCloseDrawer}>
@@ -1784,6 +1192,28 @@ export default function App() {
         />
       ) : null}
       <RefreshBanner text={banner.text} tone={banner.tone} />
+      {watchAlertToast ? (
+        <div className="refresh-banner is-visible is-alert" role="status">
+          <span>{watchAlertToast}</span>
+          <span className="update-banner-actions">
+            {page !== "watch" ? (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => {
+                  setWatchAlertToast(null)
+                  openPage("watch")
+                }}
+              >
+                前往自选查看
+              </button>
+            ) : null}
+            <button type="button" className="btn" onClick={() => setWatchAlertToast(null)}>
+              知道了
+            </button>
+          </span>
+        </div>
+      ) : null}
 
       <div className="workspace-body">
         {page === "watch" ? (
@@ -2012,7 +1442,12 @@ export default function App() {
                     dates={historyDates}
                     selectedDate={historyDate}
                     loading={historyLoading}
+                    diffOpen={historyDiffOpen}
+                    diffLoading={historyDiffLoading}
+                    diff={historyDiff}
                     onChangeDate={handleChangeHistoryDate}
+                    onToggleDiff={handleToggleHistoryDiff}
+                    onSelectStock={setSelectedCode}
                     onExit={handleExitHistory}
                   />
                 </Suspense>
@@ -2084,11 +1519,11 @@ export default function App() {
               analyzeRecords={analyzeHistory}
               pickRecords={pickHistory}
               onReopenAnalyze={handleReopenAnalyzeRecord}
-              onDeleteAnalyze={(id) => setAnalyzeHistory(deleteAnalyzeHistory(id))}
-              onClearAnalyze={() => setAnalyzeHistory(clearAnalyzeHistory())}
+              onDeleteAnalyze={handleDeleteAnalyzeRecord}
+              onClearAnalyze={handleClearAnalyzeRecords}
               onReopenPick={handleReopenPickRecord}
-              onDeletePick={(id) => setPickHistory(deletePickHistory(id))}
-              onClearPick={() => setPickHistory(clearPickHistory())}
+              onDeletePick={handleDeletePickRecord}
+              onClearPick={handleClearPickRecords}
               onClose={() => setAiHistoryOpen(false)}
             />
           </Suspense>
@@ -2119,16 +1554,14 @@ export default function App() {
             <AnalyzeFloat
               open={analyzeOpen}
               loading={analyzeLoading}
+              streamText={analyzeStreamText}
               error={analyzeError}
               result={analyzeResult}
               title={analyzeTitle}
               board={analyzeBoard}
               onClose={handleCloseAnalyze}
               onCancel={handleCancelAnalyze}
-              onRetry={() => {
-                const target = analyzeTarget.current
-                if (target) void handleAnalyze(target.item, target.scene)
-              }}
+              onRetry={handleRetryAnalyze}
             />
           </Suspense>
         </FeatureErrorBoundary>
@@ -2203,6 +1636,8 @@ export default function App() {
               onCheckUpdate={() => void runUpdateCheck(true, false)}
               onOpenRelease={(url) => void handleOpenRelease(url)}
               onInstallUpdate={handleInstallUpdateStable}
+              onExportBackup={handleExportBackup}
+              onImportBackup={handleImportBackup}
               onSave={async (patch) => {
                 setSettingsSaving(true)
                 try {

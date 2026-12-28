@@ -102,7 +102,6 @@ pub(crate) fn read_bounded(response: reqwest::blocking::Response) -> Result<Vec<
     Ok(buf)
 }
 
-#[allow(dead_code)]
 fn decode_body(bytes: &[u8], content_type: Option<&str>) -> String {
     if let Some(ct) = content_type {
         for part in ct.split(';').skip(1) {
@@ -123,7 +122,6 @@ fn decode_body(bytes: &[u8], content_type: Option<&str>) -> String {
     GBK.decode(bytes).0.into_owned()
 }
 
-#[allow(dead_code)]
 pub fn get_bytes(
     url: &str,
     headers: &[(&str, &str)],
@@ -150,7 +148,6 @@ pub fn get_bytes(
     Ok((bytes, content_type))
 }
 
-#[allow(dead_code)]
 pub fn get_text(url: &str, headers: &[(&str, &str)], timeout: Duration) -> Result<String, String> {
     let mut last = String::new();
     for &trust_env in trust_env_candidates() {

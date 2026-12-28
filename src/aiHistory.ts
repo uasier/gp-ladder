@@ -105,6 +105,30 @@ export function clearAnalyzeHistory(): AiAnalyzeRecord[] {
   return []
 }
 
+export function mergeAnalyzeHistory(incoming: AiAnalyzeRecord[]): AiAnalyzeRecord[] {
+  const existing = loadAnalyzeHistory()
+  const seen = new Set(existing.map((r) => r.id))
+  const merged = [...existing]
+  for (const item of incoming) {
+    if (!item || typeof item.id !== "string" || typeof item.code !== "string" || seen.has(item.id)) continue
+    seen.add(item.id)
+    merged.push({
+      id: item.id,
+      code: item.code,
+      name: typeof item.name === "string" ? item.name : item.code,
+      scene: normalizeScene(item.scene),
+      score: typeof item.score === "number" && Number.isFinite(item.score) ? item.score : null,
+      scoreLabel: typeof item.scoreLabel === "string" ? item.scoreLabel : "",
+      scoreReason: typeof item.scoreReason === "string" ? item.scoreReason : "",
+      analysis: typeof item.analysis === "string" ? item.analysis : "",
+      model: typeof item.model === "string" ? item.model : "",
+      createdAt: typeof item.createdAt === "string" ? item.createdAt : "",
+    })
+  }
+  merged.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))
+  return persistAnalyzeHistory(merged)
+}
+
 export function latestAnalyzeByCode(records: AiAnalyzeRecord[]): Map<string, AiAnalyzeRecord> {
   const map = new Map<string, AiAnalyzeRecord>()
   for (let i = 0; i < records.length; i += 1) {
@@ -194,4 +218,19 @@ export function deletePickHistory(id: string): AiPickRecord[] {
 export function clearPickHistory(): AiPickRecord[] {
   writeStorage(AI_PICK_HISTORY_KEY, "[]")
   return []
+}
+
+export function mergePickHistory(incoming: AiPickRecord[]): AiPickRecord[] {
+  const existing = loadPickHistory()
+  const seen = new Set(existing.map((r) => r.id))
+  const merged = [...existing]
+  for (const item of incoming) {
+    if (!item || typeof item.id !== "string" || !item.result || !Array.isArray(item.result.picks) || seen.has(item.id)) {
+      continue
+    }
+    seen.add(item.id)
+    merged.push(item)
+  }
+  merged.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))
+  return persistPickHistory(merged)
 }

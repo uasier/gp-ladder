@@ -1,9 +1,8 @@
 import { memo, useEffect, useMemo, useState } from "react"
 import "./StockKlineCard.css"
+import { useAsyncStockResource } from "../hooks/useAsyncStockResource"
 import { buildKlineGeometry, clearStockKline, loadStockKline } from "../kline"
 import { pctClass } from "../stock"
-import { errorMessage } from "../storage"
-import type { StockKlineView } from "../types"
 import type { WatchEntry } from "../watchlist"
 
 type Props = {
@@ -14,34 +13,16 @@ type Props = {
 type KlineSpan = 20 | 45 | 90
 const KLINE_SPANS: KlineSpan[] = [20, 45, 90]
 
-type Phase =
-  | { kind: "loading" }
-  | { kind: "error"; message: string }
-  | { kind: "ok"; data: StockKlineView }
-
 export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = null }: Props) {
-  const [phase, setPhase] = useState<Phase>({ kind: "loading" })
-  const [attempt, setAttempt] = useState(0)
+  const { phase, retry } = useAsyncStockResource(code, loadStockKline, clearStockKline, "日 K 数据暂时不可用")
   const [span, setSpan] = useState<KlineSpan>(45)
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const [pinnedIdx, setPinnedIdx] = useState<number | null>(null)
 
   useEffect(() => {
-    let cancelled = false
-    setPhase({ kind: "loading" })
     setHoverIdx(null)
     setPinnedIdx(null)
-    void loadStockKline(code)
-      .then((data) => {
-        if (!cancelled) setPhase({ kind: "ok", data })
-      })
-      .catch((err) => {
-        if (!cancelled) setPhase({ kind: "error", message: errorMessage(err, "日 K 数据暂时不可用") })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [code, attempt])
+  }, [code])
 
   const slicedBars = useMemo(() => {
     if (phase.kind !== "ok") return []
@@ -115,10 +96,7 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
             <button
               type="button"
               className="btn"
-              onClick={() => {
-                clearStockKline(code)
-                setAttempt((n) => n + 1)
-              }}
+              onClick={retry}
             >
               重试
             </button>

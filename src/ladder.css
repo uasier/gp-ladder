@@ -600,6 +600,13 @@ html[data-theme="light"] .board-tabs button.on {
   border-bottom-color: var(--up-border);
 }
 
+.refresh-banner.is-alert {
+  background: var(--gold-bg);
+  color: var(--text);
+  border-bottom-color: var(--gold-border);
+  justify-content: space-between;
+}
+
 .refresh-banner-spinner {
   width: 12px;
   height: 12px;
