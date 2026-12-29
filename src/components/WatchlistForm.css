@@ -1,0 +1,68 @@
+.modal-backdrop.watch-editor-backdrop {
+  z-index: 120;
+}
+
+.watch-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 12px;
+}
+
+.watch-label-row,
+.watch-presets,
+.watch-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.watch-label-row {
+  justify-content: space-between;
+}
+
+.watch-presets {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  margin: -4px 0 10px;
+}
+
+.watch-presets button {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 8px;
+  color: var(--text-sub);
+  background: var(--surface-input);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.watch-presets button.on {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-light, var(--accent));
+  font-weight: 600;
+}
+
+.watch-form-error {
+  margin: 6px 0 0;
+  color: var(--up);
+  font-size: 13px;
+}
+
+.watch-editor-actions {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+@media (max-width: 860px) {
+  .watch-form-grid {
+    display: flex;
+    flex-direction: column;
+  }
+  .watch-editor-actions {
+    width: 100%;
+  }
+  .watch-editor-actions .btn {
+    flex: 1;
+  }
+}

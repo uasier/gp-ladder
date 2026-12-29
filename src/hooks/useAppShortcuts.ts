@@ -1,8 +1,10 @@
 import { useEffect, useRef } from "react"
-import type { AppPage, FilterState, StockRow } from "../types"
+import { groupByDays } from "../stock"
+import type { AppPage, FilterState, StockRow, ViewMode } from "../types"
 
 export type ShortcutState = {
   page: AppPage
+  viewMode?: ViewMode
   menuOpen: boolean
   watchEditorOpen: boolean
   watchSaving: boolean
@@ -76,13 +78,18 @@ export function useAppShortcuts(state: ShortcutState) {
         return
       }
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return
+      const hasDomModal =
+        typeof document !== "undefined" && Boolean(document.querySelector('[aria-modal="true"]'))
       const hasModal =
+        s.menuOpen ||
+        s.analyzeOpen ||
         s.settingsOpen ||
         s.moreFiltersOpen ||
         s.sectorHeatOpen ||
         s.aiHistoryOpen ||
         s.pickOpen ||
-        s.watchEditorOpen
+        s.watchEditorOpen ||
+        hasDomModal
       if (hasModal) return
       if (e.key === "/") {
         e.preventDefault()
@@ -97,23 +104,30 @@ export function useAppShortcuts(state: ShortcutState) {
         s.filtered.length > 0
       ) {
         e.preventDefault()
+        const ordered =
+          s.viewMode === "cards"
+            ? groupByDays(s.filtered).flatMap((g) => g.items)
+            : s.filtered
+        if (ordered.length === 0) return
         const step = e.key === "ArrowDown" || e.key === "j" ? 1 : -1
         const idx = s.selectedCode
-          ? s.filtered.findIndex((row) => row["股票代码"] === s.selectedCode)
+          ? ordered.findIndex((row) => row["股票代码"] === s.selectedCode)
           : -1
         const nextIdx =
           idx < 0
             ? step > 0
               ? 0
-              : s.filtered.length - 1
-            : Math.max(0, Math.min(s.filtered.length - 1, idx + step))
-        const nextCode = s.filtered[nextIdx]?.["股票代码"]
+              : ordered.length - 1
+            : Math.max(0, Math.min(ordered.length - 1, idx + step))
+        const nextCode = ordered[nextIdx]?.["股票代码"]
         if (nextCode) {
           s.onSelectCode(nextCode)
           window.requestAnimationFrame(() => {
-            document
-              .querySelector<HTMLElement>(`[data-stock-code="${nextCode}"]`)
-              ?.scrollIntoView({ block: "nearest" })
+            window.requestAnimationFrame(() => {
+              document
+                .querySelector<HTMLElement>(`[data-stock-code="${nextCode}"]`)
+                ?.scrollIntoView({ block: "nearest" })
+            })
           })
         }
       } else if (s.page !== "watch" && e.key === "1") {

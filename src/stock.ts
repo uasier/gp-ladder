@@ -81,12 +81,65 @@ export function getPriceRange(rangeValue: string): NumericRange {
   return PRICE_RANGES[rangeValue] ?? EMPTY_RANGE
 }
 
+export const DAILY_PCT_MAX_DAYS = 15
+
+export type DailyPctQuickPreset = {
+  id: string
+  label: string
+  title: string
+  days: number
+  min: number
+  max: number
+}
+
+export const DAILY_PCT_QUICK_PRESETS: DailyPctQuickPreset[] = [
+  { id: "d3-0-2", label: "3天 0~2%", title: "连续 3 个交易日，每日涨幅均在 0%～2%（默认稳健小阳）", days: 3, min: 0, max: 2 },
+  { id: "d3-1-5", label: "3天 1~5%", title: "连续 3 个交易日，每日涨幅均在 1%～5%（温和连阳）", days: 3, min: 1, max: 5 },
+  { id: "d2-3-8", label: "2天 3~8%", title: "连续 2 个交易日，每日涨幅均在 3%～8%（短线强攻）", days: 2, min: 3, max: 8 },
+  { id: "d5-0-5", label: "5天 0~5%", title: "连续 5 个交易日，每日涨幅均在 0%～5%（慢牛爬坡）", days: 5, min: 0, max: 5 },
+]
+
+export function isDailyPctFilterActive(
+  filters: Pick<FilterState, "dailyPctDays" | "dailyPctMin" | "dailyPctMax">,
+): boolean {
+  return (
+    filters.dailyPctDays !== null &&
+    filters.dailyPctDays >= 1 &&
+    (filters.dailyPctMin !== null || filters.dailyPctMax !== null)
+  )
+}
+
+export function formatDailyPctFilterLabel(
+  filters: Pick<FilterState, "dailyPctDays" | "dailyPctMin" | "dailyPctMax">,
+): string {
+  if (!isDailyPctFilterActive(filters)) return ""
+  const days = filters.dailyPctDays!
+  const { dailyPctMin: min, dailyPctMax: max } = filters
+  if (min !== null && max !== null) return `连${days}天 ${min}~${max}%`
+  if (min !== null) return `连${days}天 ≥${min}%`
+  return `连${days}天 ≤${max}%`
+}
+
+export function parseDailyPctsRaw(raw: string | undefined, fallbackTodayPct: number | null): number[] {
+  if (raw) {
+    const parts = raw.split(",")
+    const out: number[] = []
+    for (let i = 0; i < parts.length; i += 1) {
+      const num = parseMetricNumber(parts[i])
+      if (num !== null) out.push(num)
+    }
+    if (out.length > 0) return out
+  }
+  return fallbackTodayPct !== null ? [fallbackTodayPct] : []
+}
+
 type RowMetrics = {
   days: number
   pctTotal: number | null
   avgPct: number
   avgTurnover: number
   todayPct: number | null
+  dailyPcts: number[]
   openGainPct: number | null
   bodyPct: number | null
   todayTurnover: number | null
@@ -132,12 +185,14 @@ function getRowMetrics(item: StockRow): RowMetrics {
   const nameRaw = String(item["股票简称"] || "")
   const codeRaw = String(item["股票代码"] || "")
 
+  const todayPct = parseMetricNumber(item["今日涨跌幅"])
   const metrics: RowMetrics = {
     days,
     pctTotal,
     avgPct,
     avgTurnover,
-    todayPct: parseMetricNumber(item["今日涨跌幅"]),
+    todayPct,
+    dailyPcts: parseDailyPctsRaw(item["近日涨幅"], todayPct),
     openGainPct: parseMetricNumber(item["今开涨幅"]),
     bodyPct: parseMetricNumber(item["实体涨幅"]),
     todayTurnover: parseMetricNumber(item["今日换手率"]),
@@ -173,6 +228,30 @@ export function getRetailIndex(item: StockRow): number | null {
 
 export function getTodayPct(item: StockRow): number | null {
   return getRowMetrics(item).todayPct
+}
+
+/** 获取标的截至最新交易日的连续逐日涨幅序列（旧 -> 新）。 */
+export function getRecentDailyPcts(item: StockRow): number[] {
+  return getRowMetrics(item).dailyPcts
+}
+
+/** 校验标的最近 N 个连续交易日是否每天涨幅均落在 [min, max] 含边界区间内。 */
+export function matchesConsecutiveDailyPct(
+  dailyPcts: readonly number[],
+  days: number,
+  min: number | null,
+  max: number | null,
+): boolean {
+  if (days < 1 || (min === null && max === null)) return true
+  if (min !== null && max !== null && min > max) return false
+  if (dailyPcts.length < days) return false
+  const start = dailyPcts.length - days
+  for (let i = start; i < dailyPcts.length; i += 1) {
+    const pct = dailyPcts[i]
+    if (min !== null && pct < min) return false
+    if (max !== null && pct > max) return false
+  }
+  return true
 }
 
 export function getOpenGainPct(item: StockRow): number | null {
@@ -393,6 +472,7 @@ export function countMoreFilters(filters: FilterState): number {
   if (filters.volumeRatioMin != null || filters.volumeRatioMax != null) count += 1
   if (filters.pctTotalMin != null || filters.pctTotalMax != null) count += 1
   if (filters.todayPctMin != null || filters.todayPctMax != null) count += 1
+  if (isDailyPctFilterActive(filters)) count += 1
   if (filters.priceRange !== "all") count += 1
   if (filters.priceMin != null || filters.priceMax != null) count += 1
   if (filters.turnTotalMin != null || filters.turnTotalMax != null) count += 1
@@ -410,6 +490,9 @@ export function hasActiveFilters(
     filters.onlyHighlight !== defaults.onlyHighlight ||
     filters.todayPctMin !== null ||
     filters.todayPctMax !== null ||
+    filters.dailyPctDays !== defaults.dailyPctDays ||
+    filters.dailyPctMin !== defaults.dailyPctMin ||
+    filters.dailyPctMax !== defaults.dailyPctMax ||
     filters.retailRange !== "all" ||
     filters.industry !== "all" ||
     filters.keyword.trim() !== "" ||
@@ -464,6 +547,10 @@ type CompiledCommonFilter = {
   hasTodayPct: boolean
   todayPctMin: number | null
   todayPctMax: number | null
+  hasDailyPct: boolean
+  dailyPctDays: number
+  dailyPctMin: number | null
+  dailyPctMax: number | null
   hasVolumeRatio: boolean
   volumeRatioMin: number | null
   volumeRatioMax: number | null
@@ -509,6 +596,10 @@ function compileCommonFilter(filters: FilterCriteria): CompiledCommonFilter {
     hasTodayPct: filters.todayPctMin !== null || filters.todayPctMax !== null,
     todayPctMin: filters.todayPctMin,
     todayPctMax: filters.todayPctMax,
+    hasDailyPct: isDailyPctFilterActive(filters),
+    dailyPctDays: filters.dailyPctDays ?? 0,
+    dailyPctMin: filters.dailyPctMin,
+    dailyPctMax: filters.dailyPctMax,
     hasVolumeRatio: filters.volumeRatioMin !== null || filters.volumeRatioMax !== null,
     volumeRatioMin: filters.volumeRatioMin,
     volumeRatioMax: filters.volumeRatioMax,
@@ -547,6 +638,9 @@ function matchesCommon(m: RowMetrics, c: CompiledCommonFilter, rule: HighlightRu
     if (m.todayPct === null) return false
     if (c.todayPctMin !== null && m.todayPct < c.todayPctMin) return false
     if (c.todayPctMax !== null && m.todayPct > c.todayPctMax) return false
+  }
+  if (c.hasDailyPct && !matchesConsecutiveDailyPct(m.dailyPcts, c.dailyPctDays, c.dailyPctMin, c.dailyPctMax)) {
+    return false
   }
   if (c.hasVolumeRatio) {
     if (m.volumeRatio === null) return false

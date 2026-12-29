@@ -27,8 +27,14 @@ export const PROJECT_CLEAN_RELATIVE_PATHS = [
   "src-tauri/gen/android/app/build",
   "src-tauri/gen/android/buildSrc/build",
   "src-tauri/gen/android/buildSrc/.gradle",
+  "src-tauri/gen/android/buildSrc/.kotlin",
+  "src-tauri/gen/android/tauri.settings.gradle",
+  "src-tauri/gen/android/app/tauri.properties",
+  "src-tauri/gen/android/app/tauri.build.gradle.kts",
+  "src-tauri/gen/android/app/proguard-tauri.pro",
   "src-tauri/gen/android/app/src/main/assets",
   "src-tauri/gen/android/app/src/main/jniLibs",
+  "src-tauri/gen/android/app/src/main/java/com/gp/ladder/app/generated",
 ]
 
 /** 仅本机 Android / Gradle 缓存，不删 JDK、不卸载 rustup */

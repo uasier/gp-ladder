@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex,nofollow" />
-  <meta name="description" content="连涨天梯导出榜单：同花顺连涨动能与东方财富行情的本地快照。" />
+  <meta name="description" content="连涨天梯导出榜单：A 股连涨天梯、涨停连板与实时行情的本地静态快照。" />
   <title>连涨天梯榜单 - 股票连涨动能追踪</title>
   <style>
     /* =========================================================
@@ -1618,52 +1618,9 @@
         }, 1800);
       }
     }
-    async function startRefresh() {
-      if (refreshing) return;
-      refreshing = true;
-      setRefreshUi({ busy: true, text: '正在抓取同花顺连涨榜…', tone: 'busy' });
-      try {
-        const started = await fetch('/api/refresh', { method: 'POST', headers: { 'Accept': 'application/json' } });
-        const startPayload = await readJson(started);
-        if (!started.ok) throw new Error(startPayload.error || '刷新失败');
-        const jobId = startPayload.job_id;
-        const deadline = Date.now() + 120000;
-        while (Date.now() < deadline) {
-          const statusRes = await fetch('/api/refresh/status', { headers: { 'Accept': 'application/json' } });
-          const status = await readJson(statusRes);
-          if (status.progress) {
-            setRefreshUi({ busy: true, text: status.progress, tone: 'busy' });
-          }
-          if (status.job_id === jobId && status.status === 'ok') {
-            setRefreshUi({ busy: true, text: '正在套用最新榜单…', tone: 'busy' });
-            const snapRes = await fetch('/api/snapshot', { headers: { 'Accept': 'application/json' } });
-            const snapshot = await readJson(snapRes);
-            if (!snapRes.ok) throw new Error(snapshot.error || '读取最新数据失败');
-            applySnapshot(snapshot);
-            refreshing = false;
-            setRefreshUi({
-              busy: false,
-              text: snapshot.updated_at ? `已更新 ${snapshot.count || 0} 只 · ${snapshot.updated_at}` : '已更新',
-              tone: 'success',
-            });
-            return;
-          }
-          if (status.job_id === jobId && status.status === 'error') {
-            throw new Error(status.error || '刷新失败');
-          }
-          await new Promise((resolve) => setTimeout(resolve, 500));
-        }
-        throw new Error('刷新超时，请稍后重试');
-      } catch (error) {
-        refreshing = false;
-        setRefreshUi({ busy: false, text: error.message || '刷新失败，请稍后重试', tone: 'error' });
-      }
-    }
     const refreshBtn = document.getElementById('refreshBtn');
-    const isOfflineFile = location.protocol === 'file:';
     if (refreshBtn) {
-      if (isOfflineFile) refreshBtn.hidden = true;
-      else refreshBtn.addEventListener('click', startRefresh);
+      refreshBtn.hidden = true;
     }
 
     // ==========================================

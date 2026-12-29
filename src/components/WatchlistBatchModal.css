@@ -1,3 +1,5 @@
+@import "./WatchlistForm.css";
+
 .watch-batch-modal {
   width: min(580px, calc(100vw - 32px));
   max-height: min(88vh, 780px);

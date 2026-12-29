@@ -6,6 +6,9 @@ import { HistoryBar } from "./HistoryBar"
 import { SettingsModal } from "./SettingsModal"
 import { StockKlineCard } from "./StockKlineCard"
 import { WatchlistBatchModal } from "./WatchlistBatchModal"
+import { WorkspaceSidebar } from "./WorkspaceSidebar"
+import { Ladder } from "./Ladder"
+import { DEFAULT_FILTERS, DEFAULT_HIGHLIGHT, type StockRow } from "../types"
 import type { HistoryDiff } from "../historyDiff"
 import type { SettingsView, StockKlineView } from "../types"
 
@@ -255,5 +258,83 @@ describe("WatchlistBatchModal Escape isolation", () => {
     } finally {
       window.removeEventListener("keydown", outerKey)
     }
+  })
+})
+
+describe("Consecutive daily gain quick filter UI integration", () => {
+  it("applies 1-click daily gain preset, allows custom inputs, and renders trailing daily gains on cards", () => {
+    const onChangeFilters = vi.fn()
+    const sampleRow: StockRow = {
+      股票代码: "600519",
+      股票简称: "贵州茅台",
+      连涨天数: "3",
+      连续涨跌幅: "8.40%",
+      今日涨跌幅: "+3.20%",
+      现价: "1528.00",
+      今日换手率: "1.80%",
+      散户指数: "-6.10%",
+      所属行业: "白酒",
+      近日涨幅: "1.80,3.20,3.20",
+    }
+
+    render(
+      <>
+        <WorkspaceSidebar
+          open
+          board="lxsz"
+          snapshot={{ rows: [sampleRow], updatedAt: "2026-12-29 15:00:00", count: 1, maxDays: 3, quoteAt: "2026-12-29 15:00:00", industries: ["白酒"] }}
+          filters={{ ...DEFAULT_FILTERS, onlyHighlight: false, dailyPctDays: null, dailyPctMin: null, dailyPctMax: null }}
+          rule={DEFAULT_HIGHLIGHT}
+          customPresets={[]}
+          days={[3]}
+          dayCounts={{ 3: 1 }}
+          dayTotal={1}
+          industries={[{ name: "白酒", count: 1 }]}
+          activeMoreCount={0}
+          hasActiveFilters={false}
+          autoRefreshSec={0}
+          autoRefreshAnytime={false}
+          autoRefreshStatus="已关闭"
+          showLogBar={false}
+          onChangeFilters={onChangeFilters}
+          onResetFilters={vi.fn()}
+          onApplyPreset={vi.fn()}
+          onSavePreset={vi.fn()}
+          onDeletePreset={vi.fn()}
+          onOpenMoreFilters={vi.fn()}
+          onOpenSectorHeat={vi.fn()}
+          onChangeAutoRefreshSec={vi.fn()}
+          onToggleAutoRefreshAnytime={vi.fn()}
+          onExport={vi.fn()}
+          onToggleLogBar={vi.fn()}
+          onCloseMobile={vi.fn()}
+        />
+        <Ladder
+          rows={[sampleRow]}
+          filtered={[sampleRow]}
+          viewMode="cards"
+          rule={DEFAULT_HIGHLIGHT}
+          selectedCode={null}
+          refreshing={false}
+          dailyPctDays={3}
+          onRefresh={vi.fn()}
+          onReset={vi.fn()}
+          onSelect={vi.fn()}
+          onContextStock={vi.fn()}
+        />
+      </>,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "3天 1~5%" }))
+    expect(onChangeFilters).toHaveBeenCalledWith({ dailyPctDays: 3, dailyPctMin: 1, dailyPctMax: 5 })
+
+    // 输入每日下限时若尚未填写天数，自动补齐默认 3 天
+    fireEvent.change(screen.getByLabelText("每日涨幅下限(%)"), { target: { value: "2" } })
+    expect(onChangeFilters).toHaveBeenCalledWith({ dailyPctDays: 3, dailyPctMin: 2 })
+
+    // 卡片上直接显示近 3 日逐日涨幅轨迹
+    expect(screen.getByText("近3日")).toBeTruthy()
+    expect(screen.getByText("+1.8%")).toBeTruthy()
+    expect(screen.getAllByText("+3.2%")).toHaveLength(2)
   })
 })

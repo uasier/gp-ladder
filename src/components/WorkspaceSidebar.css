@@ -254,6 +254,129 @@
   font-weight: 650;
 }
 
+/* 连续每日涨幅速筛 */
+.ws-daily-presets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.ws-daily-chip {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface-input);
+  color: var(--text-sub);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-daily-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.ws-daily-chip.on {
+  border-color: var(--up-border);
+  background: var(--up-bg);
+  color: var(--up);
+  font-weight: 650;
+}
+
+.ws-daily-inputs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ws-daily-field,
+.ws-daily-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface-input);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ws-daily-field:focus-within,
+.ws-daily-range:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-bg);
+}
+
+.ws-daily-days {
+  flex: 0 0 auto;
+}
+
+.ws-daily-days input {
+  width: 26px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
+  padding: 0;
+  -moz-appearance: textfield;
+}
+
+.ws-daily-range {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ws-daily-range input {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-align: center;
+  outline: none;
+  padding: 0;
+  -moz-appearance: textfield;
+}
+
+.ws-daily-days input::-webkit-outer-spin-button,
+.ws-daily-days input::-webkit-inner-spin-button,
+.ws-daily-range input::-webkit-outer-spin-button,
+.ws-daily-range input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.ws-daily-sep,
+.ws-daily-unit {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.ws-daily-hint {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+.ws-daily-hint.is-warn {
+  color: var(--up);
+}
+
 /* 梯队与行业导航列表 */
 .ws-rail-list {
   display: flex;

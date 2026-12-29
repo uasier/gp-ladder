@@ -78,7 +78,7 @@ async function main() {
       fetchAllReleases(),
       fetchJson(`https://api.github.com/repos/${repo}/releases/latest`).catch(() => null),
     ]);
-    const releases = normalizeReleases(rawReleases, { localDownloads: false });
+    const releases = normalizeReleases(rawReleases, { localDownloads: false, repo });
     if (releases.length === 0) {
       throw new Error("No published releases returned from GitHub API");
     }

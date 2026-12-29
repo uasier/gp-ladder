@@ -39,8 +39,8 @@ html[data-theme="dark"] {
 
   --text: #f4f4f5;
   --text-sub: #b4b4be;
-  --muted: #8b8b96;
-  --muted-dark: #63636e;
+  --muted: #9393a0;
+  --muted-dark: #80808d;
 
   --shadow-sm: none;
   --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.42);
@@ -85,8 +85,8 @@ html[data-theme="light"] {
 
   --text: #111114;
   --text-sub: #3f3f46;
-  --muted: #71717a;
-  --muted-dark: #a1a1aa;
+  --muted: #52525b;
+  --muted-dark: #5c5c66;
 
   --shadow-sm: none;
   --shadow-md: 0 4px 14px rgba(17, 17, 20, 0.08);
@@ -102,8 +102,8 @@ html[data-theme="light"] {
   --down-border: rgba(5, 150, 105, 0.22);
   --down-glow: rgba(5, 150, 105, 0.14);
 
-  --gold: #ca8a04;
-  --gold-light: #a16207;
+  --gold: #9a6700;
+  --gold-light: #854d0e;
   --gold-bg: rgba(202, 138, 4, 0.1);
   --gold-border: rgba(202, 138, 4, 0.28);
   --gold-glow: rgba(202, 138, 4, 0.14);
@@ -818,12 +818,11 @@ html[data-theme="light"] .view-mode-toggle button.on {
   white-space: nowrap;
 }
 
-/* 主视口独立滚动容器 */
+/* 主视口独立滚动容器（同时承接宽表格横向滚动，避免外层 overflow-x 破坏 thead 吸顶） */
 .stage-scroll {
   flex: 1 1 auto;
   min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
+  overflow: auto;
   padding: 12px 14px 36px;
   scrollbar-gutter: stable;
 }
@@ -1134,6 +1133,30 @@ html[data-theme="light"] .view-mode-toggle button.on {
   color: var(--up);
 }
 
+.card-daily-trail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.card-daily-label,
+.card-daily-ellipsis {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.card-daily-pill {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  font-weight: 600;
+  line-height: 1.45;
+}
+
 /* =========================================================
    5. 紧凑高密度数据表格 (TradingView-grade Table)
    ========================================================= */
@@ -1141,7 +1164,8 @@ html[data-theme="light"] .view-mode-toggle button.on {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface);
-  overflow-x: auto;
+  min-width: 100%;
+  width: fit-content;
 }
 
 table.modern-table {
@@ -1395,6 +1419,15 @@ table.modern-table td {
   .nav-sep {
     display: none;
   }
+  .top-nav {
+    gap: 6px;
+  }
+  .nav-actions {
+    flex-wrap: wrap;
+    max-width: 100%;
+    justify-content: flex-end;
+    row-gap: 6px;
+  }
   .board-tabs button {
     padding: 0 8px;
     font-size: 11.5px;
@@ -1418,6 +1451,13 @@ html.is-mobile .top-nav {
   padding: 8px 10px;
 }
 
+html.is-mobile .nav-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
+  justify-content: flex-end;
+  row-gap: 6px;
+}
+
 html.is-mobile .board-tabs button,
 html.is-mobile .nav-tool-btn,
 html.is-mobile .nav-icon-btn,
@@ -1435,6 +1475,9 @@ html.is-mobile .drawer-close-btn {
 
 html.is-mobile .ws-toggle-chip,
 html.is-mobile .ws-price-row button,
+html.is-mobile .ws-daily-chip,
+html.is-mobile .ws-daily-field,
+html.is-mobile .ws-daily-range,
 html.is-mobile .ws-rail-row {
   min-height: 34px;
 }

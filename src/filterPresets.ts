@@ -32,6 +32,9 @@ export const BUILTIN_FILTER_PRESETS: FilterPreset[] = [
       turnoverRange: "0-5",
       todayPctMin: null,
       todayPctMax: null,
+      dailyPctDays: null,
+      dailyPctMin: null,
+      dailyPctMax: null,
       nearDayHigh: false,
       minDays: 0,
       exactDay: null,
@@ -48,6 +51,9 @@ export const BUILTIN_FILTER_PRESETS: FilterPreset[] = [
       onlyHighlight: false,
       todayPctMin: 0,
       todayPctMax: null,
+      dailyPctDays: null,
+      dailyPctMin: null,
+      dailyPctMax: null,
       pctRange: "5-10",
       volumeRatioMin: 1.5,
       volumeRatioMax: null,
@@ -70,6 +76,9 @@ export const BUILTIN_FILTER_PRESETS: FilterPreset[] = [
       nearDayHigh: true,
       todayPctMin: 0,
       todayPctMax: null,
+      dailyPctDays: null,
+      dailyPctMin: null,
+      dailyPctMax: null,
     },
   },
   {
@@ -85,6 +94,9 @@ export const BUILTIN_FILTER_PRESETS: FilterPreset[] = [
       priceMax: null,
       todayPctMin: 0,
       todayPctMax: null,
+      dailyPctDays: null,
+      dailyPctMin: null,
+      dailyPctMax: null,
       retailRange: "out",
       nearDayHigh: false,
       minDays: 0,
@@ -97,7 +109,7 @@ function finiteOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null
 }
 
-function sanitizeRule(raw: unknown): HighlightRule | undefined {
+export function sanitizeRule(raw: unknown): HighlightRule | undefined {
   if (!raw || typeof raw !== "object") return undefined
   const r = raw as Record<string, unknown>
   const retailMax = finiteOrNull(r.retailMax)
@@ -107,7 +119,7 @@ function sanitizeRule(raw: unknown): HighlightRule | undefined {
   return { retailMax, todayTurnoverMax, avgPctMin }
 }
 
-function sanitizeFilterPatch(raw: unknown): Partial<FilterState> {
+export function sanitizeFilterPatch(raw: unknown): Partial<FilterState> {
   if (!raw || typeof raw !== "object") return {}
   const f = raw as Record<string, unknown>
   const out: Partial<FilterState> = {}
@@ -120,6 +132,12 @@ function sanitizeFilterPatch(raw: unknown): Partial<FilterState> {
   if ("pctTotalMax" in f) out.pctTotalMax = finiteOrNull(f.pctTotalMax)
   if ("todayPctMin" in f) out.todayPctMin = finiteOrNull(f.todayPctMin)
   if ("todayPctMax" in f) out.todayPctMax = finiteOrNull(f.todayPctMax)
+  if ("dailyPctDays" in f) {
+    const rawDays = finiteOrNull(f.dailyPctDays)
+    out.dailyPctDays = rawDays != null && rawDays >= 1 ? Math.min(15, Math.trunc(rawDays)) : null
+  }
+  if ("dailyPctMin" in f) out.dailyPctMin = finiteOrNull(f.dailyPctMin)
+  if ("dailyPctMax" in f) out.dailyPctMax = finiteOrNull(f.dailyPctMax)
   if (typeof f.priceRange === "string") out.priceRange = f.priceRange
   if ("priceMin" in f) out.priceMin = finiteOrNull(f.priceMin)
   if ("priceMax" in f) out.priceMax = finiteOrNull(f.priceMax)

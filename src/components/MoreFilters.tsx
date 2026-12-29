@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from "react"
 import "./MoreFilters.css"
 import { useDialogFocus } from "../hooks/useDialogFocus"
 import { DEFAULT_HIGHLIGHT, type FilterState, type HighlightRule } from "../types"
-import { countMoreFilters, toNullableNumber } from "../stock"
+import {
+  DAILY_PCT_MAX_DAYS,
+  DAILY_PCT_QUICK_PRESETS,
+  countMoreFilters,
+  toNullableNumber,
+} from "../stock"
 
 type Props = {
   open: boolean
@@ -86,6 +91,9 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
       pctTotalMax: null,
       todayPctMin: null,
       todayPctMax: null,
+      dailyPctDays: null,
+      dailyPctMin: null,
+      dailyPctMax: null,
       priceRange: "all",
       priceMin: null,
       priceMax: null,
@@ -164,6 +172,76 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
               </div>
               {filters.todayPctMin != null && filters.todayPctMax != null && filters.todayPctMin > filters.todayPctMax ? (
                 <small className="up" role="status">最小值不能大于最大值</small>
+              ) : null}
+            </div>
+            <div className="filter-item filter-item-wide">
+              <label>连续每日涨幅（近 N 天每天均落在区间内）</label>
+              <div className="daily-pct-modal-row">
+                <div className="filter-range daily-pct-days-box">
+                  <span>连续</span>
+                  {numInput(
+                    filters.dailyPctDays,
+                    (v) =>
+                      onChange({
+                        dailyPctDays:
+                          v == null ? null : Math.max(1, Math.min(DAILY_PCT_MAX_DAYS, Math.trunc(v))),
+                      }),
+                    { step: "1", min: "1", placeholder: "天数", label: "连续每日涨幅天数" },
+                  )}
+                  <span>天</span>
+                </div>
+                <div className="filter-range" style={{ flex: 1 }}>
+                  {numInput(
+                    filters.dailyPctMin,
+                    (v) =>
+                      onChange(
+                        v == null
+                          ? { dailyPctMin: null }
+                          : { dailyPctDays: filters.dailyPctDays ?? 3, dailyPctMin: v },
+                      ),
+                    { placeholder: "每日最小%", label: "连续每日涨幅最小" },
+                  )}
+                  <span>～</span>
+                  {numInput(
+                    filters.dailyPctMax,
+                    (v) =>
+                      onChange(
+                        v == null
+                          ? { dailyPctMax: null }
+                          : { dailyPctDays: filters.dailyPctDays ?? 3, dailyPctMax: v },
+                      ),
+                    { placeholder: "每日最大%", label: "连续每日涨幅最大" },
+                  )}
+                  <span>%</span>
+                </div>
+              </div>
+              <div className="daily-pct-modal-chips">
+                {DAILY_PCT_QUICK_PRESETS.map((preset) => {
+                  const on =
+                    filters.dailyPctDays === preset.days &&
+                    filters.dailyPctMin === preset.min &&
+                    filters.dailyPctMax === preset.max
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={`daily-pct-preset-btn${on ? " on" : ""}`}
+                      onClick={() =>
+                        onChange(
+                          on
+                            ? { dailyPctDays: null, dailyPctMin: null, dailyPctMax: null }
+                            : { dailyPctDays: preset.days, dailyPctMin: preset.min, dailyPctMax: preset.max },
+                        )
+                      }
+                    >
+                      {preset.label}
+                    </button>
+                  )
+                })}
+              </div>
+              <small className="muted">含边界 · 最多近 {DAILY_PCT_MAX_DAYS} 个连续交易日 · 停牌缺日不计入连续</small>
+              {filters.dailyPctMin != null && filters.dailyPctMax != null && filters.dailyPctMin > filters.dailyPctMax ? (
+                <small className="up" role="status">每日最小涨幅不能大于最大涨幅</small>
               ) : null}
             </div>
             <div className="filter-item">

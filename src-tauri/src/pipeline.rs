@@ -26,27 +26,32 @@ pub fn run_refresh(
         return Err("已取消".into());
     }
     let cache = cache_path(settings, board);
-    let rows = match board {
-        BoardKind::Lxsz => market_db::build_ladder(
-            &market_db::db_dir_near(&cache),
-            settings.max_pages,
-            cancel,
-            &on_progress,
-        )?,
-        BoardKind::Zt => {
-            let mut rows = market_db::build_limit_up(
-                &market_db::db_dir_near(&cache),
+    let db_dir = market_db::db_dir_near(&cache);
+    let (rows, base_date) = match board {
+        BoardKind::Lxsz => {
+            let (rows, latest_date) = market_db::build_ladder(
+                &db_dir,
                 settings.max_pages,
                 cancel,
                 &on_progress,
             )?;
-            zt::overlay_pool_metadata(&mut rows, Some(cancel), &on_progress);
-            rows
+            (rows, (!latest_date.is_empty()).then_some(latest_date))
+        }
+        BoardKind::Zt => {
+            let (mut rows, latest_date) = market_db::build_limit_up(
+                &db_dir,
+                settings.max_pages,
+                cancel,
+                &on_progress,
+            )?;
+            let target = (!latest_date.is_empty()).then_some(latest_date.as_str());
+            zt::overlay_pool_metadata(&mut rows, target, Some(cancel), &on_progress);
+            (rows, (!latest_date.is_empty()).then_some(latest_date))
         }
         BoardKind::Jjzt => {
             let (rows, date) = jjzt::crawl_yesterday_red(Some(cancel), &on_progress)?;
             on_progress(&format!("昨日涨停池 {date}，共 {} 只，正在看今日竞价", rows.len()));
-            rows
+            (rows, None)
         }
     };
     if rows.is_empty() {
@@ -55,13 +60,18 @@ pub fn run_refresh(
     if cancel.load(Ordering::SeqCst) {
         return Err("已取消".into());
     }
-    let mut rows = enrich::enrich_output_rows(rows, Some(cancel), &on_progress)?;
+    let mut rows = enrich::enrich_output_rows(rows, base_date.as_deref(), Some(cancel), &on_progress)?;
     if board == BoardKind::Jjzt {
         on_progress("筛选竞价后红盘且涨幅 2%–8%");
         rows = jjzt::keep_open_gain_2_to_8(rows);
         if rows.is_empty() {
             return Err("昨日涨停里，今日竞价后涨幅落在 2%–8% 的红盘暂无".into());
         }
+        let quote_ref = rows
+            .iter()
+            .find_map(|r| r.get("行情时间").map(String::as_str).filter(|s| !s.is_empty()))
+            .map(str::to_string);
+        market_db::backfill_recent_daily_pcts(&db_dir, &mut rows, quote_ref.as_deref(), true);
     }
     if cancel.load(Ordering::SeqCst) {
         return Err("已取消".into());
@@ -73,5 +83,23 @@ pub fn run_refresh(
 }
 
 pub fn load_snapshot(settings: &AppSettings, board: BoardKind) -> Snapshot {
-    snapshot::load_cache(&cache_path(settings, board))
+    let cache = cache_path(settings, board);
+    let mut snap = snapshot::load_cache(&cache);
+    // 兼容升级前的旧快照：若尚未包含 `近日涨幅`，直接从本机 SQLite 行情库按交易日无感回填。
+    if !snap.rows.is_empty()
+        && !snap
+            .rows
+            .iter()
+            .any(|r| r.get("近日涨幅").is_some_and(|v| !v.is_empty()))
+    {
+        let db_dir = market_db::db_dir_near(&cache);
+        let ref_time = snap.quote_at.clone().or_else(|| snap.updated_at.clone());
+        market_db::backfill_recent_daily_pcts(
+            &db_dir,
+            &mut snap.rows,
+            ref_time.as_deref(),
+            board == BoardKind::Jjzt,
+        );
+    }
+    snap
 }

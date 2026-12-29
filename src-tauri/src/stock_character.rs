@@ -252,35 +252,97 @@ fn cache_kline_bars(code: &str, name: &str, bars: &[ParsedBar], source: &str) ->
     view
 }
 
+type KlineFlightMap = HashMap<String, Vec<mpsc::Sender<Result<Arc<StockKlineView>, String>>>>;
+
+fn kline_flight_map() -> &'static Mutex<KlineFlightMap> {
+    static FLIGHTS: OnceLock<Mutex<KlineFlightMap>> = OnceLock::new();
+    FLIGHTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct KlineFlightGuard<'a> {
+    code: &'a str,
+    result: Option<Result<Arc<StockKlineView>, String>>,
+}
+
+impl Drop for KlineFlightGuard<'_> {
+    fn drop(&mut self) {
+        let waiters = kline_flight_map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.code)
+            .unwrap_or_default();
+        let outcome = self
+            .result
+            .take()
+            .unwrap_or_else(|| Err("日 K 拉取未完成".into()));
+        for tx in waiters {
+            let _ = tx.send(outcome.clone());
+        }
+    }
+}
+
+fn cached_kline_fresh(code: &str) -> Option<Arc<StockKlineView>> {
+    kline_cache_map().lock().ok().and_then(|cache| {
+        cache
+            .get(code)
+            .filter(|entry| entry.at.elapsed() < KLINE_CACHE_TTL)
+            .map(|entry| Arc::clone(&entry.view))
+    })
+}
+
 pub fn lookup_stock_kline(code: &str, limit: usize) -> Result<StockKlineView, String> {
     let code = normalize_code(code)?;
     let take = limit.clamp(10, KLINE_LIMIT);
-    let cached = kline_cache_map()
-        .lock()
-        .ok()
-        .and_then(|cache| {
-            cache
-                .get(&code)
-                .filter(|entry| entry.at.elapsed() < KLINE_CACHE_TTL)
-                .map(|entry| Arc::clone(&entry.view))
-        });
-    let full = match cached {
-        Some(view) => view,
-        None => {
-            let secid = quote_secid(&code).ok_or_else(|| "暂不支持该股票代码".to_string())?;
-            match fetch_kline(&secid, 1) {
-                Ok(parsed) if parsed.code == code && !parsed.bars.is_empty() => {
-                    cache_kline_bars(&code, &parsed.name, &parsed.bars, "东方财富前复权日K")
-                }
-                Ok(_) | Err(_) => match fetch_tencent_kline(&code, KLINE_LIMIT) {
-                    Ok(parsed) if !parsed.bars.is_empty() => {
-                        applog::warn("kline", format!("{code} 东方财富日 K 不可用，已切换腾讯财经日 K"));
-                        cache_kline_bars(&code, &parsed.name, &parsed.bars, "腾讯财经前复权日K")
-                    }
-                    Ok(_) => return Err("日 K 数据源没有返回有效 K 线".into()),
-                    Err(err) => return Err(err),
-                },
+    let full = if let Some(view) = cached_kline_fresh(&code) {
+        view
+    } else {
+        let (tx, rx) = mpsc::channel();
+        let leader = {
+            let mut flights = kline_flight_map().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(waiters) = flights.get_mut(&code) {
+                waiters.push(tx);
+                false
+            } else {
+                flights.insert(code.clone(), Vec::new());
+                true
             }
+        };
+        if !leader {
+            rx.recv().unwrap_or_else(|_| Err("日 K 拉取未完成".into()))?
+        } else {
+            let mut guard = KlineFlightGuard {
+                code: &code,
+                result: None,
+            };
+            let fetched = if let Some(view) = cached_kline_fresh(&code) {
+                Ok(view)
+            } else {
+                let secid = quote_secid(&code).ok_or_else(|| "暂不支持该股票代码".to_string())?;
+                match fetch_kline(&secid, 1) {
+                    Ok(parsed) if parsed.code == code && !parsed.bars.is_empty() => Ok(
+                        cache_kline_bars(&code, &parsed.name, &parsed.bars, "东方财富前复权日K"),
+                    ),
+                    Ok(_) | Err(_) => match fetch_tencent_kline(&code, KLINE_LIMIT) {
+                        Ok(parsed) if !parsed.bars.is_empty() => {
+                            applog::warn(
+                                "kline",
+                                format!("{code} 东方财富日 K 不可用，已切换腾讯财经日 K"),
+                            );
+                            Ok(cache_kline_bars(
+                                &code,
+                                &parsed.name,
+                                &parsed.bars,
+                                "腾讯财经前复权日K",
+                            ))
+                        }
+                        Ok(_) => Err("日 K 数据源没有返回有效 K 线".into()),
+                        Err(err) => Err(err),
+                    },
+                }
+            };
+            guard.result = Some(fetched.clone());
+            drop(guard);
+            fetched?
         }
     };
     let start = full.bars.len().saturating_sub(take);
@@ -881,12 +943,19 @@ fn registration_reform() -> NaiveDate {
 }
 
 fn limit_fen(prev_fen: i64, rate_bps: i64) -> i64 {
-    let numerator = prev_fen * (10_000 + rate_bps) + 5_000;
-    numerator / 10_000
+    let p = i128::from(prev_fen.clamp(0, 100_000_000));
+    let mul = i128::from(10_000 + rate_bps);
+    // 北交所 30% 涨停价严格截断至分，沪深主板/双创按四舍五入。
+    let val = if rate_bps == 3_000 {
+        p * mul / 10_000
+    } else {
+        (p * mul + 5_000) / 10_000
+    };
+    val as i64
 }
 
 fn to_fen(price: f64) -> Option<i64> {
-    if !price.is_finite() || price <= 0.0 {
+    if !price.is_finite() || price <= 0.0 || price > 1_000_000.0 {
         None
     } else {
         Some((price * 100.0).round() as i64)
@@ -1370,6 +1439,8 @@ mod tests {
     fn high_priced_stock_and_board_rules_and_intraday_cache_expiry() {
         assert_eq!(board_of("302132"), Some(Board::ChiNext));
         assert_eq!(board_of("920001"), Some(Board::Beijing));
+        assert_eq!(limit_fen(1676, 3000), 2178);
+        assert_eq!(limit_fen(1715, 1000), 1887);
         assert_eq!(
             ipo_unjudged_bars(Board::Beijing, Some(NaiveDate::from_ymd_opt(2024, 1, 2).unwrap())),
             1

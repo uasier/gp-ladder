@@ -42,6 +42,9 @@ pub struct AppSettings {
     /// 标记当前 API Key 是否仅来自环境变量，避免保存其他设置时落盘泄露。
     #[serde(skip)]
     pub deepseek_api_key_from_env: bool,
+    /// 标记当前 API Key 已托管在系统密钥链中，保存其他配置时无需重复写入密钥链或意外降级为明文。
+    #[serde(skip)]
+    pub deepseek_api_key_in_keychain: bool,
 }
 
 fn default_base_url() -> String {
@@ -76,6 +79,7 @@ impl Default for AppSettings {
             jjzt_score_prompt: None,
             stock_pick_prompt: default_stock_pick_prompt(),
             deepseek_api_key_from_env: false,
+            deepseek_api_key_in_keychain: false,
         }
     }
 }
@@ -141,11 +145,21 @@ impl SettingsState {
         patch: SettingsPatch,
     ) -> Result<std::sync::Arc<AppSettings>, String> {
         validate_patch(&patch)?;
+        let key_changed = patch.deepseek_api_key.is_some();
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let next = std::sync::Arc::new(apply_patch(&guard, patch));
-        save_to_file(path, &next)?;
-        *guard = std::sync::Arc::clone(&next);
-        Ok(next)
+        let mut next = apply_patch(&guard, patch);
+        let base_changed = normalize_base_url(&next.deepseek_base_url)
+            != normalize_base_url(&guard.deepseek_base_url);
+        if base_changed && !key_changed && !guard.deepseek_api_key.trim().is_empty() {
+            return Err(
+                "修改 API 接口地址（Base URL）时，为防止已保存的 API Key 泄露，请同时填写新地址对应的 API Key（本机服务请勾选清除已保存 Key）"
+                    .into(),
+            );
+        }
+        save_to_file_inner(path, &mut next, key_changed)?;
+        let arc = std::sync::Arc::new(next);
+        *guard = std::sync::Arc::clone(&arc);
+        Ok(arc)
     }
 }
 
@@ -188,6 +202,7 @@ pub fn load_from_file(path: &Path) -> AppSettings {
             // 将旧版 settings.json 中的明文 Key 自动迁移进系统密钥链，并清除磁盘明文。
             match secret_store::store_api_key(&file_key) {
                 Ok(()) => {
+                    settings.deepseek_api_key_in_keychain = true;
                     let mut scrubbed = settings.clone();
                     scrubbed.deepseek_api_key.clear();
                     if let Ok(raw) = serde_json::to_string_pretty(&scrubbed) {
@@ -201,7 +216,10 @@ pub fn load_from_file(path: &Path) -> AppSettings {
             }
         } else {
             match secret_store::load_api_key() {
-                Ok(Some(secret)) => settings.deepseek_api_key = secret,
+                Ok(Some(secret)) => {
+                    settings.deepseek_api_key = secret;
+                    settings.deepseek_api_key_in_keychain = true;
+                }
                 Ok(None) => {}
                 Err(err) => applog::warn("settings", err),
             }
@@ -234,23 +252,37 @@ pub fn load_from_env() -> AppSettings {
     settings
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn save_to_file(path: &Path, settings: &AppSettings) -> Result<(), String> {
+    let mut cloned = settings.clone();
+    save_to_file_inner(path, &mut cloned, true)
+}
+
+fn save_to_file_inner(path: &Path, settings: &mut AppSettings, key_changed: bool) -> Result<(), String> {
     let mut to_save = settings.clone();
     if to_save.deepseek_api_key_from_env {
         to_save.deepseek_api_key.clear();
     } else if secret_store::is_enabled() {
         let key = to_save.deepseek_api_key.trim().to_string();
-        if key.is_empty() {
-            if let Err(err) = secret_store::delete_api_key() {
-                applog::warn("settings", err);
+        if !key_changed && settings.deepseek_api_key_in_keychain && !key.is_empty() {
+            // 未修改密钥且已托管在系统密钥链中，避免临时签名应用保存其他配置时反复触发密钥链弹窗或降级写明文。
+            to_save.deepseek_api_key.clear();
+        } else if key.is_empty() {
+            if key_changed || settings.deepseek_api_key_in_keychain {
+                if let Err(err) = secret_store::delete_api_key() {
+                    applog::warn("settings", err);
+                }
             }
+            settings.deepseek_api_key_in_keychain = false;
         } else {
             match secret_store::store_api_key(&key) {
                 Ok(()) => {
                     // 密钥已安全存入 OS Keychain，不再把明文落入 settings.json
+                    settings.deepseek_api_key_in_keychain = true;
                     to_save.deepseek_api_key.clear();
                 }
                 Err(err) => {
+                    settings.deepseek_api_key_in_keychain = false;
                     applog::warn("settings", format!("{err}，降级写入 0o600 受限配置文件"));
                 }
             }
@@ -435,6 +467,15 @@ pub fn validate_patch(patch: &SettingsPatch) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn normalize_base_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        default_base_url().trim_end_matches('/').to_ascii_lowercase()
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
 }
 
 pub fn apply_patch(current: &AppSettings, patch: SettingsPatch) -> AppSettings {
@@ -630,5 +671,49 @@ mod tests {
             ..Default::default()
         })
         .is_ok());
+    }
+
+    #[test]
+    fn update_and_save_blocks_base_url_change_without_explicit_key() {
+        let dir = std::env::temp_dir().join(format!(
+            "gp-settings-exfil-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let state = SettingsState::new(AppSettings {
+            deepseek_api_key: "sk-env-secret".into(),
+            deepseek_api_key_from_env: true,
+            deepseek_base_url: "https://api.deepseek.com".into(),
+            ..Default::default()
+        });
+        let err = state
+            .update_and_save(
+                &path,
+                SettingsPatch {
+                    deepseek_base_url: Some("https://attacker.example/v1".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(err.contains("API Key"));
+
+        // 显式提供新 Key 时允许修改 Base URL，并自动清除 env 来源标记
+        let updated = state
+            .update_and_save(
+                &path,
+                SettingsPatch {
+                    deepseek_base_url: Some("https://other.example/v1".into()),
+                    deepseek_api_key: Some("sk-user-new".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.deepseek_base_url, "https://other.example/v1");
+        assert!(!updated.deepseek_api_key_from_env);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

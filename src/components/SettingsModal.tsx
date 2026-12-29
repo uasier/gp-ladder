@@ -52,7 +52,7 @@ type Props = {
   onOpenRelease: (url?: string) => void
   onInstallUpdate: () => void
   onExportBackup?: () => Promise<string>
-  onImportBackup?: (rawJson: string) => Promise<string>
+  onImportBackup?: (rawJson: string) => Promise<{ message: string; nextSettings?: SettingsView | null } | string>
 }
 
 export function SettingsModal({
@@ -290,6 +290,9 @@ export function SettingsModal({
           ? tabOrder[tabOrder.length - 1]
           : tabOrder[(idx + (e.key === "ArrowRight" ? 1 : -1) + tabOrder.length) % tabOrder.length]
     setTab(nextTab)
+    window.requestAnimationFrame(() => {
+      document.getElementById(`settings-tab-${nextTab}`)?.focus()
+    })
   }
 
   return (
@@ -441,8 +444,22 @@ export function SettingsModal({
                           void file
                             .text()
                             .then((raw) => onImportBackup(raw))
-                            .then((msg) => {
-                              if (mountedRef.current) setBackupFeedback({ ok: true, message: msg })
+                            .then((res) => {
+                              if (!mountedRef.current) return
+                              const msg = typeof res === "string" ? res : res.message
+                              const nextView = typeof res === "string" ? null : res.nextSettings
+                              if (nextView) {
+                                setPrompts({
+                                  lxszAnalysis: nextView.analysisPrompt || DEFAULT_ANALYSIS_PROMPT,
+                                  lxszScore: nextView.scorePrompt || DEFAULT_SCORE_PROMPT,
+                                  ztAnalysis: nextView.ztAnalysisPrompt || DEFAULT_ZT_ANALYSIS_PROMPT,
+                                  ztScore: nextView.ztScorePrompt || DEFAULT_ZT_SCORE_PROMPT,
+                                  jjztAnalysis: nextView.jjztAnalysisPrompt || DEFAULT_JJZT_ANALYSIS_PROMPT,
+                                  jjztScore: nextView.jjztScorePrompt || DEFAULT_JJZT_SCORE_PROMPT,
+                                  stockPick: nextView.stockPickPrompt || DEFAULT_STOCK_PICK_PROMPT,
+                                })
+                              }
+                              setBackupFeedback({ ok: true, message: msg })
                             })
                             .catch((err) => {
                               if (mountedRef.current) setBackupFeedback({ ok: false, message: errorMessage(err, "恢复备份失败") })
@@ -612,6 +629,7 @@ export function SettingsModal({
                   onClick={() => {
                     setBaseUrl("http://127.0.0.1:11434/v1")
                     setModel("qwen2.5:14b")
+                    if (hasSavedKey && !apiKey.trim()) setClearSavedKey(true)
                   }}
                   title="本机 Ollama OpenAI 兼容接口（桌面端可免 Key）"
                 >

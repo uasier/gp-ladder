@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import "./AnalyzeFloat.css"
 import { useCopyFeedback } from "../hooks/useCopyFeedback"
+import { useDialogFocus } from "../hooks/useDialogFocus"
 import { useIsMobile } from "../hooks/useIsMobile"
 import type { AnalyzeResult, BoardKind } from "../types"
 import { AnalysisArticle } from "./AnalysisArticle"
@@ -113,6 +114,8 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
 
   const visibleStreamText = loading ? stripStreamingScoreTail(streamText) : ""
 
+  useDialogFocus(open && isMobile, panel)
+
   useEffect(() => {
     if (!loading || !visibleStreamText) return
     const el = bodyRef.current
@@ -136,7 +139,9 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
         className="analyze-float"
         style={isMobile ? undefined : { left: pos.x, top: pos.y }}
         role="dialog"
+        aria-modal={isMobile || undefined}
         aria-label="DeepSeek 分析"
+        tabIndex={-1}
       >
         <header
           className="analyze-float-bar"

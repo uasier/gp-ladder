@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "上传到已有 GitHub Release（如 v0.2.0）。留空则只作为 Actions 产物，不创建/更新 Release。"
+        description: "上传到已有 GitHub Release（如 v1.0.0）。留空则只作为 Actions 产物，不创建/更新 Release。"
         required: false
         type: string
   push:
@@ -102,29 +102,112 @@ jobs:
           fi
           echo "id=$(jq -er .databaseId "$RUNNER_TEMP/release.json")" >> "$GITHUB_OUTPUT"
 
-  build:
+  macos:
     needs: verify
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            name: macOS-arm64
-            args: --target aarch64-apple-darwin --bundles app,dmg
-            rust_targets: aarch64-apple-darwin
-          - platform: macos-latest
-            name: macOS-x64
-            args: --target x86_64-apple-darwin --bundles app,dmg
-            rust_targets: x86_64-apple-darwin
-          - platform: windows-latest
-            name: Windows-x64
-            args: --bundles nsis
-            rust_targets: ""
+    runs-on: macos-latest
+    timeout-minutes: 55
+    name: Build macOS (arm64 + x64)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
 
-    runs-on: ${{ matrix.platform }}
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust (both macOS targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: macos-universal-release
+
+      - name: Install frontend deps
+        run: npm ci
+
+      - name: Test Rust desktop backend
+        run: npm run test:rust
+
+      # 在同一台 macOS runner 上串行打包 arm64 + x64，macOS 并发减半消除 15 分钟队列超时，并复用前端与宿主机 proc-macro 编译结果。
+      - name: Build macOS arm64 & x64 bundles
+        env:
+          GP_LOCAL_BUILD: "1"
+        run: |
+          set -euo pipefail
+          npm run tauri -- build --target aarch64-apple-darwin --bundles app,dmg
+          npm run tauri -- build --target x86_64-apple-darwin --bundles app,dmg
+
+      # 必须先完成双架构临时签名与资源密封校验，通过后才允许上传至 Release，避免未密封包覆盖线上版本。
+      - name: Verify macOS ad-hoc signatures and stage release assets
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          VER="$(node -p "require('./package.json').version")"
+          mkdir -p dist-macos
+          for PAIR in "aarch64-apple-darwin:aarch64" "x86_64-apple-darwin:x64"; do
+            TARGET="${PAIR%%:*}"
+            ARCH="${PAIR##*:}"
+            APP="src-tauri/target/${TARGET}/release/bundle/macos/连涨天梯.app"
+            echo "Verifying $APP"
+            test -d "$APP"
+            codesign --verify --deep --strict --verbose=2 "$APP"
+            codesign -dv --verbose=2 "$APP" 2>&1 | tee "$RUNNER_TEMP/codesign-${ARCH}.txt"
+            grep -q "Signature=adhoc" "$RUNNER_TEMP/codesign-${ARCH}.txt"
+            grep -q "Sealed Resources version=2" "$RUNNER_TEMP/codesign-${ARCH}.txt"
+            if grep -q "Sealed Resources=none" "$RUNNER_TEMP/codesign-${ARCH}.txt"; then
+              echo "App bundle (${ARCH}) 未密封资源，Gatekeeper 会提示文件损坏" >&2
+              exit 1
+            fi
+            DMGS=()
+            for candidate in "src-tauri/target/${TARGET}/release/bundle/dmg"/*.dmg; do
+              base="$(basename "$candidate")"
+              [[ "$base" == rw.* ]] && continue
+              DMGS+=("$candidate")
+            done
+            if [[ ${#DMGS[@]} -ne 1 ]]; then
+              echo "期望 ${TARGET} 仅有 1 个 DMG，实际找到 ${#DMGS[@]} 个：${DMGS[*]:-(空)}" >&2
+              exit 1
+            fi
+            cp "${DMGS[0]}" "dist-macos/gp-ladder_${VER}_${ARCH}.dmg"
+            COPYFILE_DISABLE=1 tar -C "$(dirname "$APP")" -czf "dist-macos/gp-ladder_${VER}_${ARCH}.app.tar.gz" "$(basename "$APP")"
+          done
+          ls -la dist-macos
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: gp-ladder-macOS
+          path: dist-macos/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload verified macOS assets to GitHub Release
+        if: needs.verify.outputs.publish_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.publish_tag }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" dist-macos/* --clobber; then
+              exit 0
+            fi
+            echo "macOS 资产上传失败（第 ${attempt}/3 次），5 秒后重试…" >&2
+            sleep 5
+          done
+          exit 1
+
+  windows:
+    needs: verify
+    runs-on: windows-latest
     timeout-minutes: 45
-    name: Build ${{ matrix.name }}
-
+    name: Build Windows-x64
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -137,24 +220,16 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_targets }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          key: ${{ matrix.name }}
+          shared-key: windows-x64-release
 
       - name: Install frontend deps
         run: npm ci
 
-      # Windows 上 Tauri cdylib 的 cargo test 会 STATUS_ENTRYPOINT_NOT_FOUND；两条 macOS 仅在 arm64 跑一次避免重复
-      - name: Test rust
-        if: matrix.name == 'macOS-arm64'
-        run: npm run test:rust
-
-      # tagName / releaseName 都为空时 tauri-action 只编译，不创建或更新 GitHub Release
       - name: Build and upload
         uses: tauri-apps/tauri-action@v1
         env:
@@ -162,63 +237,21 @@ jobs:
         with:
           projectPath: .
           tauriScript: npm run tauri
-          args: ${{ matrix.args }}
+          args: --bundles nsis
           releaseId: ${{ needs.verify.outputs.release_id }}
           tagName: ${{ needs.verify.outputs.publish_tag }}
           releaseName: ${{ needs.verify.outputs.publish_name }}
-          releaseBody: |
-            连涨天梯桌面与 Android 工作台。打开只读本地快照；点击「刷新」同步最新行情。
-
-            ## 安装包
-            - macOS Apple Silicon：`gp-ladder_*_aarch64.dmg`
-            - macOS Intel：`gp-ladder_*_x64.dmg`
-            - Windows 64 位：`gp-ladder_*_x64-setup.exe`
-            - Android arm64：`gp-ladder_*_aarch64.apk`
-
-            项目主页：https://uasier.github.io/gp-ladder/
-
-            安装包未做 Apple / Microsoft 公证。macOS 15+ 若提示「文件已损坏」，不是下载坏了：把 App 拖到「应用程序」后执行
-            `xattr -cr /Applications/连涨天梯.app && codesign --force --deep --sign - /Applications/连涨天梯.app && open /Applications/连涨天梯.app`。
-            Windows 如遇 SmartScreen，选择「仍要运行」。Android 需允许安装未知来源；v0.2.6 及更早版本升级到固定签名包时需卸载一次，之后的版本可直接覆盖安装。
-
-            应用内「设置 → 关于」可检查更新并下载当前系统对应安装包。
           releaseDraft: true
           prerelease: false
           uploadUpdaterJson: false
-          # GitHub Release 资源名用 ASCII，避免中文产品名被剥成 `_0.1.0_*.dmg`
           releaseAssetNamePattern: gp-ladder_[version]_[arch][setup][ext]
           retryAttempts: 2
-
-      # Apple Silicon 链接器会给可执行文件打临时签名，但不密封 .app 资源。
-      # 未设置 signingIdentity 时，macOS 15+ 会把下载的 App 提示成「文件已损坏」。
-      - name: Verify macOS ad-hoc signature
-        if: runner.os == 'macOS'
-        run: |
-          set -euo pipefail
-          TARGET="${{ matrix.rust_targets }}"
-          if [ -n "$TARGET" ]; then
-            APP="src-tauri/target/${TARGET}/release/bundle/macos/连涨天梯.app"
-          else
-            APP="src-tauri/target/release/bundle/macos/连涨天梯.app"
-          fi
-          echo "app=$APP"
-          test -d "$APP"
-          codesign --verify --deep --strict --verbose=2 "$APP"
-          codesign -dv --verbose=2 "$APP" 2>&1 | tee "$RUNNER_TEMP/codesign-app.txt"
-          grep -q "Signature=adhoc" "$RUNNER_TEMP/codesign-app.txt"
-          grep -q "Sealed Resources version=2" "$RUNNER_TEMP/codesign-app.txt"
-          if grep -q "Sealed Resources=none" "$RUNNER_TEMP/codesign-app.txt"; then
-            echo "App bundle 未密封资源，Gatekeeper 会提示文件损坏" >&2
-            exit 1
-          fi
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: gp-ladder-${{ matrix.name }}
+          name: gp-ladder-Windows-x64
           path: |
-            src-tauri/target/**/release/bundle/dmg/*.dmg
-            src-tauri/target/**/release/bundle/macos/*.app.tar.gz
             src-tauri/target/**/release/bundle/nsis/*.exe
             src-tauri/target/**/release/bundle/msi/*.msi
           if-no-files-found: error
@@ -268,7 +301,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          key: Android-arm64
+          shared-key: android-arm64-release
 
       - name: Install frontend deps
         run: npm ci
@@ -344,10 +377,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.verify.outputs.publish_tag }}
-        run: gh release upload "$TAG" dist-android/*.apk --clobber
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" dist-android/*.apk --clobber; then
+              exit 0
+            fi
+            echo "Android APK 上传失败（第 ${attempt}/3 次），5 秒后重试…" >&2
+            sleep 5
+          done
+          exit 1
 
   publish:
-    needs: [verify, build, android]
+    needs: [verify, macos, windows, android]
     if: github.event_name == 'push' && needs.verify.outputs.publish_tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10

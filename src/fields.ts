@@ -37,4 +37,5 @@ export const EXTRA_FIELDS = [
   "实体涨幅",
   "昨日连板",
   "昨日封板",
+  "近日涨幅",
 ]

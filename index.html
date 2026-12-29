@@ -17,7 +17,7 @@
     <meta name="apple-mobile-web-app-title" content="连涨天梯" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="theme-color" content="#0b0f17" />
+    <meta name="theme-color" content="#09090b" />
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
@@ -71,23 +71,7 @@
         }
       }
     </script>
-    <script>
-      (function () {
-        var ua = navigator.userAgent || ""
-        var mobile = /Android|iPhone|iPad|iPod/i.test(ua) || window.innerWidth <= 720
-        if (mobile) document.documentElement.classList.add("is-mobile")
-        try {
-          var saved = window.localStorage.getItem("gp_theme_pref")
-          var theme =
-            saved === "light" || saved === "dark"
-              ? saved
-              : window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches
-                ? "light"
-                : "dark"
-          document.documentElement.setAttribute("data-theme", theme)
-        } catch (e) {}
-      })()
-    </script>
+    <script src="/boot.js"></script>
   </head>
   <body>
     <div id="root"></div>

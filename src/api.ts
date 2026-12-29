@@ -75,6 +75,7 @@ async function http<T>(url: string, init?: RequestInit & { timeoutMs?: number })
         }, timeoutMs)
       : null
   let res: Response
+  let text: string
   try {
     res = await fetch(url, {
       ...rest,
@@ -84,6 +85,8 @@ async function http<T>(url: string, init?: RequestInit & { timeoutMs?: number })
         ...(rest.headers ?? {}),
       },
     })
+    if (res.status === 204) return undefined as T
+    text = await res.text()
   } catch (err) {
     if (timedOut && !callerSignal?.aborted) {
       throw new Error("请求超时，请检查网络连接或服务状态后重试")
@@ -93,8 +96,6 @@ async function http<T>(url: string, init?: RequestInit & { timeoutMs?: number })
     if (timer != null) globalThis.clearTimeout(timer)
     if (callerSignal && controller) callerSignal.removeEventListener("abort", onCallerAbort)
   }
-  if (res.status === 204) return undefined as T
-  const text = await res.text()
   if (!res.ok) throw new Error(parseApiError(res.status, text))
   if (!text) return undefined as T
   try {
@@ -184,7 +185,13 @@ export function saveWatchExport(path: string, bytes: Uint8Array) {
   })
 }
 
+export function saveTextExport(path: string, content: string) {
+  if (!isTauri()) return Promise.reject(new Error("网页导出走本地下载"))
+  return invoke<string>("save_text_export", { path, content })
+}
+
 let nextAnalyzeStreamId = 1
+let nextPickRequestId = 1
 
 export function analyzeStock(request: AnalyzeRequest, options?: { signal?: AbortSignal }) {
   if (isTauri()) return invoke<AnalyzeResult>("analyze_stock", { request })
@@ -272,7 +279,8 @@ export async function analyzeStockStream(
         if (rawLine.startsWith("event:")) {
           eventName = rawLine.slice(6).trim()
         } else if (rawLine.startsWith("data:")) {
-          dataLines.push(rawLine.slice(5).trimStart())
+          const val = rawLine.slice(5)
+          dataLines.push(val.startsWith(" ") ? val.slice(1) : val)
         }
       }
       if (dataLines.length === 0) return
@@ -285,7 +293,11 @@ export async function analyzeStockStream(
           // 忽略格式异常的分片
         }
       } else if (eventName === "done") {
-        finalResult = JSON.parse(dataStr) as AnalyzeResult
+        try {
+          finalResult = JSON.parse(dataStr) as AnalyzeResult
+        } catch {
+          streamError = "流式分析结束帧格式异常，请重试"
+        }
       } else if (eventName === "error") {
         try {
           const parsed = JSON.parse(dataStr) as { error?: string }
@@ -296,24 +308,37 @@ export async function analyzeStockStream(
       }
     }
 
-    while (true) {
-      const { value, done } = await reader.read()
-      if (value) {
-        buffer += decoder.decode(value, { stream: !done })
-        let idx = buffer.search(/\r?\n\r?\n/)
-        while (idx !== -1) {
-          const block = buffer.slice(0, idx)
-          const sepLen = buffer.slice(idx).startsWith("\r\n\r\n") ? 4 : 2
-          buffer = buffer.slice(idx + sepLen)
-          consumeBlock(block)
-          idx = buffer.search(/\r?\n\r?\n/)
+    const drainBuffer = () => {
+      let sep = /\r?\n\r?\n/.exec(buffer)
+      while (sep) {
+        const block = buffer.slice(0, sep.index)
+        buffer = buffer.slice(sep.index + sep[0].length)
+        consumeBlock(block)
+        sep = /\r?\n\r?\n/.exec(buffer)
+      }
+    }
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (value) {
+          buffer += decoder.decode(value, { stream: !done })
+          drainBuffer()
+          if (finalResult || streamError) {
+            await reader.cancel().catch(() => undefined)
+            break
+          }
+        }
+        if (done) {
+          buffer += decoder.decode()
+          drainBuffer()
+          const rest = buffer.trim()
+          if (rest) consumeBlock(rest)
+          break
         }
       }
-      if (done) {
-        const rest = buffer.trim()
-        if (rest) consumeBlock(rest)
-        break
-      }
+    } finally {
+      reader.releaseLock()
     }
     if (streamError) throw new Error(streamError)
     if (finalResult) return finalResult
@@ -329,8 +354,28 @@ export async function analyzeStockStream(
   }
 }
 
-export function pickStocks(request: StockPickRequest, options?: { signal?: AbortSignal }) {
-  if (isTauri()) return invoke<StockPickResult>("pick_stocks", { request })
+export async function pickStocks(
+  request: StockPickRequest,
+  options?: { signal?: AbortSignal },
+): Promise<StockPickResult> {
+  if (isTauri()) {
+    const requestId = nextPickRequestId++
+    const signal = options?.signal
+    const onAbort = () => {
+      void invoke("cancel_pick", { requestId }).catch(() => undefined)
+    }
+    if (signal) {
+      if (signal.aborted) {
+        throw new Error("已取消本次 AI 选股")
+      }
+      signal.addEventListener("abort", onAbort, { once: true })
+    }
+    try {
+      return await invoke<StockPickResult>("pick_stocks", { requestId, request })
+    } finally {
+      if (signal) signal.removeEventListener("abort", onAbort)
+    }
+  }
   return http<StockPickResult>("/api/stocks/pick", {
     method: "POST",
     body: JSON.stringify(request),

@@ -354,23 +354,70 @@ pub fn fetch_eastmoney_snapshots(
 
 pub fn annotate_with_live_quotes(
     rows: &mut [StockRow],
+    base_date: Option<&str>,
     cancel: Option<&AtomicBool>,
     on_progress: impl Fn(&str),
 ) -> Result<(), String> {
     let snapshots = fetch_eastmoney_snapshots(rows, cancel, on_progress)?;
-    apply_quote_metrics(rows, &snapshots);
+    apply_quote_metrics(rows, &snapshots, base_date);
     Ok(())
 }
 
-fn apply_quote_metrics(rows: &mut [StockRow], snapshots: &HashMap<String, QuoteMetrics>) {
+fn set_or_preserve(row: &mut StockRow, key: &'static str, value: String) {
+    if !value.is_empty() || !row.get(key).is_some_and(|prev| !prev.trim().is_empty()) {
+        row.insert(key.into(), value);
+    }
+}
+
+fn apply_quote_metrics(
+    rows: &mut [StockRow],
+    snapshots: &HashMap<String, QuoteMetrics>,
+    base_date: Option<&str>,
+) {
     let empty = QuoteMetrics::default();
     for row in rows.iter_mut() {
-        let item = row
+        let snapshot_hit = row
             .get("股票代码")
-            .and_then(|s| snapshots.get(s.trim()))
-            .unwrap_or(&empty);
-        row.insert("现价".into(), format_price(item.price));
-        row.insert("今日涨跌幅".into(), format_signed_percent(item.change_pct));
+            .and_then(|s| snapshots.get(s.trim()));
+        let item = snapshot_hit.unwrap_or(&empty);
+        match snapshot_hit {
+            None => {
+                // 局部批次未命中（拉取失败或缺失）：保留已有有效字段，避免误清空本机或昨涨池数据。
+                set_or_preserve(row, "现价", String::new());
+                set_or_preserve(row, "今日涨跌幅", String::new());
+                set_or_preserve(row, "今日换手率", String::new());
+                set_or_preserve(row, "成交额", String::new());
+                set_or_preserve(row, "行情时间", String::new());
+            }
+            Some(live) if live.price.is_some() => {
+                // 当日已有实时成交价：全部当日核心指标以实时快照为准，防止混入昨日换手率/成交额。
+                let quote_time = format_quote_time(live.quote_ts);
+                row.insert("现价".into(), format_price(live.price));
+                row.insert("今日涨跌幅".into(), format_signed_percent(live.change_pct));
+                row.insert("今日换手率".into(), format_signed_percent(live.turnover));
+                row.insert("成交额".into(), format_fund_amount(live.amount));
+                row.insert("行情时间".into(), quote_time.clone());
+                if let Some(pct) = live.change_pct.filter(|v| v.is_finite()) {
+                    if let Some(existing) = row.get("近日涨幅").filter(|s| !s.trim().is_empty()).cloned() {
+                        let live_date = quote_time.get(..10).filter(|d| crate::market_db::is_iso_date(d));
+                        let append = match (base_date, live_date) {
+                            (Some(bd), Some(ld)) => ld > bd,
+                            _ => false,
+                        };
+                        let synced = crate::market_db::sync_recent_pct_with_live(&existing, pct, append);
+                        row.insert("近日涨幅".into(), synced);
+                    }
+                }
+            }
+            Some(live) => {
+                // 实时接口命中但无成交价（盘前或今日停牌）：现价保留昨收参考，其余当日活跃指标以实时值覆写（清空停牌股残留）。
+                set_or_preserve(row, "现价", format_price(live.price));
+                row.insert("今日涨跌幅".into(), format_signed_percent(live.change_pct));
+                row.insert("今日换手率".into(), format_signed_percent(live.turnover));
+                row.insert("成交额".into(), format_fund_amount(live.amount));
+                set_or_preserve(row, "行情时间", format_quote_time(live.quote_ts));
+            }
+        }
         row.insert("今开".into(), format_price(item.open));
         let open_gain = match (item.open, item.prev_close) {
             (Some(open), Some(prev)) if prev > 0.0 => Some((open - prev) / prev * 100.0),
@@ -383,10 +430,7 @@ fn apply_quote_metrics(rows: &mut [StockRow], snapshots: &HashMap<String, QuoteM
         );
         row.insert("今高".into(), format_price(item.high));
         row.insert("今低".into(), format_price(item.low));
-        row.insert("今日换手率".into(), format_signed_percent(item.turnover));
         row.insert("量比".into(), format_price(item.volume_ratio));
-        row.insert("成交额".into(), format_fund_amount(item.amount));
-        row.insert("行情时间".into(), format_quote_time(item.quote_ts));
         row.insert(
             "市盈率".into(),
             item.pe.map(|pe| format!("{pe:.2}")).unwrap_or_default(),
@@ -566,18 +610,10 @@ pub fn fetch_code_quotes(codes: &[String]) -> Result<Vec<CodeQuote>, String> {
     if pairs.is_empty() {
         return Ok(Vec::new());
     }
-    let eastmoney_res = fetch_eastmoney_code_quotes(&pairs);
+    let (em_list, em_error) = fetch_eastmoney_code_quotes(&pairs);
     let mut by_code: HashMap<String, CodeQuote> = HashMap::with_capacity(pairs.len());
-    let mut em_error: Option<String> = None;
-    match eastmoney_res {
-        Ok(list) => {
-            for q in list {
-                by_code.insert(q.code.clone(), q);
-            }
-        }
-        Err(err) => {
-            em_error = Some(err);
-        }
+    for q in em_list {
+        by_code.insert(q.code.clone(), q);
     }
     let missing: Vec<String> = pairs
         .iter()
@@ -618,7 +654,7 @@ pub fn fetch_code_quotes(codes: &[String]) -> Result<Vec<CodeQuote>, String> {
     Ok(quotes)
 }
 
-fn fetch_eastmoney_code_quotes(pairs: &[(String, String)]) -> Result<Vec<CodeQuote>, String> {
+fn fetch_eastmoney_code_quotes(pairs: &[(String, String)]) -> (Vec<CodeQuote>, Option<String>) {
     let chunks: Vec<String> = pairs
         .chunks(50)
         .map(|chunk| {
@@ -630,6 +666,7 @@ fn fetch_eastmoney_code_quotes(pairs: &[(String, String)]) -> Result<Vec<CodeQuo
         })
         .collect();
     let mut quotes = Vec::new();
+    let mut first_error = None;
     if chunks.len() == 1 {
         let query = [
             ("fltt", "2".into()),
@@ -637,10 +674,15 @@ fn fetch_eastmoney_code_quotes(pairs: &[(String, String)]) -> Result<Vec<CodeQuo
             ("fields", WATCH_QUOTE_FIELDS.into()),
             ("secids", chunks.into_iter().next().unwrap()),
         ];
-        for item in fetch_ulist_with_retry(&query, Duration::from_secs(10), None)? {
-            if let Some(quote) = parse_code_quote(&item) {
-                quotes.push(quote);
+        match fetch_ulist_with_retry(&query, Duration::from_secs(10), None) {
+            Ok(items) => {
+                for item in items {
+                    if let Some(quote) = parse_code_quote(&item) {
+                        quotes.push(quote);
+                    }
+                }
             }
+            Err(err) => first_error = Some(err),
         }
     } else {
         let queue = Mutex::new(chunks.into_iter().rev().collect::<Vec<_>>());
@@ -650,9 +692,6 @@ fn fetch_eastmoney_code_quotes(pairs: &[(String, String)]) -> Result<Vec<CodeQuo
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| loop {
-                    if first_err.lock().map(|e| e.is_some()).unwrap_or(true) {
-                        break;
-                    }
                     let secids = match queue.lock() {
                         Ok(mut q) => q.pop(),
                         Err(_) => None,
@@ -680,19 +719,14 @@ fn fetch_eastmoney_code_quotes(pairs: &[(String, String)]) -> Result<Vec<CodeQuo
                                     *slot = Some(err);
                                 }
                             }
-                            if let Ok(mut q) = queue.lock() {
-                                q.clear();
-                            }
-                            break;
                         }
                     }
                 });
             }
         });
+        // 保留已成功批次（含散户资金与行业），仅将失败批次缺失的股票交由腾讯备源补齐。
         if let Ok(mut slot) = first_err.lock() {
-            if let Some(err) = slot.take() {
-                return Err(err);
-            }
+            first_error = slot.take();
         }
         if let Ok(mut out) = results.lock() {
             for batch in out.drain(..) {
@@ -700,7 +734,7 @@ fn fetch_eastmoney_code_quotes(pairs: &[(String, String)]) -> Result<Vec<CodeQuo
             }
         };
     }
-    Ok(quotes)
+    (quotes, first_error)
 }
 
 /// 腾讯财经股票前缀映射：沪市 `sh`、深市 `sz`、北交所 `bj`。
@@ -857,16 +891,29 @@ fn fetch_tencent_raw(
         ("Referer", "https://gu.qq.com/"),
     ];
     let mut out = Vec::with_capacity(symbols.len());
+    let mut last_err: Option<String> = None;
     for chunk in symbols.chunks(60) {
         if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
             return Err("已取消".into());
         }
         let url = format!("https://qt.gtimg.cn/q={}", chunk.join(","));
-        let text = http::get_text(&url, &headers, Duration::from_secs(10))?;
-        for line in text.lines() {
-            if let Some(parsed) = parse_tencent_quote_line(line) {
-                out.push(parsed);
+        match http::get_text(&url, &headers, Duration::from_secs(10)) {
+            Ok(text) => {
+                for line in text.lines() {
+                    if let Some(parsed) = parse_tencent_quote_line(line) {
+                        out.push(parsed);
+                    }
+                }
             }
+            Err(err) => {
+                crate::applog::warn("quotes", format!("腾讯行情分片失败，跳过本批: {err}"));
+                last_err = Some(err);
+            }
+        }
+    }
+    if out.is_empty() {
+        if let Some(err) = last_err {
+            return Err(err);
         }
     }
     Ok(out)
@@ -927,12 +974,40 @@ mod tests {
             ("600519".into(), QuoteMetrics::from_eastmoney(&serde_json::json!({"f10": 1.25, "f2": 15.5, "f8": 3.2}))),
             ("000002".into(), QuoteMetrics::from_eastmoney(&serde_json::json!({"f10": 0}))),
         ]);
-        apply_quote_metrics(&mut rows, &metrics);
+        apply_quote_metrics(&mut rows, &metrics, None);
         assert_eq!(rows[0]["量比"], "1.25");
         assert_eq!(rows[0]["现价"], "15.50");
         assert_eq!(rows[0]["今日换手率"], "3.20%");
         assert_eq!(rows[1]["量比"], "");
         assert_eq!(rows[2]["量比"], "0.00");
+
+        // 局部批次失败时保留已有现价/涨跌幅/换手率，不清空
+        let mut fallback_rows = vec![StockRow::from([
+            ("股票代码".into(), "000001".into()),
+            ("现价".into(), "12.50".into()),
+            ("今日涨跌幅".into(), "+10.00%".into()),
+            ("今日换手率".into(), "5.20%".into()),
+            ("成交额".into(), "3.45亿".into()),
+            ("近日涨幅".into(), "2.10,3.40".into()),
+        ])];
+        apply_quote_metrics(&mut fallback_rows, &HashMap::new(), Some("2026-12-28"));
+        assert_eq!(fallback_rows[0]["现价"], "12.50");
+        assert_eq!(fallback_rows[0]["今日涨跌幅"], "+10.00%");
+        assert_eq!(fallback_rows[0]["今日换手率"], "5.20%");
+        assert_eq!(fallback_rows[0]["成交额"], "3.45亿");
+        assert_eq!(fallback_rows[0]["近日涨幅"], "2.10,3.40");
+
+        // 实时命中且有新成交价时，缺失的次级字段不再混用昨日旧值，并同步更新近日涨幅末项
+        let live_only_price = HashMap::from([(
+            "000001".into(),
+            QuoteMetrics::from_eastmoney(&serde_json::json!({"f2": 13.00, "f3": 4.0})),
+        )]);
+        apply_quote_metrics(&mut fallback_rows, &live_only_price, Some("2026-12-28"));
+        assert_eq!(fallback_rows[0]["现价"], "13.00");
+        assert_eq!(fallback_rows[0]["今日涨跌幅"], "4.00%");
+        assert_eq!(fallback_rows[0]["今日换手率"], "");
+        assert_eq!(fallback_rows[0]["成交额"], "");
+        assert_eq!(fallback_rows[0]["近日涨幅"], "2.10,4.00");
     }
 
     #[test]

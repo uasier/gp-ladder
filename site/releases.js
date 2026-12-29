@@ -30,7 +30,7 @@ export const PLATFORMS = [
   },
 ];
 
-export const DOWNLOAD_ORIGIN = "https://gp.uasier.com";
+export const DEFAULT_REPO_SLUG = "uasier/gp-ladder";
 export const PAGES_ORIGIN = "https://uasier.github.io/gp-ladder";
 export const GITHUB_RELEASES_API =
   "https://api.github.com/repos/uasier/gp-ladder/releases?per_page=30";
@@ -66,6 +66,11 @@ export function localDownloadUrl(tag, name) {
 export function normalizeReleases(payload, options = {}) {
   const rows = Array.isArray(payload) ? payload : payload?.releases;
   if (!Array.isArray(rows)) throw new Error("Invalid release response");
+  const repoSlug =
+    typeof options.repo === "string" && /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(options.repo.trim())
+      ? options.repo.trim()
+      : DEFAULT_REPO_SLUG;
+  const repoUrl = `https://github.com/${repoSlug}`;
   const seen = new Set();
   return rows
     .filter((row) => {
@@ -87,7 +92,7 @@ export function normalizeReleases(payload, options = {}) {
       body: String(row.body || ""),
       published_at: row.published_at || "",
       prerelease: Boolean(row.prerelease),
-      html_url: `${REPO}/releases/tag/${encodeURIComponent(row.tag_name)}`,
+      html_url: `${repoUrl}/releases/tag/${encodeURIComponent(row.tag_name)}`,
       assets: (Array.isArray(row.assets) ? row.assets : [])
         .filter((asset) => {
           if (!asset || !isSafeAssetName(asset.name) || (asset.state && asset.state !== "uploaded"))
@@ -101,7 +106,7 @@ export function normalizeReleases(payload, options = {}) {
                 const url = new URL(sourceUrl);
                 return url.origin === "https://github.com" && !url.username && !url.password &&
                   !url.search && !url.hash && decodeURIComponent(url.pathname) ===
-                    `/uasier/gp-ladder/releases/download/${row.tag_name}/${asset.name}`;
+                    `/${repoSlug}/releases/download/${row.tag_name}/${asset.name}`;
               } catch {
                 return false;
               }

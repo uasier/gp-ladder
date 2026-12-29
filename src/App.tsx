@@ -14,16 +14,10 @@ import {
   openReleasePage,
   probeRuntime,
   saveSettings,
+  saveTextExport,
   startRefresh,
   writeAppLog,
 } from "./api"
-import {
-  backupFilename,
-  buildBackupPayload,
-  chunkWatchInputs,
-  parseBackupPayload,
-  promptsToSettingsPatch,
-} from "./backup"
 import {
   applyPresetToFilters,
   buildPresetFromState,
@@ -51,7 +45,9 @@ import {
   countMoreFilters,
   daysFromCounts,
   filterAndCountFacets,
+  formatDailyPctFilterLabel,
   hasActiveFilters,
+  isDailyPctFilterActive,
   normalizeStockCode,
   sortRows,
   topIndustriesFromCounts,
@@ -178,6 +174,8 @@ export default function App() {
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false)
   const [sectorHeatOpen, setSectorHeatOpen] = useState(false)
   const [customPresets, setCustomPresets] = useState<FilterPreset[]>(() => loadCustomPresets())
+  const customPresetsRef = useRef(customPresets)
+  customPresetsRef.current = customPresets
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
@@ -313,13 +311,14 @@ export default function App() {
     historyDate,
     historyDateRef,
     historySnapshot,
+    historySnapshotBoard,
     historyLoading,
     historyDiffOpen,
     historyDiffLoading,
     historyDiff,
-    loadHistoryDate,
     handleToggleHistory,
     handleExitHistory,
+    handleBoardChange,
     handleChangeHistoryDate,
     handleToggleHistoryDiff,
   } = useHistoryReplay({
@@ -329,8 +328,13 @@ export default function App() {
     onSelectionClear: clearSelectedStock,
   })
 
+  // 处于历史回溯但目标榜单的历史快照尚未就绪时，展示空快照 + 加载态，防止闪现今日实时榜单。
   const activeSnapshot =
-    board !== "jjzt" && historyDate && historySnapshot ? historySnapshot : snapshot
+    board !== "jjzt" && historyDate
+      ? historySnapshot && historySnapshotBoard === board
+        ? historySnapshot
+        : EMPTY_SNAPSHOT
+      : snapshot
 
   const deferredKeyword = useDeferredValue(filters.keyword)
 
@@ -355,6 +359,9 @@ export default function App() {
       pctTotalMax: filters.pctTotalMax,
       todayPctMin: filters.todayPctMin,
       todayPctMax: filters.todayPctMax,
+      dailyPctDays: filters.dailyPctDays,
+      dailyPctMin: filters.dailyPctMin,
+      dailyPctMax: filters.dailyPctMax,
       priceRange: filters.priceRange,
       priceMin: filters.priceMin,
       priceMax: filters.priceMax,
@@ -380,6 +387,9 @@ export default function App() {
       filters.pctTotalMax,
       filters.todayPctMin,
       filters.todayPctMax,
+      filters.dailyPctDays,
+      filters.dailyPctMin,
+      filters.dailyPctMax,
       filters.priceRange,
       filters.priceMin,
       filters.priceMax,
@@ -515,7 +525,7 @@ export default function App() {
     document.documentElement.setAttribute("data-theme", theme)
     document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", theme === "light" ? "#f7f6f2" : "#0b0f17")
+      ?.setAttribute("content", theme === "light" ? "#f6f6f8" : "#09090b")
     writeStorage(THEME_KEY, theme)
   }, [theme])
 
@@ -655,7 +665,8 @@ export default function App() {
       await refreshWatchQuotes(true)
       return
     }
-    if (refreshing) return
+    if (refreshingRef.current) return
+    refreshingRef.current = true
     if (historyDateRef.current) {
       handleExitHistory()
     }
@@ -675,11 +686,12 @@ export default function App() {
       if (!isTauri()) await pollUntilSettled(currentBoard)
     } catch (e) {
       const message = errorMessage(e, "刷新失败")
+      refreshingRef.current = false
       setRefreshing(false)
       showBanner(message, "error")
       safeLog("error", "ui", `刷新失败: ${message}`)
     }
-  }, [handleExitHistory, historyDateRef, refreshing, refreshWatchQuotes, showBanner, pollUntilSettled])
+  }, [handleExitHistory, historyDateRef, refreshWatchQuotes, showBanner, pollUntilSettled])
 
   const handleRefreshRef = useRef(handleRefresh)
   handleRefreshRef.current = handleRefresh
@@ -719,7 +731,6 @@ export default function App() {
     handleOpenAiHistory,
     handleOpenAiHistoryBlank,
     analyzeOpen,
-    setAnalyzeOpen,
     analyzeLoading,
     analyzeStreamText,
     analyzeError,
@@ -763,6 +774,7 @@ export default function App() {
 
   useAppShortcuts({
     page,
+    viewMode: filters.viewMode,
     menuOpen: menu != null,
     watchEditorOpen: watchEditor != null,
     watchSaving,
@@ -815,11 +827,7 @@ export default function App() {
     if (next === boardRef.current) return
     boardRef.current = next
     setBoard(next)
-    if (next === "jjzt") {
-      handleExitHistory()
-    } else if (historyDateRef.current) {
-      void loadHistoryDate(next, historyDateRef.current)
-    }
+    handleBoardChange(next)
     const cached = snapshotCacheRef.current[next]
     if (cached) {
       setSnapshotBoard(next)
@@ -830,7 +838,7 @@ export default function App() {
       setSnapshotLoading(true)
     }
     void loadSnapshot(next).catch((error) => showBanner(errorMessage(error, "加载快照失败"), "error"))
-  }, [handleExitHistory, historyDateRef, loadHistoryDate, loadSnapshot, setWatchSelectedCode, showBanner])
+  }, [handleBoardChange, loadSnapshot, setWatchSelectedCode, showBanner])
 
   const handleApplyPreset = useCallback(
     (preset: FilterPreset) => {
@@ -878,24 +886,46 @@ export default function App() {
     })
   }, [])
 
+  function ensureTextExportExt(rawPath: string, ext: "csv" | "json" | "html"): string {
+    const trimmed = rawPath.trim()
+    const suffix = `.${ext}`
+    return trimmed.toLowerCase().endsWith(suffix) ? trimmed : `${trimmed}${suffix}`
+  }
+
   async function handleExport(format: "html" | "csv" | "json") {
     if (pageRef.current === "watch") {
       showBanner("请先回到榜单再导出", "error")
+      return
+    }
+    if (activeSnapshot.rows.length === 0) {
+      showBanner("当前榜单暂无可导出数据，请先刷新行情", "error")
       return
     }
     try {
       const { downloadText, rowsToCsv, rowsToJson, timestampName } = await import("./files")
       const currentBoard = boardRef.current
       const mobile = isMobileApp(isTauri())
-      if (!mobile && format === "csv") {
-        downloadText(timestampName("csv", currentBoard), rowsToCsv(activeSnapshot.rows), "text/csv;charset=utf-8")
-        safeLog("info", "ui", `已导出 CSV ${activeSnapshot.count} 只`)
-        showBanner(`已导出 ${activeSnapshot.count} 只`, "success")
-        return
-      }
-      if (!mobile && format === "json") {
-        downloadText(timestampName("json", currentBoard), rowsToJson(activeSnapshot.rows), "application/json;charset=utf-8")
-        safeLog("info", "ui", `已导出 JSON ${activeSnapshot.count} 只`)
+      if (!mobile && (format === "csv" || format === "json")) {
+        const filename = timestampName(format, currentBoard)
+        const text = format === "csv" ? rowsToCsv(activeSnapshot.rows) : rowsToJson(activeSnapshot.rows)
+        if (isTauri()) {
+          const { save } = await import("@tauri-apps/plugin-dialog")
+          const selectedPath = await save({
+            defaultPath: filename,
+            filters: [{ name: format.toUpperCase(), extensions: [format] }],
+          })
+          if (typeof selectedPath !== "string" || !selectedPath) return
+          const savedPath = await saveTextExport(ensureTextExportExt(selectedPath, format), text)
+          safeLog("info", "ui", `已导出 ${format.toUpperCase()} ${activeSnapshot.count} 只 → ${savedPath}`)
+          showBanner(`已导出 ${activeSnapshot.count} 只`, "success")
+          return
+        }
+        downloadText(
+          filename,
+          text,
+          format === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8",
+        )
+        safeLog("info", "ui", `已导出 ${format.toUpperCase()} ${activeSnapshot.count} 只`)
         showBanner(`已导出 ${activeSnapshot.count} 只`, "success")
         return
       }
@@ -906,22 +936,17 @@ export default function App() {
           defaultPath: timestampName("html", currentBoard),
           filters: [{ name: "HTML", extensions: ["html"] }],
         })
-        path = typeof selectedPath === "string" ? selectedPath : null
+        path = typeof selectedPath === "string" && selectedPath ? ensureTextExportExt(selectedPath, "html") : null
       } else if (!isTauri() && format === "html") {
         path = window.prompt("HTML 导出文件名", path)
       }
       if (!path) return
       const result = await exportSnapshot(format, path, currentBoard, historyDateRef.current)
-      if (mobile && isTauri()) {
-        try {
-          const { openPath } = await import("@tauri-apps/plugin-opener")
-          await openPath(result.path)
-        } catch {
-          // 无系统文件应用时只提示路径
-        }
-      }
       safeLog("info", "ui", `已导出 ${format.toUpperCase()} ${result.count} 只 → ${result.path}`)
-      showBanner(`已导出 ${result.count} 只`, "success")
+      showBanner(
+        mobile && isTauri() ? `已导出 ${result.count} 只 → ${result.path}` : `已导出 ${result.count} 只`,
+        "success",
+      )
     } catch (e) {
       const message = errorMessage(e, "导出失败")
       showBanner(message, "error")
@@ -997,6 +1022,10 @@ export default function App() {
   }
 
   async function handleExportBackup(): Promise<string> {
+    const [{ backupFilename, buildBackupPayload }, { downloadText }] = await Promise.all([
+      import("./backup"),
+      import("./files"),
+    ])
     const payload = buildBackupPayload({
       watchlist,
       customPresets,
@@ -1004,52 +1033,102 @@ export default function App() {
       aiAnalyzeHistory: analyzeHistory,
       aiPickHistory: pickHistory,
     })
-    const { downloadText } = await import("./files")
     const filename = backupFilename()
-    downloadText(filename, `${JSON.stringify(payload, null, 2)}\n`, "application/json;charset=utf-8")
-    const summary = `已导出 ${filename}（${payload.watchlist.length} 只自选、${payload.customPresets.length} 套筛选方案、提示词，不含 API Key）`
+    const content = `${JSON.stringify(payload, null, 2)}\n`
+    let savedLabel = filename
+    if (isTauri()) {
+      const mobile = isMobileApp(true)
+      let targetPath = filename
+      if (!mobile) {
+        const { save } = await import("@tauri-apps/plugin-dialog")
+        const picked = await save({
+          defaultPath: filename,
+          filters: [{ name: "JSON 备份", extensions: ["json"] }],
+        })
+        if (typeof picked !== "string" || !picked) {
+          return "已取消导出备份"
+        }
+        targetPath = ensureTextExportExt(picked, "json")
+      }
+      savedLabel = await saveTextExport(targetPath, content)
+    } else {
+      downloadText(filename, content, "application/json;charset=utf-8")
+    }
+    const summary = `已导出 ${savedLabel}（${payload.watchlist.length} 只自选、${payload.customPresets.length} 套筛选方案、提示词，不含 API Key）`
     safeLog("info", "backup", summary)
     return summary
   }
 
-  async function handleImportBackup(rawJson: string): Promise<string> {
+  async function handleImportBackup(
+    rawJson: string,
+  ): Promise<{ message: string; nextSettings: SettingsView | null }> {
+    const { chunkWatchInputs, parseBackupPayload, promptsToSettingsPatch } = await import("./backup")
     const parsed = parseBackupPayload(rawJson)
     let addedWatch = 0
     let skippedWatch = 0
-    if (parsed.watchlist.length > 0) {
-      const chunks = chunkWatchInputs(parsed.watchlist)
-      let latestView = null
-      for (const batch of chunks) {
-        const res = await batchAddWatchlist(batch)
-        addedWatch += res.added
-        skippedWatch += res.skipped.length
-        latestView = res.view
-      }
-      if (latestView) {
-        replaceWatchlistFromBackup(latestView.items, addedWatch > 0)
-      }
-    }
     let mergedPresets = 0
-    if (parsed.customPresets.length > 0) {
-      setCustomPresets((prev) => {
-        const seen = new Set(prev.map((p) => p.name))
-        const additions = parsed.customPresets.filter((p) => !seen.has(p.name))
+    let promptsSaved = false
+    let nextSettingsView: SettingsView | null = null
+    try {
+      if (parsed.watchlist.length > 0) {
+        const chunks = chunkWatchInputs(parsed.watchlist)
+        let latestView = null
+        try {
+          for (const batch of chunks) {
+            const res = await batchAddWatchlist(batch)
+            addedWatch += res.added
+            skippedWatch += res.skipped.length
+            latestView = res.view
+          }
+        } finally {
+          if (latestView) {
+            replaceWatchlistFromBackup(latestView.items, addedWatch > 0)
+          }
+        }
+      }
+      if (parsed.customPresets.length > 0) {
+        const prev = customPresetsRef.current
+        const seenNames = new Set(prev.map((p) => p.name))
+        const seenIds = new Set(prev.map((p) => p.id))
+        const additions: FilterPreset[] = []
+        let seq = 0
+        for (const preset of parsed.customPresets) {
+          if (seenNames.has(preset.name)) continue
+          seenNames.add(preset.name)
+          let id = preset.id
+          while (seenIds.has(id)) {
+            seq += 1
+            id = `custom_imp_${Date.now().toString(36)}_${seq}`
+          }
+          seenIds.add(id)
+          additions.push(id === preset.id ? preset : { ...preset, id })
+        }
         mergedPresets = additions.length
-        const next = [...additions, ...prev].slice(0, 24)
-        saveCustomPresets(next)
-        return next
-      })
+        if (additions.length > 0) {
+          const next = [...additions, ...prev].slice(0, 24)
+          saveCustomPresets(next)
+          setCustomPresets(next)
+        }
+      }
+      const promptPatch = promptsToSettingsPatch(parsed.prompts)
+      if (promptPatch) {
+        nextSettingsView = await saveSettings(promptPatch)
+        setSettings(nextSettingsView)
+        promptsSaved = true
+      }
+      importHistories(parsed.aiAnalyzeHistory, parsed.aiPickHistory)
+    } catch (err) {
+      const doneParts: string[] = []
+      if (addedWatch > 0) doneParts.push(`已导入自选 ${addedWatch} 只`)
+      if (mergedPresets > 0) doneParts.push(`已合并方案 ${mergedPresets} 套`)
+      if (promptsSaved) doneParts.push("已恢复提示词")
+      const detail = errorMessage(err, "恢复备份失败")
+      throw new Error(doneParts.length > 0 ? `${detail}（部分已完成：${doneParts.join("、")}）` : detail)
     }
-    const promptPatch = promptsToSettingsPatch(parsed.prompts)
-    if (promptPatch) {
-      const nextView = await saveSettings(promptPatch)
-      setSettings(nextView)
-    }
-    importHistories(parsed.aiAnalyzeHistory, parsed.aiPickHistory)
-    const msg = `恢复完成：自选新增 ${addedWatch} 只${skippedWatch > 0 ? `（跳过 ${skippedWatch} 只已存在）` : ""}，筛选方案 +${mergedPresets}${promptPatch ? "，已恢复自定义提示词" : ""}`
+    const msg = `恢复完成：自选新增 ${addedWatch} 只${skippedWatch > 0 ? `（跳过 ${skippedWatch} 只已存在或未通过校验）` : ""}，筛选方案 +${mergedPresets}${promptsSaved ? "，已恢复自定义提示词" : ""}`
     safeLog("info", "backup", msg)
     showBanner(msg, "success")
-    return msg
+    return { message: msg, nextSettings: nextSettingsView }
   }
 
   const handleResetFilters = useCallback(() => {
@@ -1114,6 +1193,7 @@ export default function App() {
   }, [])
 
   const useInlineInspector = isWideSplit && !isMobile
+  const activeDailyPctDays = isDailyPctFilterActive(filters) ? filters.dailyPctDays : null
 
   const inspectorNode = drawerItem ? (
     <FeatureErrorBoundary label="标的详情" onReset={handleCloseDrawer}>
@@ -1122,6 +1202,7 @@ export default function App() {
           item={drawerItem}
           rule={rule}
           inline={useInlineInspector}
+          dailyPctDays={page === "watch" ? null : activeDailyPctDays}
           onClose={handleCloseDrawer}
           onAnalyze={(stock) => void handleAnalyze(stock)}
           analyzeLabel={page !== "watch" && board === "jjzt" ? "昨涨今红分析" : "AI 短线复盘"}
@@ -1334,13 +1415,28 @@ export default function App() {
                         ≥ {filters.minDays}{board === "lxsz" ? "天" : "板"} ✕
                       </button>
                     ) : null}
-                    {filters.todayPctMin === 0 ? (
+                    {filters.todayPctMin === 0 && filters.todayPctMax === null ? (
                       <button
                         type="button"
                         className="active-pill"
                         onClick={() => handleChangeFilters({ todayPctMin: null })}
                       >
                         今日红盘 ✕
+                      </button>
+                    ) : null}
+                    {isDailyPctFilterActive(filters) ? (
+                      <button
+                        type="button"
+                        className="active-pill"
+                        onClick={() =>
+                          handleChangeFilters({
+                            dailyPctDays: null,
+                            dailyPctMin: null,
+                            dailyPctMax: null,
+                          })
+                        }
+                      >
+                        {formatDailyPctFilterLabel(filters)} ✕
                       </button>
                     ) : null}
                     {filters.retailRange === "out" ? (
@@ -1372,7 +1468,8 @@ export default function App() {
                     ) : null}
                     {(() => {
                       const shownQuickMore =
-                        (filters.todayPctMin === 0 ? 1 : 0) +
+                        (filters.todayPctMin === 0 && filters.todayPctMax === null ? 1 : 0) +
+                        (isDailyPctFilterActive(filters) ? 1 : 0) +
                         (filters.retailRange === "out" ? 1 : 0) +
                         (filters.priceRange !== "all" ? 1 : 0)
                       const extraMoreCount = Math.max(0, activeMoreCount - shownQuickMore)
@@ -1466,6 +1563,7 @@ export default function App() {
                   onSelect={setSelectedCode}
                   onContextStock={handleContextStock}
                   board={board}
+                  dailyPctDays={activeDailyPctDays}
                   watchedCodes={watchedCodes}
                   onWatch={openWatchFromStock}
                 />
@@ -1549,7 +1647,7 @@ export default function App() {
         </Suspense>
       ) : null}
       {analyzeOpen ? (
-        <FeatureErrorBoundary label="AI 短线分析" onReset={() => setAnalyzeOpen(false)}>
+        <FeatureErrorBoundary label="AI 短线分析" onReset={handleCloseAnalyze}>
           <Suspense fallback={null}>
             <AnalyzeFloat
               open={analyzeOpen}
@@ -1581,13 +1679,27 @@ export default function App() {
               onSettings={openPickSettings}
               isWatched={(code) => watchedCodes.has(code)}
               onAddWatch={openWatchFromPick}
-              onInspectStock={(code, item, scene) => {
+              onInspectStock={(code, _item, scene) => {
                 setPickOpen(false)
-                if (pageRef.current !== scene) openPage(scene)
-                setSelectedCode(code)
-                if (!rowByCode.has(code) && item) {
-                  void handleAnalyze(item, scene)
+                const normalized = normalizeStockCode(code)
+                if (historyDateRef.current) {
+                  handleExitHistory()
                 }
+                if (pageRef.current !== scene) {
+                  openPage(scene)
+                  const cached = snapshotCacheRef.current[scene]
+                  if (cached && !cached.rows.some((r) => normalizeStockCode(r["股票代码"]) === normalized)) {
+                    showBanner(`该标的（${normalized}）当前不在榜单中`, "error")
+                    return
+                  }
+                  setSelectedCode(normalized)
+                  return
+                }
+                if (!snapshot.rows.some((r) => normalizeStockCode(r["股票代码"]) === normalized)) {
+                  showBanner(`该标的（${normalized}）当前不在榜单中`, "error")
+                  return
+                }
+                setSelectedCode(normalized)
               }}
               onAnalyzeStock={(item, scene) => {
                 setPickOpen(false)

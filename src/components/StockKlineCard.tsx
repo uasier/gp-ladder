@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 import "./StockKlineCard.css"
 import { useAsyncStockResource } from "../hooks/useAsyncStockResource"
 import { buildKlineGeometry, clearStockKline, loadStockKline } from "../kline"
@@ -18,20 +18,21 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
   const [span, setSpan] = useState<KlineSpan>(45)
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const [pinnedIdx, setPinnedIdx] = useState<number | null>(null)
+  const touchDraggingRef = useRef(false)
+  const touchStartRef = useRef<{ x: number; moved: boolean; wasPinnedAt: number | null } | null>(null)
 
   useEffect(() => {
     setHoverIdx(null)
     setPinnedIdx(null)
   }, [code])
 
-  const slicedBars = useMemo(() => {
-    if (phase.kind !== "ok") return []
-    const all = phase.data.bars
-    return all.length > span ? all.slice(all.length - span) : all
+  const visibleCount = useMemo(() => {
+    if (phase.kind !== "ok") return 0
+    return Math.min(phase.data.bars.length, span)
   }, [phase, span])
 
   const geom = useMemo(() => {
-    if (phase.kind !== "ok" || slicedBars.length === 0) return null
+    if (phase.kind !== "ok" || phase.data.bars.length === 0) return null
     const refs = watchEntry
       ? [
           { label: "成本", price: watchEntry.addedPrice, tone: "cost" as const },
@@ -39,8 +40,8 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
           { label: "止损", price: watchEntry.stopPrice, tone: "stop" as const },
         ]
       : []
-    return buildKlineGeometry(slicedBars, 360, 184, refs)
-  }, [phase, slicedBars, watchEntry])
+    return buildKlineGeometry(phase.data.bars, 360, 184, refs, span)
+  }, [phase, span, watchEntry])
 
   const focusIdx = hoverIdx ?? pinnedIdx
   const activeCandle = useMemo(() => {
@@ -48,6 +49,29 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
     if (focusIdx != null && geom.candles[focusIdx]) return geom.candles[focusIdx]
     return geom.candles[geom.candles.length - 1]
   }, [geom, focusIdx])
+
+  const refLineLabelYs = useMemo(() => {
+    if (!geom || geom.refLines.length === 0) return []
+    const items = geom.refLines.map((line, idx) => ({
+      idx,
+      y: Math.max(geom.priceTop + 8, line.y - 2),
+    }))
+    items.sort((a, b) => a.y - b.y)
+    const minGap = 11
+    for (let i = 1; i < items.length; i += 1) {
+      if (items[i].y - items[i - 1].y < minGap) {
+        items[i].y = Math.min(geom.priceBottom - 2, items[i - 1].y + minGap)
+      }
+    }
+    for (let i = items.length - 2; i >= 0; i -= 1) {
+      if (items[i + 1].y - items[i].y < minGap) {
+        items[i].y = Math.max(geom.priceTop + 8, items[i + 1].y - minGap)
+      }
+    }
+    const out = new Array<number>(geom.refLines.length)
+    for (const item of items) out[item.idx] = item.y
+    return out
+  }, [geom])
 
   function indexFromClientX(clientX: number, rect: DOMRect): number | null {
     if (!geom || geom.candles.length === 0 || rect.width <= 0) return null
@@ -67,7 +91,7 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
             <path d="M12 16V8" />
             <path d="M17 12V6" />
           </svg>
-          <span>近 {slicedBars.length || span} 日 K 线走势</span>
+          <span>近 {visibleCount || span} 日 K 线走势</span>
         </span>
         <div className="kline-span-tabs" role="group" aria-label="K 线周期">
           {KLINE_SPANS.map((days) => (
@@ -113,7 +137,7 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
                 <span>{geom.useTurnoverForSub ? "下栏: 换手" : "下栏: 量"}</span>
               </span>
               <span className="kline-source">
-                {phase.data.source} · {slicedBars.length}日
+                {phase.data.source} · {visibleCount}日
               </span>
             </div>
 
@@ -139,23 +163,86 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
 
             <div
               className="kline-svg-wrap"
+              tabIndex={0}
+              aria-label="交互式 K 线图，可使用左右方向键逐日查看"
+              onKeyDown={(e) => {
+                if (!geom || geom.candles.length === 0) return
+                if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  const cur = focusIdx ?? geom.candles.length - 1
+                  const delta = e.key === "ArrowRight" ? 1 : -1
+                  const next = Math.max(0, Math.min(geom.candles.length - 1, cur + delta))
+                  setPinnedIdx(next)
+                  setHoverIdx(null)
+                } else if (e.key === "Escape" && (pinnedIdx != null || hoverIdx != null)) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setPinnedIdx(null)
+                  setHoverIdx(null)
+                }
+              }}
               onPointerMove={(e) => {
-                if (e.pointerType === "touch") return
+                if (e.pointerType === "touch") {
+                  if (!touchDraggingRef.current) return
+                  const start = touchStartRef.current
+                  if (start && Math.abs(e.clientX - start.x) > 4) {
+                    start.moved = true
+                  }
+                  const idx = indexFromClientX(e.clientX, e.currentTarget.getBoundingClientRect())
+                  if (idx != null) setPinnedIdx(idx)
+                  return
+                }
                 setHoverIdx(indexFromClientX(e.clientX, e.currentTarget.getBoundingClientRect()))
               }}
               onPointerDown={(e) => {
                 const idx = indexFromClientX(e.clientX, e.currentTarget.getBoundingClientRect())
+                if (e.pointerType === "touch") {
+                  touchDraggingRef.current = true
+                  touchStartRef.current = { x: e.clientX, moved: false, wasPinnedAt: pinnedIdx }
+                  e.currentTarget.setPointerCapture?.(e.pointerId)
+                  if (idx != null && idx !== pinnedIdx) setPinnedIdx(idx)
+                  return
+                }
                 if (idx != null) {
-                  setPinnedIdx((cur) => (cur === idx ? null : idx))
+                  setPinnedIdx((cur) => {
+                    if (cur === idx) {
+                      setHoverIdx(null)
+                      return null
+                    }
+                    return idx
+                  })
                 }
               }}
-              onPointerLeave={() => setHoverIdx(null)}
+              onPointerUp={(e) => {
+                if (e.pointerType === "touch") {
+                  const start = touchStartRef.current
+                  const idx = indexFromClientX(e.clientX, e.currentTarget.getBoundingClientRect())
+                  if (start && !start.moved && idx != null && start.wasPinnedAt === idx) {
+                    setPinnedIdx(null)
+                  }
+                  touchStartRef.current = null
+                  if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId)
+                  }
+                }
+                touchDraggingRef.current = false
+              }}
+              onPointerCancel={() => {
+                touchDraggingRef.current = false
+                touchStartRef.current = null
+              }}
+              onPointerLeave={() => {
+                touchDraggingRef.current = false
+                touchStartRef.current = null
+                setHoverIdx(null)
+              }}
             >
               <svg
                 className="kline-svg"
                 viewBox={`0 0 ${geom.width} ${geom.height}`}
                 role="img"
-                aria-label={`${code} 近 ${slicedBars.length} 个交易日 K 线走势图`}
+                aria-label={`${code} 近 ${visibleCount} 个交易日 K 线走势图`}
               >
                 <line
                   x1="4"
@@ -166,13 +253,14 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
                   strokeDasharray="3 3"
                   strokeWidth="1"
                 />
-                {geom.refLines.map((line) => {
+                {geom.refLines.map((line, idx) => {
                   const color =
                     line.tone === "target"
                       ? "var(--up)"
                       : line.tone === "stop"
                         ? "var(--down)"
                         : "var(--gold)"
+                  const labelY = refLineLabelYs[idx] ?? Math.max(geom.priceTop + 8, line.y - 2)
                   return (
                     <g key={`${line.tone}-${line.label}`}>
                       <line
@@ -187,7 +275,7 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
                       />
                       <text
                         x={geom.width - geom.padX - 2}
-                        y={Math.max(geom.priceTop + 8, line.y - 2)}
+                        y={labelY}
                         textAnchor="end"
                         fill={color}
                         fontSize="8.5"
@@ -258,56 +346,62 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
                     strokeLinejoin="round"
                   />
                 ) : null}
-                {focusIdx != null && activeCandle ? (
-                  <g>
-                    <line
-                      x1={activeCandle.x}
-                      y1={geom.priceTop - 4}
-                      x2={activeCandle.x}
-                      y2={geom.volBottom}
-                      stroke="var(--accent)"
-                      strokeWidth="1"
-                      strokeDasharray="2 2"
-                    />
-                    <line
-                      x1={geom.padX}
-                      y1={activeCandle.closeY}
-                      x2={geom.width - geom.padX}
-                      y2={activeCandle.closeY}
-                      stroke="var(--accent)"
-                      strokeWidth="0.85"
-                      strokeDasharray="2 2"
-                      opacity="0.7"
-                    />
-                    <rect
-                      x={geom.padX}
-                      y={Math.max(2, activeCandle.closeY - 7)}
-                      width="40"
-                      height="13"
-                      rx="2"
-                      fill="var(--accent)"
-                    />
-                    <text
-                      x={geom.padX + 20}
-                      y={Math.max(11, activeCandle.closeY + 2.5)}
-                      textAnchor="middle"
-                      fill="#ffffff"
-                      fontSize="8.5"
-                      fontFamily="var(--font-mono)"
-                    >
-                      {activeCandle.bar.close.toFixed(2)}
-                    </text>
-                  </g>
-                ) : null}
+                {focusIdx != null && activeCandle ? (() => {
+                  const priceLabel = activeCandle.bar.close.toFixed(2)
+                  const badgeW = Math.max(40, Math.ceil(priceLabel.length * 5.6 + 8))
+                  const placeRight = activeCandle.x < geom.width * 0.28
+                  const badgeX = placeRight ? geom.width - geom.padX - badgeW : geom.padX
+                  return (
+                    <g>
+                      <line
+                        x1={activeCandle.x}
+                        y1={geom.priceTop - 4}
+                        x2={activeCandle.x}
+                        y2={geom.volBottom}
+                        stroke="var(--accent)"
+                        strokeWidth="1"
+                        strokeDasharray="2 2"
+                      />
+                      <line
+                        x1={geom.padX}
+                        y1={activeCandle.closeY}
+                        x2={geom.width - geom.padX}
+                        y2={activeCandle.closeY}
+                        stroke="var(--accent)"
+                        strokeWidth="0.85"
+                        strokeDasharray="2 2"
+                        opacity="0.7"
+                      />
+                      <rect
+                        x={badgeX}
+                        y={Math.max(2, activeCandle.closeY - 7)}
+                        width={badgeW}
+                        height="13"
+                        rx="2"
+                        fill="var(--accent)"
+                      />
+                      <text
+                        x={badgeX + badgeW / 2}
+                        y={Math.max(11, activeCandle.closeY + 2.5)}
+                        textAnchor="middle"
+                        fill="#ffffff"
+                        fontSize="8.5"
+                        fontFamily="var(--font-mono)"
+                      >
+                        {priceLabel}
+                      </text>
+                    </g>
+                  )
+                })() : null}
               </svg>
             </div>
 
             <div className="kline-range-labels">
-              <span>{slicedBars[0]?.date}</span>
+              <span>{geom.candles[0]?.bar.date}</span>
               <span>
                 区间低 {geom.minPrice.toFixed(2)} / 高 {geom.maxPrice.toFixed(2)}
               </span>
-              <span>{slicedBars[slicedBars.length - 1]?.date}</span>
+              <span>{geom.candles[geom.candles.length - 1]?.bar.date}</span>
             </div>
           </>
         )}

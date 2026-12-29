@@ -23,12 +23,14 @@ export function rowsToCsv(rows: StockRow[]): string {
   }
   const escape = (value: string) => {
     const first = value[0]
+    const trimmed = value.trimStart()
+    const lead = trimmed[0]
     const guarded =
-      first === "=" ||
-      first === "@" ||
       first === "\t" ||
       first === "\r" ||
-      ((first === "+" || first === "-") && !isNumericSignedCsvCell(value))
+      lead === "=" ||
+      lead === "@" ||
+      ((lead === "+" || lead === "-") && !isNumericSignedCsvCell(trimmed))
         ? `'${value}`
         : value
     if (/[",\n\r]/.test(guarded)) return `"${guarded.replace(/"/g, '""')}"`

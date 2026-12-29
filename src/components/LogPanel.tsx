@@ -53,8 +53,11 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
 
   const hiddenCount = visibleEntries.length - renderedEntries.length
 
+  const tauriMode = isTauri()
+  const shouldLoadLogs = tauriMode || open
+
   useEffect(() => {
-    if (!open && !isTauri()) return
+    if (!shouldLoadLogs) return
     let cancelled = false
     getAppLogs(500)
       .then((rows) => {
@@ -64,7 +67,7 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
     return () => {
       cancelled = true
     }
-  }, [open])
+  }, [shouldLoadLogs])
 
   useEffect(() => {
     if (!open || path) return
@@ -80,9 +83,8 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
   }, [open, path])
 
   useEffect(() => {
-    // 桌面端事件推送零轮询开销；Web 端仅在展开面板时轮询，收起时不再空转 /api/logs。
-    const shouldSubscribe = isTauri() || open
-    if (!shouldSubscribe) return
+    // 桌面端事件推送零轮询开销，挂载一次即可（展开/折叠不再反复拆建监听）；Web 端仅在展开面板时轮询。
+    if (!shouldLoadLogs) return
 
     let cancelled = false
     let buf: AppLogEntry[] = []
@@ -119,7 +121,7 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
       buf = []
       pending.then((un) => un()).catch(() => undefined)
     }
-  }, [open])
+  }, [shouldLoadLogs])
 
   useEffect(() => {
     const el = scroller.current

@@ -57,17 +57,31 @@ export function useAutoRefresh({
     const nextDue = Date.now() + autoRefreshSec * 1000
     autoRefreshDueAtRef.current = nextDue
     setAutoRefreshDueAt(nextDue)
+    let wasBusy = false
     const timer = window.setInterval(() => {
       const isTrading = syncTrading()
       if (typeof document !== "undefined" && document.hidden) return
       if (pageRef.current !== "watch" && historyDateRef.current != null) return
-      if (refreshingRef.current || quoteRefreshingRef.current) return
+      const busy = refreshingRef.current || quoteRefreshingRef.current
+      if (busy) {
+        wasBusy = true
+        return
+      }
+      if (wasBusy) {
+        // 长耗时刷新结束后按完整周期重新计时，避免因 due 过期而 1 秒后立刻连环二次刷新。
+        wasBusy = false
+        const renewed = Date.now() + autoRefreshSec * 1000
+        autoRefreshDueAtRef.current = renewed
+        setAutoRefreshDueAt(renewed)
+        return
+      }
       if (!autoRefreshAnytimeRef.current && !isTrading) return
       const due = autoRefreshDueAtRef.current
       if (due != null && Date.now() >= due) {
         const renewed = Date.now() + autoRefreshSec * 1000
         autoRefreshDueAtRef.current = renewed
         setAutoRefreshDueAt(renewed)
+        if (pageRef.current === "watch" && watchlistRef.current.length === 0) return
         void handleRefreshRef.current()
         if (
           pageRef.current !== "watch" &&

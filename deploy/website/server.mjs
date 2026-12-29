@@ -12,7 +12,7 @@ const TYPES = {
   ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
   ".webmanifest": "application/manifest+json", ".txt": "text/plain; charset=utf-8",
   ".xml": "application/xml; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg",
-  ".svg": "image/svg+xml", ".ico": "image/x-icon",
+  ".webp": "image/webp", ".svg": "image/svg+xml", ".ico": "image/x-icon",
 };
 const COMPRESSIBLE_EXTS = new Set([
   ".html", ".js", ".css", ".json", ".webmanifest", ".txt", ".xml", ".svg",
@@ -71,7 +71,7 @@ function cacheControlForStatic(ext, versioned) {
   if (versioned && (ext === ".js" || ext === ".css")) {
     return "public, max-age=31536000, immutable";
   }
-  if (ext === ".png" || ext === ".jpg" || ext === ".ico") {
+  if (ext === ".png" || ext === ".jpg" || ext === ".webp" || ext === ".ico") {
     return "public, max-age=86400";
   }
   return "no-cache";

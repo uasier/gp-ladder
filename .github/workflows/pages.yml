@@ -11,6 +11,8 @@ on:
       - "public/app-icon.png"
       - "public/favicon.png"
       - "public/apple-touch-icon.png"
+      - "public/icon-192.png"
+      - "public/icon-512.png"
       - "public/robots.txt"
       - "public/sitemap.xml"
       - "public/manifest.webmanifest"
@@ -35,7 +37,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')) }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

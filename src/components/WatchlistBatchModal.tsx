@@ -41,6 +41,18 @@ export function WatchlistBatchModal({
     setStatus(null)
   }, [open])
 
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      if (!busy) onClose()
+    }
+    window.addEventListener("keydown", onKeyDown, true)
+    return () => window.removeEventListener("keydown", onKeyDown, true)
+  }, [open, busy, onClose])
+
   const parsedCodes = useMemo(() => parseBatchWatchCodes(rawText, WATCH_BATCH_MAX), [rawText])
   const newCodes = useMemo(
     () => parsedCodes.filter((code) => !existingCodes.has(code)),

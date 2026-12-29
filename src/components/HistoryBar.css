@@ -31,6 +31,10 @@
   color: #141002;
 }
 
+html[data-theme="light"] .history-bar-tag {
+  color: #ffffff;
+}
+
 .history-bar-controls {
   display: flex;
   align-items: center;
@@ -157,7 +161,7 @@ button.history-stock-chip.is-promoted {
 }
 
 button.history-stock-chip.is-promoted:hover {
-  background: var(--surface-hover);
+  background: var(--surface-card-hover);
 }
 
 .history-stock-chip em {

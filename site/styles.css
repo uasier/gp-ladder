@@ -1705,6 +1705,14 @@ summary::-webkit-details-marker {
     font-size: 11px;
     padding: 2px 5px;
   }
+  .showcase-tabs {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .digest-btn {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
   .download-footer {
     font-size: 11px;
     gap: 12px;
@@ -2043,6 +2051,11 @@ summary::-webkit-details-marker {
       background: #ffffff;
       box-shadow: 0 18px 35px #1118151f;
     }
+  }
+}
+@media (max-width: 480px) {
+  .download-grid {
+    grid-template-columns: 1fr;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -14,7 +14,7 @@ const $ = (selector) => document.querySelector(selector);
 const shots = [
   {
     title: "连涨天梯",
-    cap: "三栏沉浸式工作台，按连涨天数分档，右侧分屏直看 45 日前复权 K 线与筹码。",
+    cap: "三栏沉浸式工作台，按连涨天数分档，右侧分屏直看 20 / 45 / 90 日前复权 K 线与筹码。",
   },
   {
     title: "涨停天梯",
@@ -151,19 +151,24 @@ function shortSha256(digest) {
   return hex.length === 64 ? `${hex.slice(0, 8)}…${hex.slice(-6)}` : "";
 }
 
+const digestTimers = new WeakMap();
+
 for (const { digest } of platformEls) {
   digest?.addEventListener("click", async () => {
     const hex = digest.dataset.sha256;
     if (!hex) return;
     try {
       await navigator.clipboard.writeText(hex);
-      const prev = digest.textContent;
+      const existing = digestTimers.get(digest);
+      if (existing != null) window.clearTimeout(existing);
       digest.textContent = "✓ 已复制 SHA-256";
       digest.classList.add("is-copied");
-      window.setTimeout(() => {
-        digest.textContent = prev;
+      const timerId = window.setTimeout(() => {
+        digestTimers.delete(digest);
+        if (digest.dataset.label) digest.textContent = digest.dataset.label;
         digest.classList.remove("is-copied");
       }, 1500);
+      digestTimers.set(digest, timerId);
     } catch {
       // 无剪贴板权限时保持静默
     }
@@ -208,13 +213,25 @@ function selectRelease(tag) {
         .filter(Boolean)
         .join(" · ");
       const shortHash = shortSha256(asset.digest);
-      if (digest && shortHash) {
-        digest.hidden = false;
-        digest.dataset.sha256 = asset.digest.slice(7);
-        digest.title = `点击复制完整 SHA-256：${asset.digest.slice(7)}`;
-        digest.textContent = `SHA-256 ${shortHash} · 复制`;
-      } else if (digest) {
-        digest.hidden = true;
+      if (digest) {
+        const pending = digestTimers.get(digest);
+        if (pending != null) {
+          window.clearTimeout(pending);
+          digestTimers.delete(digest);
+        }
+        digest.classList.remove("is-copied");
+        if (shortHash) {
+          const label = `SHA-256 ${shortHash} · 复制`;
+          digest.hidden = false;
+          digest.dataset.sha256 = asset.digest.slice(7);
+          digest.dataset.label = label;
+          digest.title = `点击复制完整 SHA-256：${asset.digest.slice(7)}`;
+          digest.textContent = label;
+        } else {
+          digest.hidden = true;
+          delete digest.dataset.sha256;
+          delete digest.dataset.label;
+        }
       }
     } else {
       link.removeAttribute("href");
@@ -227,7 +244,17 @@ function selectRelease(tag) {
       link.textContent = "此版本未提供";
       filename.textContent = "可选择其他版本";
       meta.textContent = "暂无安装包";
-      if (digest) digest.hidden = true;
+      if (digest) {
+        const pending = digestTimers.get(digest);
+        if (pending != null) {
+          window.clearTimeout(pending);
+          digestTimers.delete(digest);
+        }
+        digest.classList.remove("is-copied");
+        digest.hidden = true;
+        delete digest.dataset.sha256;
+        delete digest.dataset.label;
+      }
     }
   }
 }
@@ -314,12 +341,13 @@ async function loadReleases() {
     }
   };
   if (isGithubPages || /\.json(?:\?|$)/.test(configuredApi)) {
-    pushSource(configuredApi.startsWith(".") ? configuredApi : "./releases.json", "static");
+    const localJson =
+      configuredApi.startsWith(".") || configuredApi.startsWith("/") ? configuredApi : "./releases.json";
+    pushSource(localJson, "static");
     pushSource(GITHUB_RELEASES_API, "github");
   } else {
     pushSource(configuredApi, "mirror");
     pushSource("./releases.json", "static");
-    pushSource(GITHUB_RELEASES_API, "github");
   }
   try {
     for (const [index, source] of sources.entries()) {

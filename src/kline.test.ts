@@ -62,4 +62,13 @@ describe("kline math and geometry", () => {
     expect(geom.refLines[0].y).toBeGreaterThanOrEqual(geom.priceTop)
     expect(geom.refLines[0].y).toBeLessThanOrEqual(geom.priceBottom)
   })
+
+  it("computes full continuous MA20 on 20-day span when backed by 90-day series", () => {
+    const bars90 = sampleBars(90, true)
+    const geom20 = buildKlineGeometry(bars90, 360, 184, [], 20)!
+    expect(geom20.candles).toHaveLength(20)
+    expect(geom20.ma20Path.split(" ")).toHaveLength(20)
+    expect(geom20.candles[0].ma20).not.toBeNull()
+    expect(geom20.candles[0].bar.date).toBe(bars90[70].date)
+  })
 })

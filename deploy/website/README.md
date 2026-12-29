@@ -35,7 +35,7 @@
 └── README.md
 ```
 
-容器 uid/gid 为 1000，`data/` 可写；应用目录与容器根文件系统只读。升级或重建网站容器不会删除附件。旧附件不自动清理，避免旧下载链接或回滚失效。
+容器 uid/gid 为 1000，`data/` 可写；应用目录与容器根文件系统只读。升级或重建网站容器不会删除正在引用的附件；发布新版本目录后会自动清理不再被任何公开版本引用的孤立旧摘要文件。
 
 ## 同步与下载行为
 
@@ -44,7 +44,7 @@
 - 一轮同步的全部附件完成后才原子发布新目录。失败时保留上一份完整目录和已校验的文件，下一轮复用已成功下载的附件。
 - 内容按摘要存放，因此上游替换同名附件时，失败的同步不会覆盖当前提供的旧文件。
 - GitHub 暂时不可用时，已有目录和安装包照常提供，API 中 `stale` 为 `true`。
-- `/api/releases` 和 `/releases.json` 均返回镜像节点下载路径；需将 `site/index.html` 的 `data-releases-api` 设为 `./api/releases`（默认 GitHub Pages 静态主页直连 GitHub Releases，无需本服务）。
+- `/api/releases` 和 `/releases.json` 均返回镜像节点下载路径；构建镜像静态站点时传 `npm run site:build -- --releases-api ./api/releases`（或设置环境变量 `SITE_RELEASES_API=./api/releases`），无需修改仓库中的 `site/index.html`（默认 GitHub Pages 静态主页直连 GitHub Releases，无需本服务）。
 - 下载支持 `GET`、`HEAD`、单段字节范围、`ETag` 与 `If-Range`，可断点续传；返回 `Content-Disposition: attachment`。
 - 两份版本目录都不可用时，页面禁用下载按钮并提示重试，不转到 GitHub 下载。首次启动无完整缓存时健康检查返回 503，预热完成后才应切换流量。
 
@@ -53,7 +53,8 @@
 在仓库根目录执行：
 
 ```bash
-npm run site:build
+npm run site:sync-releases
+npm run site:build -- --releases-api ./api/releases
 npx vitest run scripts/website-cache.test.ts scripts/site-releases.test.ts src/seo.test.ts src/siteShowcase.test.ts
 GP_SITE_RELEASE=$(date -u +%Y%m%dT%H%M%SZ)
 COPYFILE_DISABLE=1 tar -czf "/tmp/gp-website-${GP_SITE_RELEASE}.tar.gz" \

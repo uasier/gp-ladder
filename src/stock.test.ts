@@ -11,16 +11,20 @@ import {
   filterAndSort,
   filterRows,
   filtersWithoutFacet,
+  formatDailyPctFilterLabel,
   formatVolumeRatio,
   getAvgPct,
   getAvgTurnover,
   getBodyPct,
   getPrice,
+  getRecentDailyPcts,
   getRetailIndex,
   getTodayTurnover,
   getVolumeRatio,
   hasActiveFilters,
+  isDailyPctFilterActive,
   isNearDayHigh,
+  matchesConsecutiveDailyPct,
   parseMetricNumber,
   shouldHighlight,
   topIndustries,
@@ -38,6 +42,7 @@ const qualified: StockRow = {
   所属行业: "银行",
   现价: "10.20",
   今日涨跌幅: "1.20%",
+  近日涨幅: "1.20,1.50,1.20",
   "平均涨幅/天": "3.00%",
 }
 
@@ -271,7 +276,7 @@ describe("helpers", () => {
     expect(hasActiveFilters({ ...ZT_FILTERS, todayPctMax: 5 }, ZT_FILTERS)).toBe(true)
     expect(
       countMoreFilters({
-        ...DEFAULT_FILTERS,
+        ...ZT_FILTERS,
         todayPctMin: 2,
         todayPctMax: 8,
         retailMax: -5,
@@ -375,6 +380,92 @@ describe("helpers", () => {
     expect(parseMetricNumber("1,234.50%")).toBeCloseTo(1234.5)
     expect(parseMetricNumber(" -6.20 % ")).toBeCloseTo(-6.2)
     expect(parseMetricNumber("NaN")).toBeNull()
+  })
+})
+
+describe("consecutive daily gain range filter", () => {
+  const rows: StockRow[] = [
+    // 5 天序列，前两天大涨/小涨，最近 3 天全部落在 1%~5% 内（含边界 1.00 和 5.00）
+    { ...qualified, 股票代码: "tail3", 连涨天数: "5", 今日涨跌幅: "5.00%", 近日涨幅: "9.80,0.40,1.00,3.20,5.00" },
+    // 最近 3 天里有一天 0.80% 低于下限 1%
+    { ...qualified, 股票代码: "missLow", 连涨天数: "3", 今日涨跌幅: "3.00%", 近日涨幅: "0.80,2.50,3.00" },
+    // 最近 3 天里有一天 6.50% 超出上限 5%
+    { ...qualified, 股票代码: "missHigh", 连涨天数: "3", 今日涨跌幅: "2.00%", 近日涨幅: "2.10,6.50,2.00" },
+    // 仅 2 天连续数据（停牌截断），不满足 3 天
+    { ...qualified, 股票代码: "short2", 连涨天数: "2", 今日涨跌幅: "2.50%", 近日涨幅: "2.00,2.50" },
+    // 含前一日小跌 -1.20%，验证负下限区间 [-2, 5] 也能准确命中
+    { ...qualified, 股票代码: "withDip", 连涨天数: "2", 今日涨跌幅: "3.40%", 近日涨幅: "-1.20,2.10,3.40" },
+    // 兼容无 `近日涨幅` 的旧缓存：可匹配 1 天，不可误匹配 3 天
+    { ...qualified, 股票代码: "legacy1", 连涨天数: "3", 今日涨跌幅: "2.80%", 近日涨幅: "" },
+  ]
+
+  it("matches trailing N consecutive days where EVERY day is within [min, max]", () => {
+    expect(getRecentDailyPcts(rows[0])).toEqual([9.8, 0.4, 1, 3.2, 5])
+    expect(getRecentDailyPcts(rows[5])).toEqual([2.8])
+    expect(matchesConsecutiveDailyPct([9.8, 1, 3.2, 5], 3, 1, 5)).toBe(true)
+    expect(matchesConsecutiveDailyPct([9.8, 0.99, 3.2, 5], 3, 1, 5)).toBe(false)
+
+    const hit3 = filterAndSort(
+      rows,
+      { ...DEFAULT_FILTERS, onlyHighlight: false, dailyPctDays: 3, dailyPctMin: 1, dailyPctMax: 5 },
+      DEFAULT_HIGHLIGHT,
+    )
+    expect(hit3.map((r) => r["股票代码"])).toEqual(["tail3"])
+
+    const hitDip = filterAndSort(
+      rows,
+      { ...DEFAULT_FILTERS, onlyHighlight: false, dailyPctDays: 3, dailyPctMin: -2, dailyPctMax: 5 },
+      DEFAULT_HIGHLIGHT,
+    )
+    expect(hitDip.map((r) => r["股票代码"])).toEqual(["tail3", "missLow", "withDip"])
+
+    const hitOneSided = filterAndSort(
+      rows,
+      { ...DEFAULT_FILTERS, onlyHighlight: false, dailyPctDays: 2, dailyPctMin: 2, dailyPctMax: null },
+      DEFAULT_HIGHLIGHT,
+    )
+    expect(hitOneSided.map((r) => r["股票代码"])).toEqual(["tail3", "missLow", "missHigh", "short2", "withDip"])
+
+    const hitSingleDay = filterAndSort(
+      rows,
+      { ...DEFAULT_FILTERS, onlyHighlight: false, dailyPctDays: 1, dailyPctMin: 2.5, dailyPctMax: 3.0 },
+      DEFAULT_HIGHLIGHT,
+    )
+    expect(hitSingleDay.map((r) => r["股票代码"])).toEqual(["missLow", "legacy1", "short2"])
+
+    // 倒挂区间不匹配任何股票
+    const inverted = filterAndSort(
+      rows,
+      { ...DEFAULT_FILTERS, onlyHighlight: false, dailyPctDays: 3, dailyPctMin: 5, dailyPctMax: 1 },
+      DEFAULT_HIGHLIGHT,
+    )
+    expect(inverted).toEqual([])
+  })
+
+  it("tracks active state, more-filter count, and concise pill labels", () => {
+    expect(DEFAULT_FILTERS.dailyPctDays).toBe(3)
+    expect(DEFAULT_FILTERS.dailyPctMin).toBe(0)
+    expect(DEFAULT_FILTERS.dailyPctMax).toBe(2)
+    expect(ZT_FILTERS.dailyPctDays).toBeNull()
+    expect(ZT_FILTERS.dailyPctMin).toBeNull()
+    expect(ZT_FILTERS.dailyPctMax).toBeNull()
+    expect(formatDailyPctFilterLabel(DEFAULT_FILTERS)).toBe("连3天 0~2%")
+    expect(hasActiveFilters(DEFAULT_FILTERS)).toBe(false)
+    expect(hasActiveFilters({ ...DEFAULT_FILTERS, dailyPctDays: null, dailyPctMin: null, dailyPctMax: null })).toBe(true)
+
+    const f1 = { ...ZT_FILTERS, dailyPctDays: 3, dailyPctMin: 1, dailyPctMax: 5 }
+    expect(isDailyPctFilterActive(f1)).toBe(true)
+    expect(formatDailyPctFilterLabel(f1)).toBe("连3天 1~5%")
+    expect(countMoreFilters(f1)).toBe(1)
+    expect(hasActiveFilters(f1, ZT_FILTERS)).toBe(true)
+
+    expect(formatDailyPctFilterLabel({ ...ZT_FILTERS, dailyPctDays: 4, dailyPctMin: 2, dailyPctMax: null })).toBe("连4天 ≥2%")
+    expect(formatDailyPctFilterLabel({ ...ZT_FILTERS, dailyPctDays: 2, dailyPctMin: null, dailyPctMax: 6 })).toBe("连2天 ≤6%")
+
+    // 仅填天数未填区间时未激活过滤
+    const partial = { ...ZT_FILTERS, dailyPctDays: 3, dailyPctMin: null, dailyPctMax: null }
+    expect(isDailyPctFilterActive(partial)).toBe(false)
+    expect(countMoreFilters(partial)).toBe(0)
   })
 })
 

@@ -31,45 +31,36 @@ pub(crate) fn db_exists(dir: &Path) -> bool {
     db_path(dir).is_file()
 }
 
-/// 返回 SQLite 主文件与 WAL 文件的轻量变更戳，用于进程内缓存一致性检查。
-pub(crate) fn file_stamp(dir: &Path) -> Option<(u64, u64, u64, u64)> {
-    let main_meta = fs::metadata(db_path(dir)).ok()?;
-    let main_len = main_meta.len();
-    let main_mtime = main_meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    let wal_path = dir.join(format!("{DB_FILE_NAME}-wal"));
-    let (wal_len, wal_mtime) = fs::metadata(&wal_path)
-        .ok()
-        .map(|m| {
-            let mt = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0);
-            (m.len(), mt)
-        })
-        .unwrap_or((0, 0));
-    Some((main_len, main_mtime, wal_len, wal_mtime))
+fn configure_connection(conn: &Connection) -> Result<(), String> {
+    // 必须先设置 busy_timeout，避免 WAL 模式切换/并发读在锁竞争时立刻抛出 SQLITE_BUSY；
+    // synchronous = NORMAL 属于连接级设置，每个连接都必须生效。
+    conn.execute_batch(
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16000;",
+    )
+    .map_err(|err| format!("初始化 SQLite 连接参数失败: {err}"))
+}
+
+fn schema_version(conn: &Connection) -> i32 {
+    conn.pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap_or(0)
 }
 
 fn open_connection(dir: &Path) -> Result<Connection, String> {
     fs::create_dir_all(dir).map_err(|err| format!("无法创建行情库目录: {err}"))?;
     let path = db_path(dir);
     let conn = Connection::open(&path).map_err(|err| format!("无法打开行情库 SQLite: {err}"))?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
-         PRAGMA busy_timeout = 5000;
-         PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -16000;",
-    )
-    .map_err(|err| format!("初始化 SQLite 参数失败: {err}"))?;
-    init_schema(&conn)?;
+    configure_connection(&conn)?;
+    if schema_version(&conn) < SCHEMA_VERSION {
+        let _guard = db_write_lock().lock().unwrap_or_else(|e| e.into_inner());
+        if schema_version(&conn) < SCHEMA_VERSION {
+            conn.execute_batch("PRAGMA journal_mode = WAL;")
+                .map_err(|err| format!("启用 SQLite WAL 失败: {err}"))?;
+            init_schema(&conn)?;
+        }
+    }
     Ok(conn)
 }
 
@@ -165,7 +156,7 @@ pub(crate) fn ensure_migrated(dir: &Path) -> Result<(), String> {
         }
     }
 
-    let mut conn = open_connection(dir)?;
+    let mut conn = open_connection_locked(dir)?;
     let existing_days: HashSet<String> = {
         let mut stmt = conn
             .prepare("SELECT trade_date FROM trade_days")
@@ -281,7 +272,7 @@ pub(crate) fn save_day(dir: &Path, day: &DayFile) -> Result<(), String> {
     }
     let _ = ensure_migrated(dir);
     let _guard = db_write_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let mut conn = open_connection(dir)?;
+    let mut conn = open_connection_locked(dir)?;
     let tx = conn
         .transaction()
         .map_err(|err| format!("开启日线写入事务失败: {err}"))?;
@@ -291,49 +282,68 @@ pub(crate) fn save_day(dir: &Path, day: &DayFile) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn load_day(dir: &Path, date: &str) -> Option<DayFile> {
-    if !dir.is_dir() {
-        return None;
+fn open_connection_locked(dir: &Path) -> Result<Connection, String> {
+    fs::create_dir_all(dir).map_err(|err| format!("无法创建行情库目录: {err}"))?;
+    let path = db_path(dir);
+    let conn = Connection::open(&path).map_err(|err| format!("无法打开行情库 SQLite: {err}"))?;
+    configure_connection(&conn)?;
+    if schema_version(&conn) < SCHEMA_VERSION {
+        conn.execute_batch("PRAGMA journal_mode = WAL;")
+            .map_err(|err| format!("启用 SQLite WAL 失败: {err}"))?;
+        init_schema(&conn)?;
     }
-    let _ = ensure_migrated(dir);
-    if !db_exists(dir) {
-        return None;
-    }
-    let conn = open_connection(dir).ok()?;
-    let source: Option<String> = conn
+    Ok(conn)
+}
+
+fn load_day_with_conn(conn: &Connection, date: &str) -> Option<DayFile> {
+    let source: Option<String> = match conn
         .query_row(
             "SELECT source FROM trade_days WHERE trade_date = ?1",
             params![date],
             |row| row.get(0),
         )
         .optional()
-        .ok()?;
+    {
+        Ok(val) => val,
+        Err(err) => {
+            applog::warn("market_db", format!("查询交易日 {date} 元信息失败: {err}"));
+            return None;
+        }
+    };
     let source = source?;
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT code, name, industry, open, close, high, low, prev_close, volume, change_pct, turnover
-             FROM daily_bars
-             WHERE trade_date = ?1
-             ORDER BY code ASC",
-        )
-        .ok()?;
-    let rows_iter = stmt
-        .query_map(params![date], |row| {
-            Ok(StoredBar {
-                code: row.get(0)?,
-                name: row.get(1)?,
-                industry: row.get(2)?,
-                open: row.get(3)?,
-                close: row.get(4)?,
-                high: row.get(5)?,
-                low: row.get(6)?,
-                prev_close: row.get(7)?,
-                volume: row.get(8)?,
-                change_pct: row.get(9)?,
-                turnover: row.get(10)?,
-            })
+    let mut stmt = match conn.prepare_cached(
+        "SELECT code, name, industry, open, close, high, low, prev_close, volume, change_pct, turnover
+         FROM daily_bars
+         WHERE trade_date = ?1
+         ORDER BY code ASC",
+    ) {
+        Ok(s) => s,
+        Err(err) => {
+            applog::warn("market_db", format!("准备读取 {date} 日线语句失败: {err}"));
+            return None;
+        }
+    };
+    let rows_iter = match stmt.query_map(params![date], |row| {
+        Ok(StoredBar {
+            code: row.get(0)?,
+            name: row.get(1)?,
+            industry: row.get(2)?,
+            open: row.get(3)?,
+            close: row.get(4)?,
+            high: row.get(5)?,
+            low: row.get(6)?,
+            prev_close: row.get(7)?,
+            volume: row.get(8)?,
+            change_pct: row.get(9)?,
+            turnover: row.get(10)?,
         })
-        .ok()?;
+    }) {
+        Ok(iter) => iter,
+        Err(err) => {
+            applog::warn("market_db", format!("读取 {date} 日线失败: {err}"));
+            return None;
+        }
+    };
     let mut rows = Vec::with_capacity(5400);
     for bar in rows_iter.flatten() {
         rows.push(bar);
@@ -348,7 +358,8 @@ pub(crate) fn load_day(dir: &Path, date: &str) -> Option<DayFile> {
     })
 }
 
-pub(crate) fn day_source(dir: &Path, date: &str) -> Option<String> {
+#[cfg(test)]
+pub(crate) fn load_day(dir: &Path, date: &str) -> Option<DayFile> {
     if !dir.is_dir() {
         return None;
     }
@@ -356,39 +367,73 @@ pub(crate) fn day_source(dir: &Path, date: &str) -> Option<String> {
     if !db_exists(dir) {
         return None;
     }
-    let conn = open_connection(dir).ok()?;
-    conn.query_row(
-        "SELECT source FROM trade_days WHERE trade_date = ?1",
-        params![date],
-        |row| row.get(0),
-    )
-    .optional()
-    .ok()?
+    let conn = match open_connection(dir) {
+        Ok(c) => c,
+        Err(err) => {
+            applog::warn("market_db", err);
+            return None;
+        }
+    };
+    load_day_with_conn(&conn, date)
 }
 
-pub(crate) fn stored_dates(dir: &Path) -> HashSet<String> {
-    let mut dates = HashSet::new();
-    if !dir.is_dir() {
-        return dates;
+/// 单连接批量读取多日行情，避免每次刷新打开/关闭 35 个 SQLite 连接并触发多次 WAL checkpoint。
+pub(crate) fn load_days_batch(dir: &Path, dates: &[String]) -> Vec<DayFile> {
+    if !dir.is_dir() || dates.is_empty() {
+        return Vec::new();
     }
     let _ = ensure_migrated(dir);
     if !db_exists(dir) {
-        return dates;
+        return Vec::new();
     }
-    let Ok(conn) = open_connection(dir) else {
-        return dates;
+    let conn = match open_connection(dir) {
+        Ok(c) => c,
+        Err(err) => {
+            applog::warn("market_db", err);
+            return Vec::new();
+        }
     };
-    let Ok(mut stmt) = conn.prepare("SELECT trade_date FROM trade_days") else {
-        return dates;
+    let mut out = Vec::with_capacity(dates.len());
+    for date in dates {
+        if let Some(day) = load_day_with_conn(&conn, date) {
+            out.push(day);
+        }
+    }
+    out
+}
+
+/// 单次查询全部已存交易日及其来源标记。
+pub(crate) fn stored_day_sources(dir: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if !dir.is_dir() {
+        return map;
+    }
+    let _ = ensure_migrated(dir);
+    if !db_exists(dir) {
+        return map;
+    }
+    let conn = match open_connection(dir) {
+        Ok(c) => c,
+        Err(err) => {
+            applog::warn("market_db", err);
+            return map;
+        }
     };
-    if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
-        for date in rows.flatten() {
+    let Ok(mut stmt) = conn.prepare("SELECT trade_date, source FROM trade_days") else {
+        return map;
+    };
+    if let Ok(rows) = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))) {
+        for (date, source) in rows.flatten() {
             if is_iso_date(&date) {
-                dates.insert(date);
+                map.insert(date, source);
             }
         }
     }
-    dates
+    map
+}
+
+pub(crate) fn stored_dates(dir: &Path) -> HashSet<String> {
+    stored_day_sources(dir).into_keys().collect()
 }
 
 pub(crate) fn load_holidays(dir: &Path) -> HashSet<String> {
@@ -419,7 +464,7 @@ pub(crate) fn load_holidays(dir: &Path) -> HashSet<String> {
 pub(crate) fn remember_holiday(dir: &Path, date: &str) -> Result<(), String> {
     let _ = ensure_migrated(dir);
     let _guard = db_write_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let conn = open_connection(dir)?;
+    let conn = open_connection_locked(dir)?;
     conn.execute(
         "INSERT OR IGNORE INTO holidays (trade_date) VALUES (?1)",
         params![date],
@@ -437,14 +482,15 @@ pub(crate) fn prune_old_days(dir: &Path, cutoff: &str) -> Result<usize, String> 
         return Ok(0);
     }
     let _guard = db_write_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let mut conn = open_connection(dir)?;
+    let mut conn = open_connection_locked(dir)?;
     let tx = conn
         .transaction()
         .map_err(|err| format!("开启过期行情清理事务失败: {err}"))?;
-    let _ = tx.execute("DELETE FROM daily_bars WHERE trade_date < ?1", params![cutoff]);
+    tx.execute("DELETE FROM daily_bars WHERE trade_date < ?1", params![cutoff])
+        .map_err(|err| format!("清理过期日线明细失败: {err}"))?;
     let removed = tx
         .execute("DELETE FROM trade_days WHERE trade_date < ?1", params![cutoff])
-        .unwrap_or(0);
+        .map_err(|err| format!("清理过期交易日索引失败: {err}"))?;
     tx.commit()
         .map_err(|err| format!("提交过期行情清理事务失败: {err}"))?;
     Ok(removed)
@@ -530,10 +576,21 @@ pub(crate) fn query_stock_kline(dir: &Path, code: &str, limit: usize) -> Option<
             high,
             low,
             close,
-            volume: volume.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0),
+            // SQLite daily_bars.volume 存的是股数，在线日 K 统一为手（100 股 = 1 手）
+            volume: volume
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| v / 100.0)
+                .unwrap_or(0.0),
             change_pct,
             turnover,
         });
+    }
+    // 历史日线多半不含成交量，仅最新实时日有值时会渲染出 44 根零柱 + 1 根尖峰；有效量不足半数时清零让前端切到换手率副图。
+    let pos_vol_count = bars.iter().filter(|b| b.volume > 0.0).count();
+    if pos_vol_count * 2 < bars.len() {
+        for bar in &mut bars {
+            bar.volume = 0.0;
+        }
     }
 
     Some(StockKlineView {

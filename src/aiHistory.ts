@@ -1,5 +1,6 @@
 import { readStorage, writeStorage } from "./storage"
-import type { AnalyzeResult, BoardKind, StockPickResult } from "./types"
+import { normalizeStockCode } from "./stock"
+import type { AnalyzeResult, BoardKind, StockPick, StockPickResult } from "./types"
 
 export const AI_ANALYZE_HISTORY_KEY = "gp_ai_analyze_history_v1"
 export const AI_PICK_HISTORY_KEY = "gp_ai_pick_history_v1"
@@ -33,6 +34,84 @@ function normalizeScene(raw: unknown): BoardKind {
   return raw === "zt" || raw === "jjzt" || raw === "lxsz" ? raw : "lxsz"
 }
 
+function canonicalCode(raw: string): string {
+  const trimmed = raw.trim()
+  return normalizeStockCode(trimmed) || trimmed
+}
+
+export function sanitizeAnalyzeRecord(raw: unknown): AiAnalyzeRecord | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const rec = raw as Partial<AiAnalyzeRecord>
+  if (typeof rec.id !== "string" || !rec.id.trim() || typeof rec.code !== "string" || !rec.code.trim()) {
+    return null
+  }
+  if (typeof rec.analysis !== "string") return null
+  const code = canonicalCode(rec.code)
+  return {
+    id: rec.id.trim().slice(0, 64),
+    code,
+    name: typeof rec.name === "string" && rec.name.trim() ? rec.name.trim().slice(0, 32) : code,
+    scene: normalizeScene(rec.scene),
+    score: typeof rec.score === "number" && Number.isFinite(rec.score) ? rec.score : null,
+    scoreLabel: typeof rec.scoreLabel === "string" ? rec.scoreLabel.slice(0, 32) : "",
+    scoreReason: typeof rec.scoreReason === "string" ? rec.scoreReason.slice(0, 240) : "",
+    analysis: rec.analysis,
+    model: typeof rec.model === "string" ? rec.model.slice(0, 80) : "",
+    createdAt: typeof rec.createdAt === "string" ? rec.createdAt.slice(0, 40) : "",
+  }
+}
+
+export function sanitizePickRecord(raw: unknown): AiPickRecord | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  const id = typeof rec.id === "string" ? rec.id.trim().slice(0, 64) : ""
+  if (!id || !rec.result || typeof rec.result !== "object" || Array.isArray(rec.result)) return null
+  const res = rec.result as Record<string, unknown>
+  if (!Array.isArray(res.picks)) return null
+  const picks: StockPick[] = []
+  for (const rawPick of res.picks) {
+    if (!rawPick || typeof rawPick !== "object" || Array.isArray(rawPick)) continue
+    const p = rawPick as Record<string, unknown>
+    const code = typeof p.code === "string" ? canonicalCode(p.code) : ""
+    if (!code) continue
+    const score = typeof p.score === "number" && Number.isFinite(p.score) ? Math.max(0, Math.min(100, Math.round(p.score))) : 0
+    picks.push({
+      code,
+      name: typeof p.name === "string" && p.name.trim() ? p.name.trim().slice(0, 32) : code,
+      score,
+      reason: typeof p.reason === "string" ? p.reason.slice(0, 400) : "",
+      risk: typeof p.risk === "string" ? p.risk.slice(0, 400) : "",
+      watch: typeof p.watch === "string" ? p.watch.slice(0, 400) : "",
+    })
+    if (picks.length >= 12) break
+  }
+  if (picks.length === 0) return null
+  const createdAt =
+    typeof rec.createdAt === "string" && rec.createdAt.trim()
+      ? rec.createdAt.trim().slice(0, 40)
+      : typeof res.createdAt === "string"
+        ? res.createdAt.trim().slice(0, 40)
+        : ""
+  const candidateCount =
+    typeof res.candidateCount === "number" && Number.isFinite(res.candidateCount) && res.candidateCount >= 0
+      ? Math.trunc(res.candidateCount)
+      : picks.length
+  return {
+    id,
+    createdAt,
+    result: {
+      scene: normalizeScene(res.scene),
+      candidateCount,
+      summary: typeof res.summary === "string" ? res.summary.slice(0, 800) : "",
+      picks,
+      model: typeof res.model === "string" ? res.model.slice(0, 80) : "",
+      createdAt: typeof res.createdAt === "string" ? res.createdAt.slice(0, 40) : createdAt,
+      quoteAt: typeof res.quoteAt === "string" ? res.quoteAt.slice(0, 40) : null,
+      updatedAt: typeof res.updatedAt === "string" ? res.updatedAt.slice(0, 40) : null,
+    },
+  }
+}
+
 export function loadAnalyzeHistory(): AiAnalyzeRecord[] {
   const raw = readStorage(AI_ANALYZE_HISTORY_KEY)
   if (!raw) return []
@@ -41,21 +120,9 @@ export function loadAnalyzeHistory(): AiAnalyzeRecord[] {
     if (!Array.isArray(parsed)) return []
     const rows: AiAnalyzeRecord[] = []
     for (const item of parsed) {
-      if (!item || typeof item !== "object") continue
-      const rec = item as Partial<AiAnalyzeRecord>
-      if (typeof rec.id !== "string" || typeof rec.code !== "string" || typeof rec.analysis !== "string") continue
-      rows.push({
-        id: rec.id,
-        code: rec.code,
-        name: typeof rec.name === "string" ? rec.name : rec.code,
-        scene: normalizeScene(rec.scene),
-        score: typeof rec.score === "number" && Number.isFinite(rec.score) ? rec.score : null,
-        scoreLabel: typeof rec.scoreLabel === "string" ? rec.scoreLabel : "",
-        scoreReason: typeof rec.scoreReason === "string" ? rec.scoreReason : "",
-        analysis: rec.analysis,
-        model: typeof rec.model === "string" ? rec.model : "",
-        createdAt: typeof rec.createdAt === "string" ? rec.createdAt : "",
-      })
+      const clean = sanitizeAnalyzeRecord(item)
+      if (!clean) continue
+      rows.push(clean)
       if (rows.length >= AI_ANALYZE_HISTORY_MAX) break
     }
     return rows
@@ -78,10 +145,11 @@ export function appendAnalyzeHistory(input: {
   createdAt?: string
 }): AiAnalyzeRecord[] {
   const current = loadAnalyzeHistory()
+  const code = canonicalCode(input.code)
   const record: AiAnalyzeRecord = {
     id: makeId("ai"),
-    code: input.code.trim(),
-    name: input.name.trim() || input.code.trim(),
+    code,
+    name: input.name.trim() || code,
     scene: input.scene,
     score:
       typeof input.result.score === "number" && Number.isFinite(input.result.score)
@@ -110,20 +178,10 @@ export function mergeAnalyzeHistory(incoming: AiAnalyzeRecord[]): AiAnalyzeRecor
   const seen = new Set(existing.map((r) => r.id))
   const merged = [...existing]
   for (const item of incoming) {
-    if (!item || typeof item.id !== "string" || typeof item.code !== "string" || seen.has(item.id)) continue
-    seen.add(item.id)
-    merged.push({
-      id: item.id,
-      code: item.code,
-      name: typeof item.name === "string" ? item.name : item.code,
-      scene: normalizeScene(item.scene),
-      score: typeof item.score === "number" && Number.isFinite(item.score) ? item.score : null,
-      scoreLabel: typeof item.scoreLabel === "string" ? item.scoreLabel : "",
-      scoreReason: typeof item.scoreReason === "string" ? item.scoreReason : "",
-      analysis: typeof item.analysis === "string" ? item.analysis : "",
-      model: typeof item.model === "string" ? item.model : "",
-      createdAt: typeof item.createdAt === "string" ? item.createdAt : "",
-    })
+    const clean = sanitizeAnalyzeRecord(item)
+    if (!clean || seen.has(clean.id)) continue
+    seen.add(clean.id)
+    merged.push(clean)
   }
   merged.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))
   return persistAnalyzeHistory(merged)
@@ -133,7 +191,8 @@ export function latestAnalyzeByCode(records: AiAnalyzeRecord[]): Map<string, AiA
   const map = new Map<string, AiAnalyzeRecord>()
   for (let i = 0; i < records.length; i += 1) {
     const rec = records[i]
-    if (!map.has(rec.code)) map.set(rec.code, rec)
+    const key = canonicalCode(rec.code)
+    if (!map.has(key)) map.set(key, rec)
   }
   return map
 }
@@ -145,9 +204,10 @@ export function scoreDeltaForRecord(
   if (target.score == null) return null
   const idx = records.findIndex((r) => r.id === target.id)
   if (idx < 0) return null
+  const targetCode = canonicalCode(target.code)
   for (let i = idx + 1; i < records.length; i += 1) {
     const older = records[i]
-    if (older.code === target.code && older.score != null) {
+    if (canonicalCode(older.code) === targetCode && older.score != null) {
       return target.score - older.score
     }
   }
@@ -178,15 +238,9 @@ export function loadPickHistory(): AiPickRecord[] {
     if (!Array.isArray(parsed)) return []
     const rows: AiPickRecord[] = []
     for (const item of parsed) {
-      if (!item || typeof item !== "object") continue
-      const rec = item as Partial<AiPickRecord>
-      if (typeof rec.id !== "string" || !rec.result || typeof rec.result !== "object") continue
-      if (!Array.isArray(rec.result.picks)) continue
-      rows.push({
-        id: rec.id,
-        createdAt: typeof rec.createdAt === "string" ? rec.createdAt : rec.result.createdAt || "",
-        result: rec.result,
-      })
+      const clean = sanitizePickRecord(item)
+      if (!clean) continue
+      rows.push(clean)
       if (rows.length >= AI_PICK_HISTORY_MAX) break
     }
     return rows
@@ -225,11 +279,10 @@ export function mergePickHistory(incoming: AiPickRecord[]): AiPickRecord[] {
   const seen = new Set(existing.map((r) => r.id))
   const merged = [...existing]
   for (const item of incoming) {
-    if (!item || typeof item.id !== "string" || !item.result || !Array.isArray(item.result.picks) || seen.has(item.id)) {
-      continue
-    }
-    seen.add(item.id)
-    merged.push(item)
+    const clean = sanitizePickRecord(item)
+    if (!clean || seen.has(clean.id)) continue
+    seen.add(clean.id)
+    merged.push(clean)
   }
   merged.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))
   return persistPickHistory(merged)

@@ -1,10 +1,16 @@
-import { memo, useMemo, useState } from "react"
+import { memo, useEffect, useMemo, useState } from "react"
 import "./WorkspaceSidebar.css"
 import {
   BUILTIN_FILTER_PRESETS,
   matchesPreset,
   type FilterPreset,
 } from "../filterPresets"
+import {
+  DAILY_PCT_MAX_DAYS,
+  DAILY_PCT_QUICK_PRESETS,
+  isDailyPctFilterActive,
+  toNullableNumber,
+} from "../stock"
 import {
   AUTO_REFRESH_OPTIONS,
   type AutoRefreshInterval,
@@ -93,6 +99,43 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
 }: Props) {
   const [creatingPreset, setCreatingPreset] = useState(false)
   const [presetName, setPresetName] = useState("")
+  const [dailyDraft, setDailyDraft] = useState({
+    days: filters.dailyPctDays != null ? String(filters.dailyPctDays) : "",
+    min: filters.dailyPctMin != null ? String(filters.dailyPctMin) : "",
+    max: filters.dailyPctMax != null ? String(filters.dailyPctMax) : "",
+  })
+
+  useEffect(() => {
+    setDailyDraft((prev) => {
+      const sync = (raw: string, target: number | null) => {
+        if (target === null) return raw === "-" || raw === "-." || raw === "." ? raw : ""
+        const parsed = toNullableNumber(raw)
+        if (parsed !== null && parsed === target) return raw
+        return String(target)
+      }
+      return {
+        days: sync(prev.days, filters.dailyPctDays),
+        min: sync(prev.min, filters.dailyPctMin),
+        max: sync(prev.max, filters.dailyPctMax),
+      }
+    })
+  }, [filters.dailyPctDays, filters.dailyPctMin, filters.dailyPctMax])
+
+  const hasDailyPctSeries = useMemo(
+    () => snapshot.rows.some((row) => Boolean(row["近日涨幅"]?.trim())),
+    [snapshot.rows],
+  )
+  const dailyAnySet =
+    filters.dailyPctDays !== null || filters.dailyPctMin !== null || filters.dailyPctMax !== null
+  const dailyInvalidRange =
+    filters.dailyPctMin !== null &&
+    filters.dailyPctMax !== null &&
+    filters.dailyPctMin > filters.dailyPctMax
+  const dailyNeedsRefresh =
+    isDailyPctFilterActive(filters) &&
+    (filters.dailyPctDays ?? 0) >= 2 &&
+    snapshot.rows.length > 0 &&
+    !hasDailyPctSeries
 
   const unit = board === "lxsz" ? "天" : "板"
   const allPresets = useMemo(
@@ -316,6 +359,155 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
               )
             })}
           </div>
+        </section>
+
+        {/* 3.5 连续每日涨幅速筛 */}
+        <section className="ws-section" aria-label="连续每日涨幅筛选">
+          <div className="ws-sec-head">
+            <span>连续每日涨幅</span>
+            {dailyAnySet ? (
+              <button
+                type="button"
+                className="ws-sec-link is-danger"
+                onClick={() => {
+                  setDailyDraft({ days: "", min: "", max: "" })
+                  onChangeFilters({ dailyPctDays: null, dailyPctMin: null, dailyPctMax: null })
+                }}
+              >
+                清除
+              </button>
+            ) : (
+              <span className="ws-sec-meta">近N日逐日</span>
+            )}
+          </div>
+          <div className="ws-daily-presets" role="group" aria-label="连续每日涨幅快捷预设">
+            {DAILY_PCT_QUICK_PRESETS.map((preset) => {
+              const on =
+                filters.dailyPctDays === preset.days &&
+                filters.dailyPctMin === preset.min &&
+                filters.dailyPctMax === preset.max
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`ws-daily-chip${on ? " on" : ""}`}
+                  aria-pressed={on}
+                  title={preset.title}
+                  onClick={() =>
+                    onChangeFilters(
+                      on
+                        ? { dailyPctDays: null, dailyPctMin: null, dailyPctMax: null }
+                        : { dailyPctDays: preset.days, dailyPctMin: preset.min, dailyPctMax: preset.max },
+                    )
+                  }
+                >
+                  {preset.label}
+                </button>
+              )
+            })}
+          </div>
+          <div className="ws-daily-inputs">
+            <label className="ws-daily-field ws-daily-days">
+              <span>连</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={DAILY_PCT_MAX_DAYS}
+                step={1}
+                placeholder="3"
+                aria-label="连续天数"
+                value={dailyDraft.days}
+                onChange={(e) => {
+                  const raw = e.target.value
+                  setDailyDraft((cur) => ({ ...cur, days: raw }))
+                  const parsed = toNullableNumber(raw)
+                  if (parsed === null) {
+                    onChangeFilters({ dailyPctDays: null })
+                  } else {
+                    const clamped = Math.max(1, Math.min(DAILY_PCT_MAX_DAYS, Math.trunc(parsed)))
+                    onChangeFilters({ dailyPctDays: clamped })
+                  }
+                }}
+                onBlur={() => {
+                  setDailyDraft((cur) => ({
+                    ...cur,
+                    days: filters.dailyPctDays != null ? String(filters.dailyPctDays) : "",
+                  }))
+                }}
+              />
+              <span>天</span>
+            </label>
+            <div className="ws-daily-range" role="group" aria-label="每日涨幅范围">
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.5"
+                placeholder="最小"
+                aria-label="每日涨幅下限(%)"
+                value={dailyDraft.min}
+                onChange={(e) => {
+                  const raw = e.target.value
+                  setDailyDraft((cur) => ({ ...cur, min: raw }))
+                  const parsed = toNullableNumber(raw)
+                  if (parsed !== null) {
+                    onChangeFilters({
+                      dailyPctDays: filters.dailyPctDays ?? 3,
+                      dailyPctMin: Object.is(parsed, -0) ? 0 : parsed,
+                    })
+                  } else if (raw.trim() === "") {
+                    onChangeFilters({ dailyPctMin: null })
+                  }
+                }}
+                onBlur={() => {
+                  setDailyDraft((cur) => ({
+                    ...cur,
+                    min: filters.dailyPctMin != null ? String(filters.dailyPctMin) : "",
+                  }))
+                }}
+              />
+              <span className="ws-daily-sep">～</span>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.5"
+                placeholder="最大"
+                aria-label="每日涨幅上限(%)"
+                value={dailyDraft.max}
+                onChange={(e) => {
+                  const raw = e.target.value
+                  setDailyDraft((cur) => ({ ...cur, max: raw }))
+                  const parsed = toNullableNumber(raw)
+                  if (parsed !== null) {
+                    onChangeFilters({
+                      dailyPctDays: filters.dailyPctDays ?? 3,
+                      dailyPctMax: Object.is(parsed, -0) ? 0 : parsed,
+                    })
+                  } else if (raw.trim() === "") {
+                    onChangeFilters({ dailyPctMax: null })
+                  }
+                }}
+                onBlur={() => {
+                  setDailyDraft((cur) => ({
+                    ...cur,
+                    max: filters.dailyPctMax != null ? String(filters.dailyPctMax) : "",
+                  }))
+                }}
+              />
+              <span className="ws-daily-unit">%</span>
+            </div>
+          </div>
+          {dailyInvalidRange ? (
+            <small className="ws-daily-hint is-warn" role="status">
+              下限不能大于上限
+            </small>
+          ) : filters.dailyPctDays != null && filters.dailyPctMin === null && filters.dailyPctMax === null ? (
+            <small className="ws-daily-hint">填写涨幅下限或上限即生效</small>
+          ) : dailyNeedsRefresh ? (
+            <small className="ws-daily-hint is-warn" role="status">
+              当前快照缺逐日涨幅，刷新行情后生效
+            </small>
+          ) : null}
         </section>
 
         {/* 4. 梯队分布 (直方图式导航) */}

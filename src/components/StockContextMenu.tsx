@@ -61,18 +61,23 @@ export function StockContextMenu({
     const idx = items.indexOf(document.activeElement as HTMLElement)
     if (e.key === "ArrowDown") {
       e.preventDefault()
+      e.stopPropagation()
       items[(idx + 1 + items.length) % items.length]?.focus()
     } else if (e.key === "ArrowUp") {
       e.preventDefault()
+      e.stopPropagation()
       items[(idx - 1 + items.length) % items.length]?.focus()
     } else if (e.key === "Home") {
       e.preventDefault()
+      e.stopPropagation()
       items[0]?.focus()
     } else if (e.key === "End") {
       e.preventDefault()
+      e.stopPropagation()
       items[items.length - 1]?.focus()
     } else if (e.key === "Tab") {
       e.preventDefault()
+      e.stopPropagation()
       onClose()
     }
   }

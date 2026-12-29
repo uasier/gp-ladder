@@ -12,6 +12,7 @@ const ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SOURCE_CHARS: usize = 32;
 const MAX_MESSAGE_CHARS: usize = 2000;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+const ROTATE_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +30,7 @@ struct LogState {
     file: Option<BufWriter<File>>,
     written_bytes: u64,
     last_flush: Instant,
+    last_rotate_attempt: Option<Instant>,
     flushed_to_file: bool,
     path: Option<PathBuf>,
     emit: Option<LogEmit>,
@@ -43,6 +45,7 @@ fn state() -> &'static Mutex<LogState> {
             file: None,
             written_bytes: 0,
             last_flush: Instant::now(),
+            last_rotate_attempt: None,
             flushed_to_file: false,
             path: None,
             emit: None,
@@ -184,6 +187,15 @@ pub fn attach_path(path: PathBuf) {
     info("app", format!("日志文件 {}", path.display()));
 }
 
+/// 主动将内存缓冲中的日志刷盘（应用优雅退出前调用，避免丢失最后 1 秒日志）。
+pub fn flush() {
+    let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(f) = g.file.as_mut() {
+        let _ = f.flush();
+    }
+    g.last_flush = Instant::now();
+}
+
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub fn set_emitter(emit: LogEmit) {
     let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
@@ -219,8 +231,12 @@ pub fn log(level: &str, source: &str, message: impl Into<String>) {
     let emit: Option<LogEmit> = {
         let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
         let st = &mut *g;
-        if st.written_bytes >= ROTATE_BYTES {
+        let rotate_ready = st
+            .last_rotate_attempt
+            .is_none_or(|at| at.elapsed() >= ROTATE_RETRY_COOLDOWN);
+        if st.written_bytes >= ROTATE_BYTES && rotate_ready {
             if let Some(path) = st.path.clone() {
+                st.last_rotate_attempt = Some(Instant::now());
                 if let Some(mut f) = st.file.take() {
                     let _ = f.flush();
                 }

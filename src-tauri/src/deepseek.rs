@@ -6,10 +6,14 @@ use crate::types::StockRow;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
+use std::net::ToSocketAddrs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
+
+const MAX_SSE_STREAM_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SSE_LINE_BYTES: usize = 256 * 1024;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
 pub const DEFAULT_MODEL: &str = "deepseek-chat";
@@ -501,35 +505,54 @@ pub fn extract_inline_score(raw: &str) -> (String, Option<ScoreCard>) {
     }
 }
 
-/// 解析一条 OpenAI 兼容 SSE `data:` 行，提取正文增量（返回 `Ok(Some(delta))`、忽略空帧 `Ok(None)`、结束标记 `Err(())`）。
-fn parse_sse_line(line: &str) -> Result<Option<String>, ()> {
+#[derive(Debug, PartialEq, Eq)]
+enum SseLine {
+    Delta(String),
+    Done,
+    Error(String),
+    Ignore,
+}
+
+/// 解析一条 OpenAI 兼容 SSE `data:` 行，区分正文增量、流内错误与结束标记。
+fn parse_sse_line(line: &str) -> SseLine {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with(':') {
-        return Ok(None);
+        return SseLine::Ignore;
     }
     let Some(data) = trimmed.strip_prefix("data:") else {
-        return Ok(None);
+        return SseLine::Ignore;
     };
     let payload_str = data.trim();
     if payload_str.is_empty() {
-        return Ok(None);
+        return SseLine::Ignore;
     }
     if payload_str == "[DONE]" {
-        return Err(());
+        return SseLine::Done;
     }
     let Ok(val) = serde_json::from_str::<Value>(payload_str) else {
-        return Ok(None);
+        return SseLine::Ignore;
     };
+    if let Some(err_obj) = val.get("error").filter(|v| !v.is_null()) {
+        let msg = err_obj
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| err_obj.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("上游模型返回流式错误");
+        return SseLine::Error(msg.to_string());
+    }
     if let Some(content) = val
         .pointer("/choices/0/delta/content")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     {
-        return Ok(Some(content.to_string()));
+        return SseLine::Delta(content.to_string());
     }
-    Ok(None)
+    SseLine::Ignore
 }
 
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub fn analyze_stock(settings: &AppSettings, req: AnalyzeRequest) -> Result<AnalyzeResult, String> {
     let cancel = AtomicBool::new(false);
     analyze_stock_stream(settings, req, &cancel, |_| {})
@@ -576,7 +599,9 @@ pub fn analyze_stock_stream(
                 .jjzt_score_prompt
                 .as_deref()
                 .filter(|s| !s.trim().is_empty());
-            (a, custom_s.unwrap_or(DEFAULT_JJZT_SCORE_PROMPT), custom_s.is_none())
+            let is_default_score =
+                custom_s.is_none_or(|s| s.trim() == DEFAULT_JJZT_SCORE_PROMPT.trim());
+            (a, custom_s.unwrap_or(DEFAULT_JJZT_SCORE_PROMPT), is_default_score)
         }
         "zt" => {
             let a = settings
@@ -588,7 +613,9 @@ pub fn analyze_stock_stream(
                 .zt_score_prompt
                 .as_deref()
                 .filter(|s| !s.trim().is_empty());
-            (a, custom_s.unwrap_or(DEFAULT_ZT_SCORE_PROMPT), custom_s.is_none())
+            let is_default_score =
+                custom_s.is_none_or(|s| s.trim() == DEFAULT_ZT_SCORE_PROMPT.trim());
+            (a, custom_s.unwrap_or(DEFAULT_ZT_SCORE_PROMPT), is_default_score)
         }
         _ => {
             let a = if settings.analysis_prompt.trim().is_empty() {
@@ -643,8 +670,10 @@ pub fn analyze_stock_stream(
             "你是严格的短线交易评分器。只输出合法 JSON 对象，字段包含 score、label、reason，禁止额外解释或 Markdown 包装。",
             &score_user,
             Duration::from_secs(60),
+            Some(cancel),
         ) {
             Ok(raw) => raw,
+            Err(err) if err == "已取消分析" => return Err(err),
             Err(err) => {
                 crate::applog::warn("deepseek", format!("评分调用失败 {code}: {err}"));
                 String::new()
@@ -673,23 +702,74 @@ pub fn analyze_stock_stream(
 fn is_private_or_local_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
             v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
                 || v4.is_multicast()
+                // 0.0.0.0/8 ("this network")
+                || o[0] == 0
                 // CGNAT 100.64.0.0/10
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 0b0100_0000)
+                || (o[0] == 100 && (o[1] & 0b1100_0000) == 0b0100_0000)
+                // IETF protocol assignments 192.0.0.0/24 & TEST-NET-1 192.0.2.0/24
+                || (o[0] == 192 && o[1] == 0 && (o[2] == 0 || o[2] == 2))
+                // Benchmarking 198.18.0.0/15
+                || (o[0] == 198 && (o[1] & 0xfe) == 18)
+                // TEST-NET-2 198.51.100.0/24
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+                // TEST-NET-3 203.0.113.0/24
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+                // Reserved/Future 240.0.0.0/4
+                || o[0] >= 240
         }
         std::net::IpAddr::V6(v6) => {
-            v6.is_loopback()
+            let s = v6.segments();
+            if v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                // Unique local fc00::/7 & link-local fe80::/10
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
-                || v6.to_ipv4_mapped().is_some_and(|v4| is_private_or_local_ip(std::net::IpAddr::V4(v4)))
+                // Unique local fc00::/7, link-local fe80::/10, deprecated site-local fec0::/10
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0
+                // Discard-only 100::/64
+                || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
+                // Documentation 2001:db8::/32
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+                // Teredo 2001:0000::/32
+                || (s[0] == 0x2001 && s[1] == 0)
+                // Local-use NAT64 64:ff9b:1::/48
+                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 1)
+            {
+                return true;
+            }
+            // IPv4-mapped (::ffff:a.b.c.d) & deprecated IPv4-compatible (::a.b.c.d)
+            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
+                return is_private_or_local_ip(std::net::IpAddr::V4(v4));
+            }
+            // Well-known NAT64 64:ff9b::/96 (embedded IPv4 in low 32 bits)
+            if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0
+            {
+                let v4 = std::net::Ipv4Addr::new(
+                    (s[6] >> 8) as u8,
+                    (s[6] & 0xff) as u8,
+                    (s[7] >> 8) as u8,
+                    (s[7] & 0xff) as u8,
+                );
+                return is_private_or_local_ip(std::net::IpAddr::V4(v4));
+            }
+            // 6to4 2002::/16 (embedded IPv4 in bits 16..48)
+            if s[0] == 0x2002 {
+                let v4 = std::net::Ipv4Addr::new(
+                    (s[1] >> 8) as u8,
+                    (s[1] & 0xff) as u8,
+                    (s[2] >> 8) as u8,
+                    (s[2] & 0xff) as u8,
+                );
+                return is_private_or_local_ip(std::net::IpAddr::V4(v4));
+            }
+            false
         }
     }
 }
@@ -818,6 +898,118 @@ fn build_chat_body(
     Value::Object(obj)
 }
 
+#[cfg(feature = "web")]
+struct SafeWebDnsResolver;
+
+#[cfg(feature = "web")]
+impl reqwest::dns::Resolve for SafeWebDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let block_private = !allow_local_llm_in_web();
+            let addrs = tokio::task::spawn_blocking(move || {
+                (host.as_str(), 0)
+                    .to_socket_addrs()
+                    .map(|iter| iter.collect::<Vec<_>>())
+            })
+            .await
+            .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+                Box::new(std::io::Error::other(format!("域名解析调度异常: {e}")))
+            })?
+            .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+                Box::new(std::io::Error::other(format!("无法解析模型接口域名: {e}")))
+            })?;
+            if addrs.is_empty() {
+                let err: Box<dyn std::error::Error + Send + Sync> = Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "模型接口域名未解析到有效 IP 地址",
+                ));
+                return Err(err);
+            }
+            if block_private && addrs.iter().any(|a| is_private_or_local_ip(a.ip())) {
+                let err: Box<dyn std::error::Error + Send + Sync> = Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Web 模式下目标域名解析到了本机或内网地址，已拦截",
+                ));
+                return Err(err);
+            }
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+/// 为 LLM 请求构建禁用重定向的专用客户端；Web 模式下同时绑定防 DNS 重绑定解析器并禁用环境变量代理绕过。
+fn llm_http_client() -> Result<&'static reqwest::blocking::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            #[allow(unused_mut)]
+            let mut builder = reqwest::blocking::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .pool_max_idle_per_host(4)
+                .redirect(reqwest::redirect::Policy::none());
+            #[cfg(feature = "web")]
+            {
+                builder = builder.dns_resolver(std::sync::Arc::new(SafeWebDnsResolver));
+                if !allow_local_llm_in_web() {
+                    builder = builder.no_proxy();
+                }
+            }
+            builder
+                .build()
+                .map_err(|e| format!("创建模型 HTTP 客户端失败: {e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Web 模式下在发包前校验证书目标域名的 DNS 解析结果，拦截解析到私网/本机/云元数据 IP 的域名。
+fn validate_resolved_host(base: &str) -> Result<(), String> {
+    if !cfg!(feature = "web") || allow_local_llm_in_web() {
+        return Ok(());
+    }
+    let parsed = reqwest::Url::parse(base)
+        .map_err(|_| "DeepSeek Base URL 格式无效".to_string())?;
+    let Some(raw_host) = parsed.host_str().filter(|h| !h.is_empty()) else {
+        return Err("DeepSeek Base URL 缺少主机名".into());
+    };
+    let host = raw_host.trim_matches(['[', ']']);
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if is_private_or_local_ip(ip) {
+            return Err("Web 模式下禁止将 API 地址指向本机或内网地址".into());
+        }
+        return Ok(());
+    }
+    let addrs = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("无法解析模型接口域名: {e}"))?;
+    let mut saw_any = false;
+    for addr in addrs {
+        saw_any = true;
+        if is_private_or_local_ip(addr.ip()) {
+            return Err("Web 模式下目标域名解析到了本机或内网地址，已拦截".into());
+        }
+    }
+    if !saw_any {
+        return Err("模型接口域名未解析到有效 IP 地址".into());
+    }
+    Ok(())
+}
+
+fn sleep_cancelable(total: Duration, cancel: Option<&AtomicBool>) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < total {
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return true;
+        }
+        let remain = total.saturating_sub(start.elapsed());
+        std::thread::sleep(remain.min(Duration::from_millis(80)));
+    }
+    cancel.is_some_and(|c| c.load(Ordering::SeqCst))
+}
+
 pub(crate) fn chat_completion_json(
     base: &str,
     api_key: &str,
@@ -825,8 +1017,9 @@ pub(crate) fn chat_completion_json(
     system_content: &str,
     user_content: &str,
     timeout: Duration,
+    cancel: Option<&AtomicBool>,
 ) -> Result<String, String> {
-    chat_completion_inner(base, api_key, model, system_content, user_content, timeout, true)
+    chat_completion_inner(base, api_key, model, system_content, user_content, timeout, true, cancel)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -841,8 +1034,9 @@ fn chat_completion_stream(
     on_delta: &mut impl FnMut(&str),
 ) -> Result<String, String> {
     validate_base_url(base)?;
+    validate_resolved_host(base)?;
     let url = format!("{base}/chat/completions");
-    let client = http::client(true)?;
+    let client = llm_http_client()?;
     let mut attempt = 0u8;
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -863,23 +1057,24 @@ fn chat_completion_stream(
         let response = match send {
             Ok(resp) => resp,
             Err(err) if attempt < 2 && (err.is_timeout() || err.is_connect()) => {
-                if cancel.load(Ordering::SeqCst) {
+                if sleep_cancelable(Duration::from_millis(1200), Some(cancel)) {
                     return Err("已取消分析".into());
                 }
-                std::thread::sleep(Duration::from_millis(1200));
                 continue;
             }
             Err(err) => return Err(format!("请求模型接口失败: {}", err.without_url())),
         };
         let status = response.status();
+        if status.is_redirection() {
+            return Err(format!("模型接口返回了重定向（HTTP {}），已拒绝跟随", status.as_u16()));
+        }
         let retryable = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504);
         if retryable && attempt < 2 {
             let delay = retry_delay_from_headers(&response);
             drop(response);
-            if cancel.load(Ordering::SeqCst) {
+            if sleep_cancelable(delay, Some(cancel)) {
                 return Err("已取消分析".into());
             }
-            std::thread::sleep(delay);
             continue;
         }
         if !status.is_success() {
@@ -905,8 +1100,9 @@ fn chat_completion_stream(
             return Ok(content);
         }
 
-        let mut reader = BufReader::new(response);
-        let mut line = String::new();
+        let mut reader = BufReader::new(response.take(MAX_SSE_STREAM_BYTES + 1));
+        let mut raw_line = Vec::<u8>::with_capacity(512);
+        let mut total_read = 0u64;
         let mut full = String::with_capacity(2048);
         let mut saw_sse_line = false;
         let mut raw_fallback = String::new();
@@ -914,13 +1110,18 @@ fn chat_completion_stream(
             if cancel.load(Ordering::SeqCst) {
                 return Err("已取消分析".into());
             }
-            line.clear();
+            raw_line.clear();
             let n = reader
-                .read_line(&mut line)
+                .read_until(b'\n', &mut raw_line)
                 .map_err(|e| format!("读取流式响应失败: {e}"))?;
             if n == 0 {
                 break;
             }
+            total_read = total_read.saturating_add(n as u64);
+            if total_read > MAX_SSE_STREAM_BYTES || raw_line.len() > MAX_SSE_LINE_BYTES {
+                return Err("模型流式响应超过安全体积上限，已中止".into());
+            }
+            let line = String::from_utf8_lossy(&raw_line);
             let trimmed = line.trim();
             if trimmed.starts_with("data:") || trimmed.starts_with("event:") || trimmed.starts_with(':') {
                 saw_sse_line = true;
@@ -928,12 +1129,13 @@ fn chat_completion_stream(
                 raw_fallback.push_str(&line);
             }
             match parse_sse_line(&line) {
-                Ok(Some(delta)) => {
+                SseLine::Delta(delta) => {
                     full.push_str(&delta);
                     on_delta(&delta);
                 }
-                Ok(None) => {}
-                Err(()) => break,
+                SseLine::Ignore => {}
+                SseLine::Done => break,
+                SseLine::Error(msg) => return Err(format!("模型流式输出错误: {msg}")),
             }
         }
         if cancel.load(Ordering::SeqCst) {
@@ -954,6 +1156,7 @@ fn chat_completion_stream(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn chat_completion_inner(
     base: &str,
     api_key: &str,
@@ -962,12 +1165,20 @@ fn chat_completion_inner(
     user_content: &str,
     timeout: Duration,
     mut json_mode: bool,
+    cancel: Option<&AtomicBool>,
 ) -> Result<String, String> {
+    if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+        return Err("已取消分析".into());
+    }
     validate_base_url(base)?;
+    validate_resolved_host(base)?;
     let url = format!("{base}/chat/completions");
-    let client = http::client(true)?;
+    let client = llm_http_client()?;
     let mut attempt = 0u8;
     loop {
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return Err("已取消分析".into());
+        }
         attempt += 1;
         let body = build_chat_body(model, system_content, user_content, json_mode, false);
         let mut req = client
@@ -982,17 +1193,27 @@ fn chat_completion_inner(
         let response = match send {
             Ok(resp) => resp,
             Err(err) if attempt < 2 && (err.is_timeout() || err.is_connect()) => {
-                std::thread::sleep(Duration::from_millis(1200));
+                if sleep_cancelable(Duration::from_millis(1200), cancel) {
+                    return Err("已取消分析".into());
+                }
                 continue;
             }
             Err(err) => return Err(format!("请求模型接口失败: {}", err.without_url())),
         };
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return Err("已取消分析".into());
+        }
         let status = response.status();
+        if status.is_redirection() {
+            return Err(format!("模型接口返回了重定向（HTTP {}），已拒绝跟随", status.as_u16()));
+        }
         let retryable = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504);
         if retryable && attempt < 2 {
             let delay = retry_delay_from_headers(&response);
             drop(response);
-            std::thread::sleep(delay);
+            if sleep_cancelable(delay, cancel) {
+                return Err("已取消分析".into());
+            }
             continue;
         }
         let bytes = http::read_bounded(response)?;
@@ -1070,6 +1291,7 @@ pub fn test_connection(api_key: &str, base_url: &str, model: &str) -> Result<Str
         base_url.trim().trim_end_matches('/')
     };
     validate_base_url(base)?;
+    validate_resolved_host(base)?;
     let key = api_key.trim();
     if key.is_empty() && !is_loopback_base_url(base) {
         return Err("API Key 不能为空，请先填写 Key".into());
@@ -1081,7 +1303,7 @@ pub fn test_connection(api_key: &str, base_url: &str, model: &str) -> Result<Str
     };
     let start = std::time::Instant::now();
     let url = format!("{base}/chat/completions");
-    let client = http::client(true)?;
+    let client = llm_http_client()?;
     let max_tokens = if is_reasoning_model(m) { 64 } else { 8 };
     let body = json!({
         "model": m,
@@ -1102,6 +1324,9 @@ pub fn test_connection(api_key: &str, base_url: &str, model: &str) -> Result<Str
         .send()
         .map_err(|e| format!("连接模型接口失败: {}", e.without_url()))?;
     let status = response.status();
+    if status.is_redirection() {
+        return Err(format!("模型接口返回了重定向（HTTP {}），已拒绝跟随", status.as_u16()));
+    }
     let bytes = http::read_bounded(response)?;
     let text = String::from_utf8_lossy(&bytes);
     if !status.is_success() {
@@ -1238,16 +1463,50 @@ mod tests {
 
     #[test]
     fn parse_sse_line_handles_delta_comments_and_done() {
-        assert_eq!(parse_sse_line("\n"), Ok(None));
-        assert_eq!(parse_sse_line(": keep-alive\n"), Ok(None));
+        assert_eq!(parse_sse_line("\n"), SseLine::Ignore);
+        assert_eq!(parse_sse_line(": keep-alive\n"), SseLine::Ignore);
         assert_eq!(
             parse_sse_line("data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n"),
-            Ok(Some("你好".into()))
+            SseLine::Delta("你好".into())
         );
         assert_eq!(
             parse_sse_line("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"思考中\"}}]}\n"),
-            Ok(None)
+            SseLine::Ignore
         );
-        assert_eq!(parse_sse_line("data: [DONE]\n"), Err(()));
+        assert_eq!(
+            parse_sse_line("data: {\"error\":{\"message\":\"rate limit exceeded\"}}\n"),
+            SseLine::Error("rate limit exceeded".into())
+        );
+        assert_eq!(parse_sse_line("data: [DONE]\n"), SseLine::Done);
+    }
+
+    #[test]
+    fn private_ip_blocklist_covers_special_ipv4_and_ipv6_tunnels() {
+        let blocked = [
+            "0.1.2.3",
+            "127.0.0.1",
+            "100.64.0.1",
+            "169.254.169.254",
+            "192.0.2.1",
+            "198.18.0.1",
+            "240.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::127.0.0.1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::1",
+            "2002:7f00:0001::1",
+            "2001::1",
+            "fec0::1",
+            "100::1",
+        ];
+        for raw in blocked {
+            let ip: std::net::IpAddr = raw.parse().unwrap();
+            assert!(is_private_or_local_ip(ip), "expected blocked: {raw}");
+        }
+        for raw in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"] {
+            let ip: std::net::IpAddr = raw.parse().unwrap();
+            assert!(!is_private_or_local_ip(ip), "expected public: {raw}");
+        }
     }
 }

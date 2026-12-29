@@ -49,7 +49,15 @@ describe("filterPresets", () => {
   it("saves, reloads and sanitizes custom presets", () => {
     const custom = buildPresetFromState(
       "  我的打板策略  ",
-      { ...DEFAULT_FILTERS, minDays: 3, nearDayHigh: true, keyword: "ignored" },
+      {
+        ...DEFAULT_FILTERS,
+        minDays: 3,
+        nearDayHigh: true,
+        dailyPctDays: 3,
+        dailyPctMin: 1,
+        dailyPctMax: 5,
+        keyword: "ignored",
+      },
       { retailMax: -1, todayTurnoverMax: 10, avgPctMin: 5 },
       "custom-1",
     )
@@ -61,6 +69,9 @@ describe("filterPresets", () => {
     expect(loaded).toHaveLength(1)
     expect(loaded[0].id).toBe("custom-1")
     expect(loaded[0].filters.minDays).toBe(3)
+    expect(loaded[0].filters.dailyPctDays).toBe(3)
+    expect(loaded[0].filters.dailyPctMin).toBe(1)
+    expect(loaded[0].filters.dailyPctMax).toBe(5)
     expect(loaded[0].rule?.avgPctMin).toBe(5)
 
     localStorage.setItem(FILTER_PRESETS_KEY, "{bad json")

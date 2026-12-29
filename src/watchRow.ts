@@ -93,3 +93,55 @@ export function watchEntryToRow(entry: WatchEntry, quote?: WatchQuote | null): S
     涨停统计: quote?.limitStat || "",
   }
 }
+
+export type TriggeredWatchAlert = {
+  code: string
+  name: string
+  status: "hit-target" | "hit-stop"
+  price: number
+  threshold: number
+}
+
+/** 识别首次触发目标价/止损价的自选标的，并维护已提示集合以避免重复刷屏。 */
+export function detectNewWatchAlerts(
+  watchlist: WatchEntry[],
+  quotes: Record<string, WatchQuote | undefined>,
+  notified: Set<string>,
+): TriggeredWatchAlert[] {
+  const fresh: TriggeredWatchAlert[] = []
+  const activeKeys = new Set<string>()
+  for (const entry of watchlist) {
+    const quote = quotes[entry.code]
+    const status = watchAlertStatus(entry, quote)
+    if (!status || quote?.price == null) continue
+    const key = `${entry.code}:${status}`
+    activeKeys.add(key)
+    if (!notified.has(key)) {
+      notified.add(key)
+      fresh.push({
+        code: entry.code,
+        name: entry.name || quote.name || entry.code,
+        status,
+        price: quote.price,
+        threshold: status === "hit-target" ? (entry.targetPrice ?? quote.price) : (entry.stopPrice ?? quote.price),
+      })
+    }
+  }
+  for (const existing of [...notified]) {
+    if (!activeKeys.has(existing)) {
+      notified.delete(existing)
+    }
+  }
+  return fresh
+}
+
+export function formatAlertToastMessage(alerts: TriggeredWatchAlert[]): string {
+  if (alerts.length === 0) return ""
+  if (alerts.length === 1) {
+    const a = alerts[0]
+    const kind = a.status === "hit-target" ? "目标价" : "止损价"
+    return `到价提醒：${a.name}(${a.code}) 已触及${kind} ¥${a.threshold.toFixed(2)}（现价 ¥${a.price.toFixed(2)}）`
+  }
+  const first = alerts[0]
+  return `到价提醒：${first.name} 等 ${alerts.length} 只自选已触及目标/止损价，请前往自选池查看`
+}

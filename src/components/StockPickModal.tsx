@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
+import { useDialogFocus } from "../hooks/useDialogFocus"
+import { normalizeStockCode } from "../stock"
 import type { BoardKind, StockPickRequest, StockPickResult, StockRow } from "../types"
 import { resolveStockPickWatch, type ResolvedStockPickWatch } from "../stockPickWatch"
 import "./StockPickModal.css"
@@ -43,15 +45,7 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
     return () => window.clearInterval(id)
   }, [open, loading])
 
-  useEffect(() => {
-    if (!open) return
-    const previous = document.activeElement as HTMLElement | null
-    closeButton.current?.focus()
-    return () => {
-      if (previous?.isConnected) previous.focus()
-      else document.querySelector<HTMLButtonElement>(".nav-tool-btn.is-ai")?.focus()
-    }
-  }, [open])
+  useDialogFocus(open && source != null, panel, closeButton)
 
   const scene = result?.scene ?? source?.scene ?? "lxsz"
   const count = useMemo(
@@ -85,21 +79,11 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
         role="dialog"
         aria-modal="true"
         aria-labelledby="stock-pick-title"
-        onKeyDown={event => {
-          event.stopPropagation()
+        tabIndex={-1}
+        onKeyDown={(event) => {
           if (event.key === "Escape") {
+            event.stopPropagation()
             onClose()
-          }
-          if (event.key !== "Tab") return
-          const controls = [...(panel.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])]
-          const first = controls[0]
-          const last = controls[controls.length - 1]
-          if (event.shiftKey && document.activeElement === first) {
-            event.preventDefault()
-            last?.focus()
-          } else if (!event.shiftKey && document.activeElement === last) {
-            event.preventDefault()
-            first?.focus()
           }
         }}
       >
@@ -145,7 +129,12 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
                 {resolvedPicks.map(({ pick, resolved }, index) => {
                   const added = resolved.ok && (isWatched?.(resolved.code) ?? false)
                   const identity = resolved.ok ? `${resolved.name} ${resolved.code} ${resolved.marketLabel}` : ""
-                  const sourceRow = source.rows.find((row) => (row["股票代码"] || "").trim() === pick.code) ?? null
+                  const pickCodeNorm = normalizeStockCode(pick.code) || pick.code.trim()
+                  const sourceRow =
+                    source.rows.find(
+                      (row) => (normalizeStockCode(row["股票代码"]) || (row["股票代码"] || "").trim()) === pickCodeNorm,
+                    ) ?? null
+                  const hasAnalyzeFacts = sourceRow != null && Object.keys(sourceRow).length > 2
                   return (
                     <article className="stock-pick-card" key={`${pick.code}-${index}`}>
                       <div className="stock-pick-card-heading">
@@ -177,7 +166,7 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
                         </div>
                         <div className="stock-pick-side">
                           <div className="stock-pick-score"><strong>{pick.score}</strong><span>相对评分</span></div>
-                          {onAnalyzeStock && sourceRow ? (
+                          {onAnalyzeStock && sourceRow && hasAnalyzeFacts ? (
                             <button
                               type="button"
                               className="btn stock-pick-watch"

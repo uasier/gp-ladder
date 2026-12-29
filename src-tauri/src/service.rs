@@ -70,22 +70,61 @@ pub fn export_snapshot_to_path(
     export::write_snapshot_file(&snap, dest, format)
 }
 
+fn normalize_base_for_compare(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        deepseek::DEFAULT_BASE_URL.trim_end_matches('/').to_ascii_lowercase()
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
 pub fn test_deepseek_with_defaults(
     cfg: &AppSettings,
     api_key: String,
     base_url: Option<String>,
     model: Option<String>,
 ) -> Result<String, String> {
-    let effective_key = if api_key.trim().is_empty() {
-        cfg.deepseek_api_key.clone()
-    } else {
-        api_key
-    };
     let effective_base = base_url
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| cfg.deepseek_base_url.clone());
+    let effective_key = if api_key.trim().is_empty() {
+        let same_base = normalize_base_for_compare(&effective_base)
+            == normalize_base_for_compare(&cfg.deepseek_base_url);
+        if same_base {
+            cfg.deepseek_api_key.clone()
+        } else if deepseek::is_loopback_base_url(&effective_base) {
+            String::new()
+        } else {
+            return Err("测试与当前已保存不同的接口地址时，请显式填写对应的 API Key".into());
+        }
+    } else {
+        api_key
+    };
     let effective_model = model
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| cfg.deepseek_model.clone());
     deepseek::test_connection(&effective_key, &effective_base, &effective_model)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_reusing_stored_api_key_against_different_base_url() {
+        let cfg = AppSettings {
+            deepseek_api_key: "sk-saved-secret".into(),
+            deepseek_base_url: "https://api.deepseek.com".into(),
+            ..Default::default()
+        };
+        let err = test_deepseek_with_defaults(
+            &cfg,
+            String::new(),
+            Some("https://attacker.example/v1".into()),
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("显式填写对应的 API Key"));
+    }
 }

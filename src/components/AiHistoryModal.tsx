@@ -332,7 +332,7 @@ export function AiHistoryModal({
           <div className="ai-history-body">
             {pickRecords.length === 0 ? (
               <div className="empty-inline">
-                尚无 AI 选股档案。在工具箱点击「AI 快速选股」后会自动归档在此。
+                尚无 AI 选股档案。在顶部命令栏点击「AI 选股」后会自动归档在此。
               </div>
             ) : (
               <ul className="ai-history-list">

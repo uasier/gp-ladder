@@ -74,6 +74,7 @@ struct RefreshInner {
     cancel: Arc<AtomicBool>,
     snapshot: RefreshSnapshot,
     worker: Option<JoinHandle<()>>,
+    retired_workers: Vec<JoinHandle<()>>,
 }
 
 pub struct RefreshState {
@@ -88,6 +89,7 @@ impl RefreshState {
                 cancel: Arc::new(AtomicBool::new(false)),
                 snapshot: RefreshSnapshot::default(),
                 worker: None,
+                retired_workers: Vec::new(),
             }),
             snap_cache: Mutex::new(HashMap::new()),
         }
@@ -154,12 +156,16 @@ impl RefreshState {
 
     pub fn cancel_and_join(&self, timeout: Duration) {
         let _ = cancel_refresh(self, None);
-        let handle = {
+        let handles = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            g.worker.take()
+            let mut list = std::mem::take(&mut g.retired_workers);
+            if let Some(h) = g.worker.take() {
+                list.push(h);
+            }
+            list
         };
-        if let Some(handle) = handle {
-            let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + timeout;
+        for handle in handles {
             while !handle.is_finished() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(50));
             }
@@ -255,8 +261,16 @@ pub fn start_refresh(
         }) {
         Ok(handle) => {
             let mut g = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.retired_workers.retain(|h| !h.is_finished());
+            if let Some(prev) = g.worker.take() {
+                if !prev.is_finished() {
+                    g.retired_workers.push(prev);
+                }
+            }
             if g.snapshot.session_id == session_id {
                 g.worker = Some(handle);
+            } else if !handle.is_finished() {
+                g.retired_workers.push(handle);
             }
             Ok(())
         }
@@ -343,7 +357,9 @@ fn run_refresh(
     let emit_event = |phase: &str, progress: &str, error: Option<String>| {
         let updated = {
             let mut g = state.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if g.snapshot.session_id == session_id {
+            let still_active = g.snapshot.session_id == session_id && g.snapshot.phase == "running";
+            let blocked_by_cancel = matches!(phase, "running" | "done") && cancel.load(Ordering::SeqCst);
+            if still_active && !blocked_by_cancel {
                 g.snapshot.phase = phase.into();
                 g.snapshot.progress = progress.into();
                 g.snapshot.error = error.clone();

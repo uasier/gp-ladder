@@ -230,9 +230,10 @@ pub fn apply_pool_overlay(rows: &mut [StockRow], pool: &[Value]) -> usize {
     matched
 }
 
-/// 为当日涨停天梯补齐封板资金、首封/末封时间、炸板次数与流通市值；抓取失败时优雅降级保留本机数据。
+/// 为当日涨停天梯补齐封板资金、首封/末封时间、炸板次数与流通市值；优先按本机连板计算所用的精确交易日匹配，抓取失败时优雅降级保留本机数据。
 pub fn overlay_pool_metadata(
     rows: &mut [StockRow],
+    target_date: Option<&str>,
     cancel: Option<&AtomicBool>,
     on_progress: impl Fn(&str),
 ) {
@@ -240,8 +241,32 @@ pub fn overlay_pool_metadata(
         return;
     }
     on_progress("正在补充涨停池封板与流通市值数据…");
+    if let Some(raw) = target_date.map(str::trim).filter(|s| !s.is_empty()) {
+        let stamp: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+        if stamp.len() == 8 {
+            match fetch_pool(&stamp, cancel) {
+                Ok(pool) if !pool.is_empty() => {
+                    let matched = apply_pool_overlay(rows, &pool);
+                    crate::applog::info(
+                        "zt",
+                        format!("已叠加 {stamp} 涨停池封板元信息：{matched}/{} 只", rows.len()),
+                    );
+                }
+                Ok(_) => {
+                    crate::applog::info("zt", format!("{stamp} 涨停池暂未公布，保留本机连板结果"));
+                }
+                Err(err) => {
+                    crate::applog::warn(
+                        "zt",
+                        format!("补充 {stamp} 涨停池封板信息失败（已保留本机连板结果）: {err}"),
+                    );
+                }
+            }
+            return;
+        }
+    }
     let mut date = shanghai_today();
-    for offset in 0..7 {
+    for offset in 0..14 {
         if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
             return;
         }

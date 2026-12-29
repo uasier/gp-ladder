@@ -437,7 +437,18 @@ fn fetch_live_rest(
             map.len()
         ));
     }
-    assemble(date, "eastmoney-live", map)
+    let assembled = assemble(date, "eastmoney-live", map)?;
+    // 盘前集合竞价期间（09:15–09:24）大多数股票尚无有效成交价，避免将仅含零星报价的快照写入全市场行情库。
+    const MIN_FULL_MARKET_QUOTES: usize = 3_000;
+    if assembled.rows.len() < MIN_FULL_MARKET_QUOTES
+        || assembled.rows.len().saturating_mul(100) < (total as usize).saturating_mul(70)
+    {
+        return Err(format!(
+            "东方财富有效报价不足（有效 {} / 总计 {total}），可能尚未开盘",
+            assembled.rows.len()
+        ));
+    }
+    Ok(assembled)
 }
 
 fn fetch_historical(
@@ -533,13 +544,23 @@ fn fetch_historical(
             )
         });
     }
+    const MIN_FULL_MARKET_QUOTES: usize = 3_000;
+    let priced_count = map
+        .values()
+        .filter(|row| row.close.is_some() || row.open.is_some())
+        .count();
     let has_eastmoney = has_valuation || has_flow;
-    let source = match (used_szse, has_eastmoney) {
-        (true, true) => "eastmoney+szse",
-        (true, false) => "szse",
-        (false, _) => "eastmoney",
+    let complete = errors.is_empty()
+        && has_valuation
+        && has_flow
+        && (!with_exchange || used_szse)
+        && priced_count >= MIN_FULL_MARKET_QUOTES;
+    let source = match (used_szse, has_eastmoney, complete) {
+        (true, true, true) => "eastmoney+szse",
+        (false, true, true) => "eastmoney",
+        (true, false, _) => "szse-partial",
+        _ => "eastmoney-partial",
     };
-    let complete = errors.is_empty() && has_valuation && has_flow && (!with_exchange || used_szse);
     Ok((assemble(date, source, map)?, complete))
 }
 
@@ -1031,7 +1052,7 @@ fn fetch_szse_catalog(
         return Err("已取消".into());
     }
     let first = fetch_szse_page(catalog, date, 1, cancel)?;
-    if first.rows.is_empty() {
+    if first.raw_count == 0 {
         return Ok(Vec::new());
     }
     let page_count = first.page_count.max(1);
@@ -1060,7 +1081,7 @@ fn fetch_szse_catalog(
                     break;
                 };
                 let res = match fetch_szse_page(catalog, date, page, cancel) {
-                    Ok(p) if !p.rows.is_empty() => Ok(p),
+                    Ok(p) if p.raw_count > 0 => Ok(p),
                     Err(err) if err == "已取消" => Err(err),
                     _ => {
                         if is_cancelled(cancel) {
@@ -1072,7 +1093,7 @@ fn fetch_szse_catalog(
                     }
                 };
                 match res {
-                    Ok(page_rows) if page_rows.rows.is_empty() => {
+                    Ok(page_rows) if page_rows.raw_count == 0 => {
                         if let Ok(mut errs) = errors.lock() {
                             errs.push(format!("深交所行情第 {page} 页为空"));
                         }
@@ -1081,8 +1102,10 @@ fn fetch_szse_catalog(
                         }
                     }
                     Ok(page_rows) => {
-                        if let Ok(mut guard) = extra.lock() {
-                            guard.push(page_rows.rows);
+                        if !page_rows.rows.is_empty() {
+                            if let Ok(mut guard) = extra.lock() {
+                                guard.push(page_rows.rows);
+                            }
                         }
                     }
                     Err(err) => {
@@ -1114,6 +1137,7 @@ fn fetch_szse_catalog(
 
 struct SzsePage {
     page_count: u32,
+    raw_count: usize,
     rows: Vec<DailyQuote>,
 }
 
@@ -1167,10 +1191,15 @@ fn parse_szse_payload(payload: &Value, date: &str) -> Result<SzsePage, String> {
         .ok_or_else(|| "深交所行情返回无法解析".to_string())?;
     let page_count = json_u32(page.pointer("/metadata/pagecount"));
     let data = page.get("data").and_then(Value::as_array);
+    let raw_count = data.map(Vec::len).unwrap_or(0);
     let rows = data
         .map(|items| items.iter().filter_map(|item| quote_from_szse(item, date)).collect())
         .unwrap_or_default();
-    Ok(SzsePage { page_count, rows })
+    Ok(SzsePage {
+        page_count,
+        raw_count,
+        rows,
+    })
 }
 
 fn quote_from_szse(item: &Value, date: &str) -> Option<DailyQuote> {
@@ -1429,5 +1458,20 @@ mod tests {
         assert!(quote_date.is_some());
         assert_ne!(quote_date.as_deref(), Some("1990-01-01"));
         assert!(quote_date_of(&[json!({"f124": "-"})]).is_none());
+    }
+
+    #[test]
+    fn szse_b_share_only_page_keeps_raw_count_without_empty_abort() {
+        let payload = json!([{
+            "metadata": { "pagecount": 5 },
+            "data": [
+                { "jyrq": "2026-11-10", "zqdm": "200002", "zqjc": "万科B", "ss": "5.10" },
+                { "jyrq": "2026-11-10", "zqdm": "200011", "zqjc": "深物业B", "ss": "4.20" }
+            ]
+        }]);
+        let parsed = parse_szse_payload(&payload, "2026-11-10").unwrap();
+        assert_eq!(parsed.page_count, 5);
+        assert_eq!(parsed.raw_count, 2);
+        assert!(parsed.rows.is_empty());
     }
 }

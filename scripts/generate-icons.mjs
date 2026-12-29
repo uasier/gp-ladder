@@ -7,7 +7,7 @@
  *   - public/{favicon.png, app-icon.png, apple-touch-icon.png}
  */
 import { spawnSync } from "node:child_process"
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -33,9 +33,18 @@ if (!chrome) {
 
 function run(cmd, args, opts = {}) {
   const res = spawnSync(cmd, args, { cwd: root, stdio: "inherit", ...opts })
+  if (res.error) {
+    console.error(`执行 ${cmd} 失败: ${res.error.message}`)
+    process.exit(1)
+  }
   if (res.status !== 0) {
     process.exit(res.status ?? 1)
   }
+}
+
+if (process.platform !== "darwin") {
+  console.error("scripts/generate-icons.mjs 当前依赖 macOS 内置 sips 缩放工具，请在 macOS 上执行。")
+  process.exit(1)
 }
 
 function renderHtmlToPng(htmlFile, outPng, size, transparent = false) {
@@ -157,10 +166,9 @@ try {
   }
 
   // 7. 更新 Android Adaptive Icon 背景色为 #0F1522 并生成各密度清晰前景图（同步到 icons/android 与 gen/android）
-  const androidResTargets = [
-    join(iconsDir, "android"),
-    join(root, "src-tauri/gen/android/app/src/main/res"),
-  ].filter((dir) => existsSync(dir))
+  const genAndroidRes = join(root, "src-tauri/gen/android/app/src/main/res")
+  const iconsAndroidRes = join(iconsDir, "android")
+  const androidResTargets = [iconsAndroidRes, genAndroidRes].filter((dir) => existsSync(dir))
   const androidForegroundSizes = [
     ["mipmap-mdpi", 108],
     ["mipmap-hdpi", 162],
@@ -183,11 +191,30 @@ try {
       run("sips", ["-z", String(px), String(px), fgPng, "--out", dest], { stdio: "pipe" })
     }
   }
+  // 将 gen/android 里由 tauri icon 生成的最新 ic_launcher(.png/_round.png) 与 anydpi XML 同步回 icons/android，消除旧图标残留
+  if (existsSync(genAndroidRes) && existsSync(iconsAndroidRes)) {
+    for (const [folder] of androidForegroundSizes) {
+      for (const file of ["ic_launcher.png", "ic_launcher_round.png"]) {
+        const src = join(genAndroidRes, folder, file)
+        const dst = join(iconsAndroidRes, folder, file)
+        if (existsSync(src) && existsSync(join(iconsAndroidRes, folder))) {
+          copyFileSync(src, dst)
+        }
+      }
+    }
+    const anydpiSrc = join(genAndroidRes, "mipmap-anydpi-v26/ic_launcher.xml")
+    if (existsSync(anydpiSrc)) {
+      mkdirSync(join(iconsAndroidRes, "mipmap-anydpi-v26"), { recursive: true })
+      copyFileSync(anydpiSrc, join(iconsAndroidRes, "mipmap-anydpi-v26/ic_launcher.xml"))
+    }
+  }
 
   // 8. 生成 Web / PWA 图标（public/）
   run("sips", ["-z", "32", "32", favicon256, "--out", faviconPng], { stdio: "pipe" })
   run("sips", ["-z", "128", "128", masterPng, "--out", join(publicDir, "app-icon.png")], { stdio: "pipe" })
   run("sips", ["-z", "180", "180", masterPng, "--out", join(publicDir, "apple-touch-icon.png")], { stdio: "pipe" })
+  run("sips", ["-z", "192", "192", masterPng, "--out", join(publicDir, "icon-192.png")], { stdio: "pipe" })
+  run("sips", ["-z", "512", "512", masterPng, "--out", join(publicDir, "icon-512.png")], { stdio: "pipe" })
 
   // 9. 清理历史遗留的 .DS_Store
   rmSync(join(iconsDir, ".DS_Store"), { force: true })

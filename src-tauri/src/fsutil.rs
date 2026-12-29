@@ -27,17 +27,27 @@ pub fn replace_file(tmp: &Path, dest: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        match fs::rename(tmp, dest) {
-            Ok(()) => Ok(()),
-            Err(err) => {
-                if dest.exists() {
-                    fs::remove_file(dest)?;
-                    fs::rename(tmp, dest)
-                } else {
-                    Err(err)
+        // Windows 上 fs::rename 底层调用 MoveFileExW(MOVEFILE_REPLACE_EXISTING) 本身即支持覆盖。
+        // 切勿先 remove_file(dest) 再重命名，否则杀软锁文件或中途崩溃会导致原配置/自选永久丢失；
+        // 对瞬时共享锁做短退避重试即可。
+        let mut last_err = None;
+        for attempt in 0..6u64 {
+            match fs::rename(tmp, dest) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    let retryable = err.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(err.raw_os_error(), Some(5 | 32 | 33));
+                    last_err = Some(err);
+                    if !retryable || attempt == 5 {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
                 }
             }
         }
+        Err(last_err.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::Other, "replace_file failed")
+        }))
     }
 }
 

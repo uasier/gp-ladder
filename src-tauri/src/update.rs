@@ -459,13 +459,30 @@ pub fn check_update(force: bool) -> Result<UpdateCheck, String> {
     Ok(info)
 }
 
-pub fn is_allowed_release_host(host: &str) -> bool {
-    let h = host.to_ascii_lowercase();
+fn github_path_matches_repo(path: &str) -> bool {
+    let repo = github_repo().to_ascii_lowercase();
+    let path_lower = path.to_ascii_lowercase();
+    let prefix = format!("/{repo}");
+    path_lower == prefix || path_lower.starts_with(&format!("{prefix}/"))
+}
+
+#[cfg_attr(
+    any(not(feature = "desktop"), target_os = "android", target_os = "ios"),
+    allow(dead_code)
+)]
+fn is_allowed_download_redirect_url(url: &reqwest::Url) -> bool {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("github.com") {
+        return github_path_matches_repo(url.path());
+    }
     matches!(
-        h.as_str(),
-        "github.com"
-            | "uasier.github.io"
-            | "objects.githubusercontent.com"
+        host.to_ascii_lowercase().as_str(),
+        "objects.githubusercontent.com"
             | "release-assets.githubusercontent.com"
             | "github-releases.githubusercontent.com"
     )
@@ -486,10 +503,20 @@ pub fn validate_release_url(url: &str) -> Result<String, String> {
     let host = parsed
         .host_str()
         .ok_or_else(|| "链接缺少主机名".to_string())?;
-    if !is_allowed_release_host(host) {
-        return Err("仅允许打开官方 GitHub 或官网发布页链接".into());
+    if host.eq_ignore_ascii_case("github.com") {
+        if !github_path_matches_repo(parsed.path()) {
+            return Err("仅允许打开本项目官方仓库的发布页与安装包链接".into());
+        }
+        return Ok(trimmed.to_string());
     }
-    Ok(trimmed.to_string())
+    if host.eq_ignore_ascii_case("uasier.github.io") {
+        let path_lower = parsed.path().to_ascii_lowercase();
+        if path_lower == "/gp-ladder" || path_lower.starts_with("/gp-ladder/") {
+            return Ok(trimmed.to_string());
+        }
+        return Err("仅允许打开本项目官方发布页链接".into());
+    }
+    Err("仅允许打开官方 GitHub 或官网发布页链接".into())
 }
 
 #[cfg_attr(
@@ -670,13 +697,21 @@ impl Sha256 {
 }
 
 #[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
+static DOWNLOAD_IN_PROGRESS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
 fn prune_old_installers(dir: &Path, keep: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path != keep && path.is_file() {
+        let is_part = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.ends_with(".part"));
+        if path != keep && path.is_file() && !is_part {
             let _ = fs::remove_file(path);
         }
     }
@@ -694,9 +729,7 @@ fn download_file(url: &str, dest: &Path, expected_digest: Option<&str>) -> Resul
         if attempt.previous().len() >= 10 {
             return attempt.error("下载重定向次数过多");
         }
-        let target = attempt.url();
-        let allowed_host = target.host_str().is_some_and(is_allowed_release_host);
-        if target.scheme() != "https" || !allowed_host {
+        if !is_allowed_download_redirect_url(attempt.url()) {
             return attempt.error("下载重定向到非受信地址");
         }
         attempt.follow()
@@ -704,6 +737,8 @@ fn download_file(url: &str, dest: &Path, expected_digest: Option<&str>) -> Resul
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(180))
+        .no_gzip()
+        .no_deflate()
         .redirect(policy)
         .user_agent(&ua)
         .build()
@@ -799,6 +834,19 @@ fn download_file(url: &str, dest: &Path, expected_digest: Option<&str>) -> Resul
 /// 下载当前平台安装包到应用私有缓存目录，校验 SHA-256 后交由桌面端 opener 安全打开。
 #[cfg(all(feature = "desktop", not(any(target_os = "android", target_os = "ios"))))]
 pub fn download_update_in(cache_dir: &Path) -> Result<UpdateDownload, String> {
+    if DOWNLOAD_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("正在下载安装包，请稍候".into());
+    }
+    struct DownloadGuard;
+    impl Drop for DownloadGuard {
+        fn drop(&mut self) {
+            DOWNLOAD_IN_PROGRESS.store(false, Ordering::Release);
+        }
+    }
+    let _guard = DownloadGuard;
     let info = check_update(true)?;
     if !info.available {
         return Err("当前已是最新版本".into());
@@ -811,16 +859,24 @@ pub fn download_update_in(cache_dir: &Path) -> Result<UpdateDownload, String> {
         }
         return Err("GitHub Release 中没有适合当前系统的安装包".into());
     }
+    if info.asset_digest.trim().is_empty() {
+        crate::applog::warn(
+            "update",
+            format!("Release 资产 {} 缺少 SHA-256 摘要，改为打开官方发布页手动下载", info.asset_name),
+        );
+        if !info.html_url.trim().is_empty() {
+            return Ok(UpdateDownload::ReleaseUrl(validate_release_url(
+                &info.html_url,
+            )?));
+        }
+        return Err("安装包缺少 SHA-256 校验摘要，出于安全考虑已取消自动下载".into());
+    }
     let name = safe_file_name(&info.asset_name)?;
     let dest: PathBuf = cache_dir.join("updates").join(&name);
-    let expected = if info.asset_digest.is_empty() {
-        None
-    } else {
-        Some(info.asset_digest.as_str())
-    };
+    let expected = Some(info.asset_digest.as_str());
     crate::applog::info("update", format!("开始下载 {name}"));
     download_file(&info.asset_url, &dest, expected)?;
-    crate::applog::info("update", format!("安装包已下载并完成校验 {}", dest.display()));
+    crate::applog::info("update", format!("安装包已下载并完成 SHA-256 校验 {}", dest.display()));
     Ok(UpdateDownload::LocalFile(dest))
 }
 
@@ -1012,8 +1068,16 @@ mod tests {
         assert!(safe_file_name("pkg|bad.dmg").is_err());
 
         assert!(validate_release_url("https://github.com/uasier/gp-ladder/releases/download/v0.2.12/a.dmg").is_ok());
-        assert!(validate_release_url("https://objects.githubusercontent.com/github-production-release-asset/a.dmg").is_ok());
+        assert!(validate_release_url("https://github.com/evil-owner/other-repo/releases/download/v1.0.0/a.dmg").is_err());
+        assert!(validate_release_url("https://objects.githubusercontent.com/github-production-release-asset/a.dmg").is_err());
+        assert!(is_allowed_download_redirect_url(
+            &reqwest::Url::parse("https://objects.githubusercontent.com/github-production-release-asset/a.dmg").unwrap()
+        ));
+        assert!(!is_allowed_download_redirect_url(
+            &reqwest::Url::parse("https://github.com/evil-owner/other-repo/releases/download/v1.0.0/a.dmg").unwrap()
+        ));
         assert!(validate_release_url("https://uasier.github.io/gp-ladder/").is_ok());
+        assert!(validate_release_url("https://uasier.github.io/other-site/").is_err());
         assert!(validate_release_url("https://gp.uasier.com/downloads/v0.2.12/a.dmg").is_err());
         assert!(validate_release_url("https://raw.githubusercontent.com/evil/a.dmg").is_err());
         assert!(validate_release_url("http://github.com/uasier/gp-ladder/releases/download/v0.2.12/a.dmg").is_err());

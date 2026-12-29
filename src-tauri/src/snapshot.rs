@@ -53,6 +53,7 @@ fn intern_field_key(key: &str) -> Cow<'static, str> {
         "实体涨幅" => Cow::Borrowed("实体涨幅"),
         "昨日连板" => Cow::Borrowed("昨日连板"),
         "昨日封板" => Cow::Borrowed("昨日封板"),
+        "近日涨幅" => Cow::Borrowed("近日涨幅"),
         other => Cow::Owned(other.to_owned()),
     }
 }

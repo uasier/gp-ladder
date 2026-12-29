@@ -1,5 +1,10 @@
-import type { AiAnalyzeRecord, AiPickRecord } from "./aiHistory"
-import type { FilterPreset } from "./filterPresets"
+import {
+  sanitizeAnalyzeRecord,
+  sanitizePickRecord,
+  type AiAnalyzeRecord,
+  type AiPickRecord,
+} from "./aiHistory"
+import { sanitizeFilterPatch, sanitizeRule, type FilterPreset } from "./filterPresets"
 import type { SettingsPatch, SettingsView } from "./types"
 import {
   isValidDate,
@@ -12,10 +17,13 @@ import {
   WATCH_REASON_MAX,
   type WatchEntry,
   type WatchInput,
-  type WatchQuote,
   type WatchSource,
 } from "./watchlist"
-import { watchAlertStatus } from "./watchRow"
+export {
+  detectNewWatchAlerts,
+  formatAlertToastMessage,
+  type TriggeredWatchAlert,
+} from "./watchRow"
 
 export const BACKUP_FORMAT = "gp-ladder-backup"
 export const BACKUP_VERSION = 1
@@ -116,10 +124,14 @@ function sanitizeWatchItem(raw: unknown): WatchInput | null {
   if (!addedDate) return null
   const name = typeof r.name === "string" ? r.name.trim().slice(0, WATCH_NAME_MAX) : ""
   const industry = typeof r.industry === "string" ? r.industry.trim().slice(0, 32) : ""
-  const reason = typeof r.reason === "string" ? r.reason.trim().slice(0, WATCH_REASON_MAX) : ""
+  const rawReason = typeof r.reason === "string" ? r.reason.trim().slice(0, WATCH_REASON_MAX) : ""
+  const reason = rawReason || "备份恢复"
   const group = typeof r.group === "string" ? r.group.trim().slice(0, WATCH_GROUP_MAX) : ""
   const targetPrice = sanitizeOptionalPrice(r.targetPrice)
-  const stopPrice = sanitizeOptionalPrice(r.stopPrice)
+  let stopPrice = sanitizeOptionalPrice(r.stopPrice)
+  if (targetPrice != null && stopPrice != null && stopPrice >= targetPrice) {
+    stopPrice = null
+  }
   return {
     code,
     name: name || code,
@@ -165,19 +177,21 @@ export function parseBackupPayload(rawText: string): GpLadderBackup {
   const customPresets: FilterPreset[] = []
   if (Array.isArray(obj.customPresets)) {
     const seenIds = new Set<string>()
+    const seenNames = new Set<string>()
     for (const item of obj.customPresets) {
-      if (!item || typeof item !== "object") continue
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue
       const p = item as Record<string, unknown>
       const id = typeof p.id === "string" ? p.id.trim() : ""
       const name = typeof p.name === "string" ? p.name.trim().slice(0, 24) : ""
-      if (!id || !name || seenIds.has(id)) continue
+      if (!id || !name || seenIds.has(id) || seenNames.has(name)) continue
       seenIds.add(id)
+      seenNames.add(name)
       customPresets.push({
         id,
         name,
         description: typeof p.description === "string" ? p.description.slice(0, 80) : undefined,
-        filters: p.filters && typeof p.filters === "object" ? (p.filters as FilterPreset["filters"]) : {},
-        rule: p.rule && typeof p.rule === "object" ? (p.rule as FilterPreset["rule"]) : undefined,
+        filters: sanitizeFilterPatch(p.filters),
+        rule: sanitizeRule(p.rule),
       })
       if (customPresets.length >= 24) break
     }
@@ -195,6 +209,19 @@ export function parseBackupPayload(rawText: string): GpLadderBackup {
     stockPickPrompt: strOrUndef(rawPrompts.stockPickPrompt),
   }
 
+  const aiAnalyzeHistory = Array.isArray(obj.aiAnalyzeHistory)
+    ? obj.aiAnalyzeHistory
+        .slice(0, 80)
+        .map(sanitizeAnalyzeRecord)
+        .filter((x): x is AiAnalyzeRecord => x != null)
+    : undefined
+  const aiPickHistory = Array.isArray(obj.aiPickHistory)
+    ? obj.aiPickHistory
+        .slice(0, 30)
+        .map(sanitizePickRecord)
+        .filter((x): x is AiPickRecord => x != null)
+    : undefined
+
   return {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
@@ -203,12 +230,8 @@ export function parseBackupPayload(rawText: string): GpLadderBackup {
     watchlist,
     customPresets,
     prompts,
-    aiAnalyzeHistory: Array.isArray(obj.aiAnalyzeHistory)
-      ? (obj.aiAnalyzeHistory.slice(0, 80) as AiAnalyzeRecord[])
-      : undefined,
-    aiPickHistory: Array.isArray(obj.aiPickHistory)
-      ? (obj.aiPickHistory.slice(0, 30) as AiPickRecord[])
-      : undefined,
+    aiAnalyzeHistory,
+    aiPickHistory,
   }
 }
 
@@ -253,57 +276,4 @@ export function chunkWatchInputs(items: WatchInput[], chunkSize = WATCH_BATCH_MA
     out.push(items.slice(i, i + size))
   }
   return out
-}
-
-export type TriggeredWatchAlert = {
-  code: string
-  name: string
-  status: "hit-target" | "hit-stop"
-  price: number
-  threshold: number
-}
-
-/** 识别首次触发目标价/止损价的自选标的，并维护已提示集合以避免重复刷屏。 */
-export function detectNewWatchAlerts(
-  watchlist: WatchEntry[],
-  quotes: Record<string, WatchQuote | undefined>,
-  notified: Set<string>,
-): TriggeredWatchAlert[] {
-  const fresh: TriggeredWatchAlert[] = []
-  const activeKeys = new Set<string>()
-  for (const entry of watchlist) {
-    const quote = quotes[entry.code]
-    const status = watchAlertStatus(entry, quote)
-    if (!status || quote?.price == null) continue
-    const key = `${entry.code}:${status}`
-    activeKeys.add(key)
-    if (!notified.has(key)) {
-      notified.add(key)
-      fresh.push({
-        code: entry.code,
-        name: entry.name || quote.name || entry.code,
-        status,
-        price: quote.price,
-        threshold: status === "hit-target" ? (entry.targetPrice ?? quote.price) : (entry.stopPrice ?? quote.price),
-      })
-    }
-  }
-  // 价格回落脱离触发区间后移出已提示集合，后续再次突破可重新提示
-  for (const existing of [...notified]) {
-    if (!activeKeys.has(existing)) {
-      notified.delete(existing)
-    }
-  }
-  return fresh
-}
-
-export function formatAlertToastMessage(alerts: TriggeredWatchAlert[]): string {
-  if (alerts.length === 0) return ""
-  if (alerts.length === 1) {
-    const a = alerts[0]
-    const kind = a.status === "hit-target" ? "目标价" : "止损价"
-    return `到价提醒：${a.name}(${a.code}) 已触及${kind} ¥${a.threshold.toFixed(2)}（现价 ¥${a.price.toFixed(2)}）`
-  }
-  const first = alerts[0]
-  return `到价提醒：${first.name} 等 ${alerts.length} 只自选已触及目标/止损价，请前往自选池查看`
 }

@@ -33,6 +33,7 @@ pub fn annotate_with_averages(rows: &mut [StockRow]) {
 
 pub fn enrich_output_rows(
     mut rows: Vec<StockRow>,
+    base_date: Option<&str>,
     cancel: Option<&AtomicBool>,
     on_progress: impl Fn(&str),
 ) -> Result<Vec<StockRow>, String> {
@@ -44,7 +45,7 @@ pub fn enrich_output_rows(
     if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
         return Err("已取消".into());
     }
-    quotes::annotate_with_live_quotes(&mut rows, cancel, on_progress)?;
+    quotes::annotate_with_live_quotes(&mut rows, base_date, cancel, on_progress)?;
     Ok(rows)
 }
 

@@ -82,6 +82,79 @@ describe("backup payload build & parse", () => {
     expect(() => parseBackupPayload('{"format":"gp-ladder-backup","version":99}')).toThrow(/版本/)
   })
 
+  it("sanitizes malformed customPresets and aiPickHistory to prevent runtime crashes", () => {
+    const raw = JSON.stringify({
+      format: "gp-ladder-backup",
+      version: 1,
+      exportedAt: "2026-12-29T00:00:00Z",
+      watchlist: [],
+      customPresets: [
+        {
+          id: "p1",
+          name: "畸形方案",
+          filters: { keyword: 123, todayPctMin: "bad", minDays: 3, excludeSt: true },
+          rule: { retailMax: -2, todayTurnoverMax: "bad", avgPctMin: 2 },
+        },
+        {
+          id: "p2",
+          name: "畸形方案",
+          filters: { minDays: 5 },
+        },
+      ],
+      prompts: {},
+      aiPickHistory: [
+        {
+          id: "bad-only-nulls",
+          result: { scene: "lxsz", picks: [null, "oops"] },
+        },
+        {
+          id: "mixed-valid",
+          result: {
+            scene: "zt",
+            candidateCount: 10,
+            picks: [null, { code: "000001.SZ", name: "平安银行", score: 88, reason: "强", risk: "高", watch: "量" }],
+          },
+        },
+      ],
+    })
+    const parsed = parseBackupPayload(raw)
+    expect(parsed.customPresets).toHaveLength(1)
+    expect("keyword" in parsed.customPresets[0].filters).toBe(false)
+    expect(parsed.customPresets[0].filters.minDays).toBe(3)
+    expect(parsed.customPresets[0].filters.todayPctMin).toBeNull()
+    expect(parsed.customPresets[0].rule).toBeUndefined()
+    expect(parsed.aiPickHistory).toHaveLength(1)
+    expect(parsed.aiPickHistory?.[0].id).toBe("mixed-valid")
+    expect(parsed.aiPickHistory?.[0].result.picks).toHaveLength(1)
+    expect(parsed.aiPickHistory?.[0].result.picks[0].code).toBe("000001")
+  })
+
+  it("normalizes empty watchlist reason and invalid stopPrice >= targetPrice", () => {
+    const raw = JSON.stringify({
+      format: "gp-ladder-backup",
+      version: 1,
+      exportedAt: "2026-12-29T00:00:00Z",
+      watchlist: [
+        {
+          code: "600519",
+          name: "贵州茅台",
+          addedDate: "2026-12-01",
+          addedPrice: 1500,
+          reason: "   ",
+          targetPrice: 1600,
+          stopPrice: 1650,
+        },
+      ],
+      customPresets: [],
+      prompts: {},
+    })
+    const parsed = parseBackupPayload(raw)
+    expect(parsed.watchlist).toHaveLength(1)
+    expect(parsed.watchlist[0].reason).toBe("备份恢复")
+    expect(parsed.watchlist[0].targetPrice).toBe(1600)
+    expect(parsed.watchlist[0].stopPrice).toBeNull()
+  })
+
   it("chunks large watchlists into batches of 50", () => {
     const items = Array.from({ length: 120 }, (_, i) => ({
       code: `60${String(i).padStart(4, "0")}`,

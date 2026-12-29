@@ -269,8 +269,12 @@ impl WatchlistStore {
     }
 
     pub fn batch_remove(&self, codes: &[String]) -> Result<WatchlistView, String> {
+        const MAX_BATCH_MUTATE: usize = 500;
         if codes.is_empty() {
             return Err("请至少选择一只股票".into());
+        }
+        if codes.len() > MAX_BATCH_MUTATE {
+            return Err(format!("单次最多批量移除 {MAX_BATCH_MUTATE} 只股票"));
         }
         let mut target = std::collections::HashSet::with_capacity(codes.len());
         for raw in codes {
@@ -293,8 +297,12 @@ impl WatchlistStore {
     }
 
     pub fn batch_update_group(&self, codes: &[String], group: &str) -> Result<WatchlistView, String> {
+        const MAX_BATCH_MUTATE: usize = 500;
         if codes.is_empty() {
             return Err("请至少选择一只股票".into());
+        }
+        if codes.len() > MAX_BATCH_MUTATE {
+            return Err(format!("单次最多批量修改 {MAX_BATCH_MUTATE} 只股票"));
         }
         let mut target = std::collections::HashSet::with_capacity(codes.len());
         for raw in codes {

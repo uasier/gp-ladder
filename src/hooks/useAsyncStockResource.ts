@@ -17,17 +17,20 @@ export function useAsyncStockResource<T>(
   fallbackError: string,
 ): { phase: AsyncResourcePhase<T>; retry: () => void } {
   const [attempt, setAttempt] = useState(0)
-  const [phase, setPhase] = useState<AsyncResourcePhase<T>>({ kind: "loading" })
+  const [state, setState] = useState<{ code: string; phase: AsyncResourcePhase<T> }>({
+    code,
+    phase: { kind: "loading" },
+  })
 
   useEffect(() => {
     let alive = true
-    setPhase({ kind: "loading" })
+    setState({ code, phase: { kind: "loading" } })
     void loader(code).then(
       (data) => {
-        if (alive) setPhase({ kind: "ok", data })
+        if (alive) setState({ code, phase: { kind: "ok", data } })
       },
       (err: unknown) => {
-        if (alive) setPhase({ kind: "error", message: errorMessage(err, fallbackError) })
+        if (alive) setState({ code, phase: { kind: "error", message: errorMessage(err, fallbackError) } })
       },
     )
     return () => {
@@ -40,5 +43,6 @@ export function useAsyncStockResource<T>(
     setAttempt((n) => n + 1)
   }, [code, clearCache])
 
+  const phase: AsyncResourcePhase<T> = state.code === code ? state.phase : { kind: "loading" }
   return { phase, retry }
 }

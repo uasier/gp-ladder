@@ -275,23 +275,6 @@ async fn probe_runtime(
     Ok(Json(settings::view(st.settings.get()?.as_ref())))
 }
 
-fn ensure_export_ext(dest: &std::path::Path, format: &str) -> Result<PathBuf, ApiError> {
-    let expected = match format.trim().to_ascii_lowercase().as_str() {
-        "csv" => "csv",
-        "json" => "json",
-        _ => "html",
-    };
-    let ext = dest
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    if ext.as_deref() == Some(expected) {
-        Ok(dest.to_path_buf())
-    } else {
-        Ok(dest.with_extension(expected))
-    }
-}
-
 async fn export_snapshot(
     State(st): State<AppState>,
     Json(body): Json<ExportRequest>,
@@ -301,10 +284,10 @@ async fn export_snapshot(
     let kind = BoardKind::parse(body.board.as_deref());
     let exports_dir = st.exports_dir.clone();
     let date = body.date.clone();
-    let dest = ensure_export_ext(
+    let dest = crate::export::ensure_export_ext(
         &crate::export::safe_web_export_path(&exports_dir, &body.path)?,
         &body.format,
-    )?;
+    );
     block_in(move || {
         let res = service::export_snapshot_to_path(
             refresh.as_ref(),
@@ -385,30 +368,54 @@ async fn analyze_stock(
     State(st): State<AppState>,
     Json(request): Json<deepseek::AnalyzeRequest>,
 ) -> Result<Json<deepseek::AnalyzeResult>, ApiError> {
-    let _permit = st
+    let permit = st
         .ai_slots
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiError::status(StatusCode::TOO_MANY_REQUESTS, "当前已有 AI 分析任务在运行，请稍候再试"))?;
     let cfg = st.settings.get()?;
-    block_in(move || deepseek::analyze_stock(&cfg, request))
-        .await
-        .map(Json)
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _drop_guard = CancelOnDropFlag(Arc::clone(&cancel));
+    let cancel_worker = Arc::clone(&cancel);
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        deepseek::analyze_stock_stream(&cfg, request, &cancel_worker, |_| {})
+    })
+    .await
+    .map_err(|e| ApiError::status(StatusCode::INTERNAL_SERVER_ERROR, format!("任务调度异常: {e}")))?
+    .map(Json)
+    .map_err(ApiError::bad)
+}
+
+struct CancelOnDropFlag(Arc<AtomicBool>);
+
+impl Drop for CancelOnDropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 async fn pick_stocks(
     State(st): State<AppState>,
     Json(request): Json<stock_pick::StockPickRequest>,
 ) -> Result<Json<stock_pick::StockPickResult>, ApiError> {
-    let _permit = st
+    let permit = st
         .ai_slots
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiError::status(StatusCode::TOO_MANY_REQUESTS, "当前已有 AI 选股任务在运行，请稍候再试"))?;
     let cfg = st.settings.get()?;
-    block_in(move || stock_pick::pick_stocks(&cfg, request))
-        .await
-        .map(Json)
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _drop_guard = CancelOnDropFlag(Arc::clone(&cancel));
+    let cancel_worker = Arc::clone(&cancel);
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        stock_pick::pick_stocks_cancelable(&cfg, request, &cancel_worker)
+    })
+    .await
+    .map_err(|e| ApiError::status(StatusCode::INTERNAL_SERVER_ERROR, format!("任务调度异常: {e}")))?
+    .map(Json)
+    .map_err(ApiError::bad)
 }
 
 #[derive(Deserialize, Default)]
@@ -658,16 +665,35 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn is_allowed_web_host(host_header: &str) -> bool {
-    let raw = host_header.trim().to_ascii_lowercase();
-    if raw.is_empty() {
-        return false;
+fn parse_host_authority(host_header: &str) -> Option<(String, Option<u16>)> {
+    let raw = host_header.trim();
+    if raw.is_empty() || raw.contains('@') || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
     }
-    // 去掉端口，兼容 IPv6 `[::1]:40300`
-    let bare = if let Some(rest) = raw.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        raw.split(':').next().unwrap_or("")
+    let auth: axum::http::uri::Authority = raw.parse().ok()?;
+    let host = auth.host().to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let port = auth.port_u16();
+    let canonical = match port {
+        Some(p) => format!("{host}:{p}"),
+        None => host.clone(),
+    };
+    if canonical != raw.to_ascii_lowercase() {
+        return None;
+    }
+    Some((host, port))
+}
+
+fn is_allowed_web_host(host_header: &str) -> bool {
+    let Some((host, port)) = parse_host_authority(host_header) else {
+        return false;
+    };
+    let bare = host.trim_matches(['[', ']']);
+    let canonical = match port {
+        Some(p) => format!("{host}:{p}"),
+        None => host.clone(),
     };
     if matches!(bare, "localhost" | "127.0.0.1" | "::1") {
         return true;
@@ -675,7 +701,7 @@ fn is_allowed_web_host(host_header: &str) -> bool {
     if let Ok(allowed) = std::env::var("GP_ALLOWED_HOSTS") {
         for entry in allowed.split(',') {
             let item = entry.trim().to_ascii_lowercase();
-            if item == "*" || item == raw || item == bare {
+            if item == "*" || item == canonical || item == host || item == bare {
                 return true;
             }
         }
@@ -706,16 +732,39 @@ fn check_web_token(req: &Request) -> bool {
     false
 }
 
+fn normalize_host_for_origin(host: &str, scheme: &str) -> String {
+    let Some((h, port)) = parse_host_authority(host) else {
+        return String::new();
+    };
+    let default_port = match scheme {
+        "http" => Some(80),
+        "https" => Some(443),
+        _ => None,
+    };
+    match port {
+        Some(p) if Some(p) != default_port => format!("{h}:{p}"),
+        _ => h,
+    }
+}
+
 async fn csrf_and_security_headers(req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
     let is_api = path.starts_with("/api/");
     let is_immutable_asset = path.starts_with("/assets/");
     if is_api {
-        if let Some(host) = req.headers().get(HOST).and_then(|v| v.to_str().ok()) {
-            if !is_allowed_web_host(host) {
-                return ApiError::status(StatusCode::FORBIDDEN, "禁止非受信任 Host 访问（如需远程访问请配置 GP_ALLOWED_HOSTS）")
-                    .into_response();
-            }
+        let Some(host) = req
+            .headers()
+            .get(HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+        else {
+            return ApiError::status(StatusCode::BAD_REQUEST, "请求缺少合法的 Host 头")
+                .into_response();
+        };
+        if !is_allowed_web_host(host) {
+            return ApiError::status(StatusCode::FORBIDDEN, "禁止非受信任 Host 访问（如需远程访问请配置 GP_ALLOWED_HOSTS）")
+                .into_response();
         }
         if path != "/api/health" && !check_web_token(&req) {
             return ApiError::status(StatusCode::UNAUTHORIZED, "未提供有效的访问令牌")
@@ -743,16 +792,26 @@ async fn csrf_and_security_headers(req: Request, next: Next) -> Response {
                 return ApiError::status(StatusCode::FORBIDDEN, "请求 Origin 格式不合法")
                     .into_response();
             };
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return ApiError::status(StatusCode::FORBIDDEN, "仅允许 HTTP/HTTPS 来源发起写请求")
+                    .into_response();
+            }
             let origin_authority = match (parsed.host_str(), parsed.port()) {
                 (Some(h), Some(p)) => format!("{h}:{p}"),
                 (Some(h), None) => h.to_string(),
                 _ => String::new(),
             };
-            if let Some(host) = req.headers().get(HOST).and_then(|v| v.to_str().ok()) {
-                if origin_authority.is_empty() || !origin_authority.eq_ignore_ascii_case(host) {
-                    return ApiError::status(StatusCode::FORBIDDEN, "请求来源与服务主机不一致")
-                        .into_response();
-                }
+            let host = req
+                .headers()
+                .get(HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let normalized_host = normalize_host_for_origin(host, parsed.scheme());
+            if origin_authority.is_empty()
+                || !origin_authority.eq_ignore_ascii_case(&normalized_host)
+            {
+                return ApiError::status(StatusCode::FORBIDDEN, "请求来源与服务主机不一致")
+                    .into_response();
             }
         }
     }
@@ -768,12 +827,16 @@ async fn csrf_and_security_headers(req: Request, next: Next) -> Response {
     headers.insert(
         CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; form-action 'none'; frame-ancestors 'self'; base-uri 'self'",
         ),
     );
+    let is_html = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html"));
     if is_api {
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    } else if is_immutable_asset && is_success {
+    } else if is_immutable_asset && is_success && !is_html {
         headers.insert(
             CACHE_CONTROL,
             HeaderValue::from_static("public, max-age=31536000, immutable"),
@@ -787,6 +850,16 @@ pub(crate) fn build_app(state: AppState, dist: &std::path::Path) -> Router {
 
     if dist.join("index.html").is_file() {
         let index = dist.join("index.html");
+        let assets_dir = dist.join("assets");
+        if assets_dir.is_dir() {
+            // /assets/* 缺失时严格返回 404，禁止回退 index.html 污染不可变缓存。
+            app = app.nest_service(
+                "/assets",
+                ServeDir::new(assets_dir)
+                    .precompressed_br()
+                    .precompressed_gzip(),
+            );
+        }
         let static_files = ServeDir::new(dist)
             .precompressed_br()
             .precompressed_gzip()
@@ -890,6 +963,7 @@ async fn shutdown_signal(refresh: Arc<RefreshState>) {
     applog::info("app", "收到停止信号，正在等待刷新任务收敛并优雅退出");
     let _ = tokio::task::spawn_blocking(move || {
         refresh.cancel_and_join(Duration::from_secs(5));
+        applog::flush();
     })
     .await;
 }
@@ -1023,7 +1097,28 @@ mod tests {
                 .send()
                 .map_err(|e| e.to_string())?;
             assert_eq!(settings_res.status().as_u16(), 200);
-            assert!(settings_res.headers().get("content-security-policy").is_some());
+            let csp = settings_res
+                .headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(csp.contains("script-src 'self';"));
+            assert!(!csp.contains("script-src 'self' 'unsafe-inline'"));
+            assert_eq!(normalize_host_for_origin("example.com:443", "https"), "example.com");
+            assert_eq!(normalize_host_for_origin("example.com:80", "http"), "example.com");
+            assert_eq!(normalize_host_for_origin("example.com:8443", "https"), "example.com:8443");
+            assert!(is_allowed_web_host("localhost:40300"));
+            assert!(is_allowed_web_host("[::1]:40300"));
+            assert!(!is_allowed_web_host("localhost:evil.com"));
+            assert!(!is_allowed_web_host("[::1]evil.com"));
+            assert!(!is_allowed_web_host("user@localhost:40300"));
+
+            let bad_origin_scheme = client
+                .post(format!("{base}/api/refresh/cancel"))
+                .header("Origin", "chrome-extension://localhost")
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(bad_origin_scheme.status().as_u16(), 403);
             let settings_json: Value = settings_res.json().map_err(|e| e.to_string())?;
             assert_eq!(settings_json["deepseekApiKey"].as_str(), Some(""));
 

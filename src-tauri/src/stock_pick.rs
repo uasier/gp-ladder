@@ -11,6 +11,7 @@ use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -276,20 +277,23 @@ fn parse_selection(text: &str, rows: &[StockRow]) -> Result<Selection, String> {
     Ok(result)
 }
 
-fn rank_all<F>(rows: Vec<StockRow>, rank: &F) -> Result<Selection, String>
+fn rank_all<F>(rows: Vec<StockRow>, cancel: Option<&AtomicBool>, rank: &F) -> Result<Selection, String>
 where
     F: Fn(&[StockRow]) -> Result<Selection, String> + Sync,
 {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
 
     let mut pool = rows;
     loop {
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return Err("已取消选股".into());
+        }
         let groups = batches(&pool);
         if groups.len() == 1 {
             return rank(&groups[0]);
         }
-        // 动态 3 并发工作池（消除 chunks(3) 队头阻塞，并在首个分组失败时快速中止未开始分组）。
+        // 动态 3 并发工作池（消除 chunks(3) 队头阻塞，并在首个分组失败或收到取消信号时快速中止未开始分组）。
         let cursor = AtomicUsize::new(0);
         let aborted = AtomicBool::new(false);
         let results: Mutex<Vec<Option<Result<Selection, String>>>> =
@@ -298,7 +302,9 @@ where
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| loop {
-                    if aborted.load(Ordering::Acquire) {
+                    if aborted.load(Ordering::Acquire)
+                        || cancel.is_some_and(|c| c.load(Ordering::SeqCst))
+                    {
                         break;
                     }
                     let idx = cursor.fetch_add(1, Ordering::Relaxed);
@@ -313,6 +319,9 @@ where
                 });
             }
         });
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return Err("已取消选股".into());
+        }
         let ordered = results.into_inner().unwrap_or_else(|e| e.into_inner());
         let mut shortlist = Vec::new();
         for (group, slot) in groups.iter().zip(ordered) {
@@ -335,10 +344,14 @@ where
     }
 }
 
-pub fn pick_stocks(
+pub fn pick_stocks_cancelable(
     settings: &AppSettings,
     request: StockPickRequest,
+    cancel: &AtomicBool,
 ) -> Result<StockPickResult, String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err("已取消选股".into());
+    }
     let rows = prepare_candidates(&request.rows)?;
     let candidate_count = rows.len();
     let base = if settings.deepseek_base_url.trim().is_empty() {
@@ -370,10 +383,16 @@ pub fn pick_stocks(
             request.scene.as_str()
         ),
     );
-    let result = rank_all(rows, &|group| {
+    let result = rank_all(rows, Some(cancel), &|group| {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("已取消选股".into());
+        }
         let prompt = fill_prompt(template, &request, group);
         let mut last_err = String::new();
         for attempt in 0..2 {
+            if cancel.load(Ordering::SeqCst) {
+                return Err("已取消选股".into());
+            }
             let response = chat_completion_json(
                 base,
                 key,
@@ -381,7 +400,9 @@ pub fn pick_stocks(
                 SYSTEM,
                 &prompt,
                 Duration::from_secs(150),
-            )?;
+                Some(cancel),
+            )
+            .map_err(|e| if e == "已取消分析" { "已取消选股".into() } else { e })?;
             match parse_selection(&response, group) {
                 Ok(sel) => return Ok(sel),
                 Err(err) => {
@@ -543,7 +564,7 @@ mod tests {
     fn all_candidates_are_compared_including_the_tail_of_large_lists() {
         let input = prepare_candidates(&rows(137)).unwrap();
         let visited = Mutex::new(HashSet::new());
-        let result = rank_all(input, &|group| {
+        let result = rank_all(input, None, &|group| {
             for row in group {
                 visited.lock().unwrap().insert(row["股票代码"].clone());
             }
@@ -563,7 +584,7 @@ mod tests {
 
     #[test]
     fn one_failed_group_prevents_a_partial_success() {
-        let result = rank_all(rows(130), &|group| {
+        let result = rank_all(rows(130), None, &|group| {
             if group.iter().any(|row| row["股票代码"] == "000061") {
                 return Err("模拟接口错误".into());
             }

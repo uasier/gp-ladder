@@ -14,6 +14,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: Detect Rust changes
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Check changed files
+        id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          FILES=""
+          if [[ "$EVENT_NAME" == "pull_request" && -n "$BASE_SHA" ]]; then
+            if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BASE_SHA" || { echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0; }
+            fi
+            FILES="$(git diff --name-only "$BASE_SHA" HEAD)" || { echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0; }
+          elif [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            FILES="$(git diff --name-only "$BEFORE_SHA" HEAD)" || { echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0; }
+          else
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "$FILES" ]]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Changed files:"
+          echo "$FILES"
+          if echo "$FILES" | grep -Eq '^(src-tauri/|\.github/workflows/ci\.yml$)'; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+          fi
+
   frontend-and-web:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -37,7 +81,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          key: ci-ubuntu-web
+          shared-key: ci-ubuntu-web
 
       - name: Install frontend deps
         run: npm ci
@@ -64,6 +108,8 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --features web --all-targets -- -D warnings
 
   rust-desktop:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     name: Rust desktop test & clippy
@@ -80,7 +126,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          key: ci-macos-desktop
+          shared-key: ci-macos-desktop
 
       - name: Ensure frontendDist dir exists for tauri::generate_context!
         run: mkdir -p dist

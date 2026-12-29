@@ -31,6 +31,7 @@ export function useHistoryReplay({
   const [historyDates, setHistoryDates] = useState<string[]>([])
   const [historyDate, setHistoryDate] = useState<string | null>(null)
   const [historySnapshot, setHistorySnapshot] = useState<Snapshot | null>(null)
+  const [historySnapshotBoard, setHistorySnapshotBoard] = useState<BoardKind | null>(null)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyDiffOpen, setHistoryDiffOpen] = useState(false)
   const [historyDiffLoading, setHistoryDiffLoading] = useState(false)
@@ -41,6 +42,8 @@ export function useHistoryReplay({
   const diffReqId = useRef(0)
   const historyDateRef = useRef<string | null>(null)
   historyDateRef.current = historyDate
+  const historyLoadingRef = useRef(false)
+  historyLoadingRef.current = historyLoading
   const historyDatesRef = useRef<string[]>([])
   historyDatesRef.current = historyDates
   const diffOpenRef = useRef(false)
@@ -50,9 +53,11 @@ export function useHistoryReplay({
     async (targetBoard: BoardKind, currentDate: string, datesList: string[]) => {
       const idx = datesList.indexOf(currentDate)
       const prevDate = idx >= 0 && idx < datesList.length - 1 ? datesList[idx + 1] : null
+      // 切日或切榜前立即清空旧对比快照，防止产生「当日对比当日」的自对比闪烁。
+      setHistoryPrevDate(null)
+      setHistoryPrevSnapshot(null)
       if (!prevDate || targetBoard === "jjzt") {
-        setHistoryPrevDate(null)
-        setHistoryPrevSnapshot(null)
+        setHistoryDiffOpen(false)
         setHistoryDiffLoading(false)
         return
       }
@@ -60,7 +65,7 @@ export function useHistoryReplay({
       setHistoryDiffLoading(true)
       try {
         const snap = await getHistorySnapshot(targetBoard, prevDate)
-        if (unmountedRef.current || reqId !== diffReqId.current) return
+        if (unmountedRef.current || reqId !== diffReqId.current || boardRef.current !== targetBoard) return
         setHistoryPrevDate(prevDate)
         setHistoryPrevSnapshot(normalizeSnapshot(snap, prevDate))
       } catch (err) {
@@ -75,29 +80,41 @@ export function useHistoryReplay({
         }
       }
     },
-    [showBanner, unmountedRef],
+    [boardRef, showBanner, unmountedRef],
   )
 
   const loadHistoryDate = useCallback(
     async (targetBoard: BoardKind, date: string, datesOverride?: string[]) => {
       if (targetBoard === "jjzt") return
       const reqId = ++historyReqId.current
+      diffReqId.current += 1
       setHistoryLoading(true)
+      setHistoryPrevDate(null)
+      setHistoryPrevSnapshot(null)
+      setHistoryDiffLoading(false)
+      if (historySnapshotBoard !== targetBoard) {
+        setHistorySnapshot(null)
+        setHistorySnapshotBoard(null)
+      }
       try {
         const snap = await getHistorySnapshot(targetBoard, date)
-        if (unmountedRef.current || reqId !== historyReqId.current) return
+        if (unmountedRef.current || reqId !== historyReqId.current || boardRef.current !== targetBoard) return
         setHistoryDate(date)
         setHistorySnapshot(normalizeSnapshot(snap, date))
+        setHistorySnapshotBoard(targetBoard)
         onSelectionClear()
         const list = datesOverride ?? historyDatesRef.current
         if (diffOpenRef.current) {
           void loadPrevSnapshot(targetBoard, date, list)
-        } else {
-          setHistoryPrevDate(null)
-          setHistoryPrevSnapshot(null)
         }
       } catch (err) {
-        if (!unmountedRef.current) {
+        if (!unmountedRef.current && reqId === historyReqId.current) {
+          if (historySnapshotBoard !== targetBoard) {
+            setHistoryDate(null)
+            setHistorySnapshot(null)
+            setHistorySnapshotBoard(null)
+            setHistoryDiffOpen(false)
+          }
           showBanner(errorMessage(err, "加载历史交易日快照失败"), "error")
         }
       } finally {
@@ -106,7 +123,7 @@ export function useHistoryReplay({
         }
       }
     },
-    [loadPrevSnapshot, onSelectionClear, showBanner, unmountedRef],
+    [boardRef, historySnapshotBoard, loadPrevSnapshot, onSelectionClear, showBanner, unmountedRef],
   )
 
   const handleExitHistory = useCallback(() => {
@@ -114,6 +131,7 @@ export function useHistoryReplay({
     diffReqId.current += 1
     setHistoryDate(null)
     setHistorySnapshot(null)
+    setHistorySnapshotBoard(null)
     setHistoryLoading(false)
     setHistoryDiffOpen(false)
     setHistoryDiffLoading(false)
@@ -127,10 +145,16 @@ export function useHistoryReplay({
       handleExitHistory()
       return
     }
+    const targetBoard = boardRef.current
+    const reqId = ++historyReqId.current
     setHistoryLoading(true)
     void getHistoryDates()
       .then((dates) => {
-        if (unmountedRef.current) return
+        if (unmountedRef.current || reqId !== historyReqId.current) return
+        if (boardRef.current !== targetBoard) {
+          setHistoryLoading(false)
+          return
+        }
         setHistoryDates(dates)
         if (dates.length === 0) {
           setHistoryLoading(false)
@@ -138,15 +162,31 @@ export function useHistoryReplay({
           return
         }
         const initialDate = dates.length >= 2 ? dates[1] : dates[0]
-        void loadHistoryDate(boardRef.current, initialDate, dates)
+        void loadHistoryDate(targetBoard, initialDate, dates)
       })
       .catch((err) => {
-        if (!unmountedRef.current) {
+        if (!unmountedRef.current && reqId === historyReqId.current) {
           setHistoryLoading(false)
-          showBanner(errorMessage(err, "获取历史交易日列表失败"), "error")
+          if (boardRef.current === targetBoard) {
+            showBanner(errorMessage(err, "获取历史交易日列表失败"), "error")
+          }
         }
       })
   }, [boardRef, handleExitHistory, loadHistoryDate, showBanner, unmountedRef])
+
+  const handleBoardChange = useCallback(
+    (nextBoard: BoardKind) => {
+      if (nextBoard === "jjzt") {
+        handleExitHistory()
+      } else if (historyDateRef.current) {
+        void loadHistoryDate(nextBoard, historyDateRef.current)
+      } else if (historyLoadingRef.current) {
+        historyReqId.current += 1
+        setHistoryLoading(false)
+      }
+    },
+    [handleExitHistory, loadHistoryDate],
+  )
 
   const handleChangeHistoryDate = useCallback(
     (date: string) => {
@@ -169,7 +209,14 @@ export function useHistoryReplay({
   }, [boardRef, loadPrevSnapshot])
 
   const historyDiff = useMemo<HistoryDiff | null>(() => {
-    if (!historyDiffOpen || !historyDate || !historySnapshot || !historyPrevDate || !historyPrevSnapshot) {
+    if (
+      !historyDiffOpen ||
+      !historyDate ||
+      !historySnapshot ||
+      !historyPrevDate ||
+      !historyPrevSnapshot ||
+      historyDate === historyPrevDate
+    ) {
       return null
     }
     return computeHistoryDiff(
@@ -185,6 +232,7 @@ export function useHistoryReplay({
     historyDate,
     historyDateRef,
     historySnapshot,
+    historySnapshotBoard,
     historyLoading,
     historyDiffOpen,
     historyDiffLoading,
@@ -192,6 +240,7 @@ export function useHistoryReplay({
     loadHistoryDate,
     handleToggleHistory,
     handleExitHistory,
+    handleBoardChange,
     handleChangeHistoryDate,
     handleToggleHistoryDiff,
   }

@@ -15,6 +15,7 @@ import {
   formatVolumeRatio,
   getBodyPct,
   getOpenGainPct,
+  getRecentDailyPcts,
   getRetailIndex,
   getTodayPct,
   groupByDays,
@@ -41,6 +42,7 @@ type Props = {
   onSelect: (code: string) => void
   onContextStock: (item: StockRow, x: number, y: number) => void
   board?: BoardKind
+  dailyPctDays?: number | null
   watchedCodes?: ReadonlySet<string>
   isWatched?: (code: string) => boolean
   onWatch?: (item: StockRow) => void
@@ -58,6 +60,7 @@ export const Ladder = memo(function Ladder({
   onSelect,
   onContextStock,
   board = "lxsz",
+  dailyPctDays = null,
   watchedCodes,
   isWatched,
   onWatch,
@@ -157,6 +160,29 @@ export const Ladder = memo(function Ladder({
     () => (viewMode === "cards" ? groupByDays(filtered) : []),
     [filtered, viewMode],
   )
+
+  // 当键盘切股或外部跳转选中超出当前分批渲染范围的标的时，自动扩展渲染上限确保节点可见并能 scrollIntoView。
+  useEffect(() => {
+    if (!selectedCode || filtered.length <= visibleLimit) return
+    let targetIdx = -1
+    if (viewMode === "list") {
+      targetIdx = filtered.findIndex((row) => row["股票代码"] === selectedCode)
+    } else {
+      let offset = 0
+      for (const g of groups) {
+        const localIdx = g.items.findIndex((row) => row["股票代码"] === selectedCode)
+        if (localIdx >= 0) {
+          targetIdx = offset + localIdx
+          break
+        }
+        offset += g.items.length
+      }
+    }
+    if (targetIdx >= visibleLimit) {
+      const next = Math.min(filtered.length, Math.ceil((targetIdx + 1) / batchSize) * batchSize)
+      setLimitState({ list: filtered, mode: viewMode, limit: next })
+    }
+  }, [selectedCode, filtered, groups, viewMode, visibleLimit, batchSize])
 
   const visibleGroups = useMemo(() => {
     if (viewMode !== "cards") return []
@@ -287,6 +313,7 @@ export const Ladder = memo(function Ladder({
                   rule={rule}
                   active={selectedCode === code}
                   board={board}
+                  dailyPctDays={dailyPctDays}
                   isMobile={isMobile}
                   onSelect={onSelect}
                   onContextStock={onContextStock}
@@ -326,6 +353,7 @@ export const Ladder = memo(function Ladder({
           items={group.items}
           rule={rule}
           board={board}
+          dailyPctDays={dailyPctDays}
           isMobile={isMobile}
           activeCode={group.day === selectedDay ? selectedCode : null}
           copiedCode={group.day === copiedDay ? copiedCode : null}
@@ -355,6 +383,7 @@ const LadderGroup = memo(function LadderGroup({
   items,
   rule,
   board,
+  dailyPctDays,
   isMobile,
   activeCode,
   copiedCode,
@@ -371,6 +400,7 @@ const LadderGroup = memo(function LadderGroup({
   items: StockRow[]
   rule: HighlightRule
   board: BoardKind
+  dailyPctDays: number | null
   isMobile: boolean
   activeCode: string | null
   copiedCode: string | null
@@ -421,6 +451,7 @@ const LadderGroup = memo(function LadderGroup({
               onCopyCode={onCopyCode}
               consumeLongPressClick={consumeLongPressClick}
               board={board}
+              dailyPctDays={dailyPctDays}
               watched={watched}
               onWatch={onWatch}
             />
@@ -436,6 +467,7 @@ const StockTableRow = memo(function StockTableRow({
   rule,
   active,
   board,
+  dailyPctDays,
   isMobile,
   onSelect,
   onContextStock,
@@ -447,6 +479,7 @@ const StockTableRow = memo(function StockTableRow({
   rule: HighlightRule
   active: boolean
   board: BoardKind
+  dailyPctDays?: number | null
   isMobile: boolean
   onSelect: (code: string) => void
   onContextStock: (item: StockRow, x: number, y: number) => void
@@ -463,6 +496,15 @@ const StockTableRow = memo(function StockTableRow({
   const retail = getRetailIndex(item)
   const retailColor = retail === null ? "flat" : retail > 0 ? "up" : "down"
   const code = item["股票代码"]
+  const recentPcts = getRecentDailyPcts(item)
+  const recentTitle =
+    recentPcts.length >= 2
+      ? (() => {
+          const take = dailyPctDays && dailyPctDays >= 1 ? Math.min(recentPcts.length, dailyPctDays) : Math.min(recentPcts.length, 5)
+          const slice = recentPcts.slice(recentPcts.length - take)
+          return `近${slice.length}日逐日涨幅（旧→新）：${slice.map((v) => `${v > 0 ? "+" : ""}${v.toFixed(2)}%`).join(" / ")}`
+        })()
+      : undefined
 
   return (
     <tr
@@ -507,7 +549,7 @@ const StockTableRow = memo(function StockTableRow({
           : item["连续涨跌幅"] || "--"}
       </td>
       <td className="num price-cell">{item["现价"] || "--"}</td>
-      <td className={`num col-semi ${pctClass(todayPct ?? 0)}`}>
+      <td className={`num col-semi ${pctClass(todayPct ?? 0)}`} title={recentTitle}>
         {item["今日涨跌幅"] || "--"}
       </td>
       <td className={`num col-semi ${pctClass(bodyPct ?? 0)}`}>
@@ -559,6 +601,7 @@ const StockCard = memo(function StockCard({
   onCopyCode,
   consumeLongPressClick,
   board = "lxsz",
+  dailyPctDays = null,
   watched = false,
   onWatch,
 }: {
@@ -572,6 +615,7 @@ const StockCard = memo(function StockCard({
   onCopyCode: (code: string) => void
   consumeLongPressClick: (e: SyntheticEvent) => boolean
   board?: BoardKind
+  dailyPctDays?: number | null
   watched?: boolean
   onWatch?: (item: StockRow) => void
 }) {
@@ -582,6 +626,11 @@ const StockCard = memo(function StockCard({
   const hl = shouldHighlight(item, rule)
   const retailTone = retail === null ? "" : retail > 0 ? "up" : "down"
   const code = item["股票代码"]
+  const recentPcts = dailyPctDays && dailyPctDays >= 1 ? getRecentDailyPcts(item) : []
+  const matchedTrail =
+    dailyPctDays && dailyPctDays >= 1 && recentPcts.length >= dailyPctDays
+      ? recentPcts.slice(recentPcts.length - Math.min(dailyPctDays, 6))
+      : []
 
   const heroValue =
     board === "zt"
@@ -689,6 +738,23 @@ const StockCard = memo(function StockCard({
           {item["炸板次数"] && item["炸板次数"] !== "0" ? (
             <span className="card-seal-tag is-warn">炸 {item["炸板次数"]}</span>
           ) : null}
+        </div>
+      ) : null}
+
+      {/* 启用连续每日涨幅筛选时展示近 N 日逐日涨幅轨迹 */}
+      {matchedTrail.length > 0 ? (
+        <div
+          className="card-daily-trail"
+          title={`近${dailyPctDays}日逐日涨幅（旧→新）`}
+        >
+          <span className="card-daily-label">近{dailyPctDays}日</span>
+          {dailyPctDays && dailyPctDays > matchedTrail.length ? <span className="card-daily-ellipsis">…</span> : null}
+          {matchedTrail.map((pct, idx) => (
+            <span key={idx} className={`card-daily-pill ${pctClass(pct)}`}>
+              {pct > 0 ? "+" : ""}
+              {pct.toFixed(1)}%
+            </span>
+          ))}
         </div>
       ) : null}
 

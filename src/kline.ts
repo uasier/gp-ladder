@@ -78,12 +78,13 @@ export type KlineChartGeometry = {
 }
 
 export function buildKlineGeometry(
-  bars: KlineBar[],
+  allBars: KlineBar[],
   width = 360,
   height = 176,
   refs: Array<{ label: string; price: number | null | undefined; tone: "cost" | "target" | "stop" }> = [],
+  visibleSpan?: number,
 ): KlineChartGeometry | null {
-  if (!bars.length) return null
+  if (!allBars.length) return null
   const padX = 8
   const priceTop = 12
   const priceBottom = Math.round(height * 0.68)
@@ -93,9 +94,18 @@ export function buildKlineGeometry(
   const priceH = Math.max(20, priceBottom - priceTop)
   const volH = Math.max(12, volBottom - volTop)
 
-  const ma5 = computeMovingAverage(bars, 5)
-  const ma10 = computeMovingAverage(bars, 10)
-  const ma20 = computeMovingAverage(bars, 20)
+  // 先在完整序列上计算 MA5/MA10/MA20，再截取可视周期，确保 20 日视图中 MA10/MA20 完整连续显示。
+  const ma5All = computeMovingAverage(allBars, 5)
+  const ma10All = computeMovingAverage(allBars, 10)
+  const ma20All = computeMovingAverage(allBars, 20)
+  const start =
+    visibleSpan != null && visibleSpan > 0 && allBars.length > visibleSpan
+      ? allBars.length - visibleSpan
+      : 0
+  const bars = start > 0 ? allBars.slice(start) : allBars
+  const ma5 = start > 0 ? ma5All.slice(start) : ma5All
+  const ma10 = start > 0 ? ma10All.slice(start) : ma10All
+  const ma20 = start > 0 ? ma20All.slice(start) : ma20All
 
   let minPrice = Infinity
   let maxPrice = -Infinity

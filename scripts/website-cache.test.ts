@@ -242,11 +242,17 @@ describe("persistent website release mirror", () => {
     temporary.push(siteDir);
     const bigHtml = `<!doctype html><main>${"连涨天梯".repeat(200)}</main>`;
     await writeFile(path.join(siteDir, "index.html"), bigHtml);
+    await writeFile(path.join(siteDir, "shot.webp"), Buffer.from("RIFF\x00\x00\x00\x00WEBPVP8 "));
     const server = createWebsiteServer({ root: siteDir, cache });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     const port = (server.address() as { port: number }).port;
     const base = `http://127.0.0.1:${port}`;
     try {
+      const webpRes = await fetch(`${base}/shot.webp`);
+      expect(webpRes.status).toBe(200);
+      expect(webpRes.headers.get("content-type")).toBe("image/webp");
+      expect(webpRes.headers.get("cache-control")).toBe("public, max-age=86400");
+
       const apiBr = await fetch(`${base}/api/releases`, { headers: { "Accept-Encoding": "br, gzip" } });
       expect(apiBr.status).toBe(200);
       expect(apiBr.headers.get("vary")).toBe("Accept-Encoding");

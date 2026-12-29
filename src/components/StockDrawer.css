@@ -269,6 +269,27 @@
   color: var(--gold);
 }
 
+.drawer-daily-pct-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.drawer-daily-chip {
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.drawer-daily-chip.is-matched {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+}
+
 .watch-drawer-card .drawer-group-title em {
   color: var(--muted);
   font-style: normal;

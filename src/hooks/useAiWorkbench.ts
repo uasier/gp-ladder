@@ -86,6 +86,9 @@ export function useAiWorkbench({
 
   useEffect(() => {
     return () => {
+      analyzeReqId.current += 1
+      pickReqId.current += 1
+      pickBusy.current = false
       analyzeAbortRef.current?.abort()
       pickAbortRef.current?.abort()
     }
@@ -131,6 +134,9 @@ export function useAiWorkbench({
   }, [])
 
   const handleReopenAnalyzeRecord = useCallback((rec: AiAnalyzeRecord) => {
+    analyzeReqId.current += 1
+    analyzeAbortRef.current?.abort()
+    analyzeAbortRef.current = null
     analyzeTarget.current = null
     setAnalyzeBoard(rec.scene)
     setAnalyzeTitle(`${rec.name} ${rec.code}`.trim())
@@ -150,20 +156,37 @@ export function useAiWorkbench({
   }, [])
 
   const handleReopenPickRecord = useCallback((rec: AiPickRecord) => {
+    pickReqId.current += 1
+    pickAbortRef.current?.abort()
+    pickAbortRef.current = null
+    pickBusy.current = false
     setPickError(null)
     setPickLoading(false)
+    // 优先从当前同榜快照补全真实行情字段，避免重开历史选股档案点击深度复盘时向模型发送空行情。
+    const liveByCode = new Map<string, StockRow>()
+    if (boardRef.current === rec.result.scene) {
+      for (const row of activeSnapshot.rows) {
+        const code = (row["股票代码"] || "").trim()
+        if (code) liveByCode.set(code, row)
+      }
+    }
     setPickSource({
-      rows: rec.result.picks.map((pick) => ({
-        股票代码: pick.code,
-        股票简称: pick.name,
-      })),
+      rows: rec.result.picks.map((pick) => {
+        const live = liveByCode.get(pick.code)
+        return live
+          ? { ...live }
+          : {
+              股票代码: pick.code,
+              股票简称: pick.name,
+            }
+      }),
       scene: rec.result.scene,
       quoteAt: null,
       updatedAt: rec.createdAt,
     })
     setPickResult(rec.result)
     setPickOpen(true)
-  }, [])
+  }, [activeSnapshot.rows, boardRef])
 
   const resolveAnalyzeScene = useCallback(
     (explicitScene?: BoardKind): BoardKind => {

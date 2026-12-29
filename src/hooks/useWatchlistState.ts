@@ -9,15 +9,21 @@ import {
   removeWatchlist,
   updateWatchlist,
 } from "../api"
-import { detectNewWatchAlerts, formatAlertToastMessage } from "../backup"
 import { normalizeStockCode } from "../stock"
 import type { ResolvedStockPickWatch } from "../stockPickWatch"
 import { errorMessage } from "../storage"
 import type { AppPage, BoardKind, StockRow } from "../types"
-import { countWatchAlerts, newestQuoteAt, watchEntryToRow } from "../watchRow"
+import {
+  countWatchAlerts,
+  detectNewWatchAlerts,
+  formatAlertToastMessage,
+  newestQuoteAt,
+  watchEntryToRow,
+} from "../watchRow"
 import type { WatchDraft, WatchEntry, WatchInput, WatchQuote } from "../watchlist"
 
 const WATCH_QUOTE_COOLDOWN_MS = 15_000
+const WATCH_QUOTE_BATCH_MAX = 50
 
 type Params = {
   page: AppPage
@@ -52,8 +58,10 @@ export function useWatchlistState({
   const [watchAlertToast, setWatchAlertToast] = useState<string | null>(null)
 
   const quoteBusy = useRef(false)
-  const pendingQuoteRefreshRef = useRef(false)
+  const watchSavingRef = useRef(false)
+  const pendingQuoteRefreshRef = useRef<{ all: boolean; codes: Set<string> } | null>(null)
   const lastWatchQuoteRefreshAtRef = useRef(0)
+  const lastTargetedQuoteRefreshAtRef = useRef(0)
   const prevWatchPageRef = useRef(false)
   const prevWatchCountRef = useRef(0)
   const notifiedAlertsRef = useRef<Set<string>>(new Set())
@@ -116,18 +124,40 @@ export function useWatchlistState({
 
   const refreshWatchQuotes = useCallback(
     async (notify = false, targetCodes?: string[]) => {
+      const normalizedTargets =
+        targetCodes && targetCodes.length > 0 ? Array.from(new Set(targetCodes)) : undefined
       if (quoteBusy.current) {
-        pendingQuoteRefreshRef.current = true
+        const prev = pendingQuoteRefreshRef.current ?? { all: false, codes: new Set<string>() }
+        if (!normalizedTargets) {
+          prev.all = true
+        } else {
+          for (const code of normalizedTargets) prev.codes.add(code)
+        }
+        pendingQuoteRefreshRef.current = prev
         return
       }
       quoteBusy.current = true
       setQuoteRefreshing(true)
       setQuoteError(null)
+      // 后端按代码列表查询单次上限 50 只；超过上限时自动回退全量刷新（后端支持最多 500 只）。
+      const effectiveTargets =
+        normalizedTargets && normalizedTargets.length <= WATCH_QUOTE_BATCH_MAX
+          ? normalizedTargets
+          : undefined
+      const coveredAtStart = new Set(
+        effectiveTargets ?? watchlistRef.current.map((item) => item.code),
+      )
+      let succeeded = false
       try {
-        const rows = await refreshWatchlistQuotes(targetCodes)
+        const rows = await refreshWatchlistQuotes(effectiveTargets)
         if (unmountedRef.current) return
-        if (!targetCodes || targetCodes.length === 0) {
-          lastWatchQuoteRefreshAtRef.current = Date.now()
+        succeeded = true
+        const now = Date.now()
+        if (!effectiveTargets) {
+          lastWatchQuoteRefreshAtRef.current = now
+          lastTargetedQuoteRefreshAtRef.current = now
+        } else {
+          lastTargetedQuoteRefreshAtRef.current = now
         }
         const validCodes = new Set(watchlistRef.current.map((item) => item.code))
         setWatchQuotes((prev) => {
@@ -135,7 +165,9 @@ export function useWatchlistState({
           for (const [code, existing] of Object.entries(prev)) {
             if (validCodes.has(code)) next[code] = existing
           }
-          for (const row of rows) next[row.code] = row
+          for (const row of rows) {
+            if (validCodes.has(row.code)) next[row.code] = row
+          }
           return next
         })
       } catch (error) {
@@ -147,10 +179,21 @@ export function useWatchlistState({
         quoteBusy.current = false
         if (!unmountedRef.current) {
           setQuoteRefreshing(false)
-          if (pendingQuoteRefreshRef.current) {
-            pendingQuoteRefreshRef.current = false
-            if (watchlistRef.current.length > 0 && pageRef.current === "watch") {
-              void refreshWatchQuotes(false)
+          const pending = pendingQuoteRefreshRef.current
+          if (pending) {
+            pendingQuoteRefreshRef.current = null
+            if (watchlistRef.current.length > 0) {
+              if (pending.all && pageRef.current === "watch") {
+                void refreshWatchQuotes(false)
+              } else if (pending.codes.size > 0) {
+                const valid = new Set(watchlistRef.current.map((item) => item.code))
+                const nextTargets = Array.from(pending.codes).filter(
+                  (c) => valid.has(c) && !(succeeded && coveredAtStart.has(c)),
+                )
+                if (nextTargets.length > 0) {
+                  void refreshWatchQuotes(false, nextTargets)
+                }
+              }
             }
           }
         }
@@ -172,12 +215,13 @@ export function useWatchlistState({
     prevWatchCountRef.current = watchlist.length
     if (!watchLoaded || watchlist.length === 0) return
     if (!onWatch) {
-      const hasAnyAlert = watchlist.some((item) => item.targetPrice != null || item.stopPrice != null)
-      const hasAnyQuote = Object.keys(watchQuotesRef.current).length > 0
-      if (hasAnyAlert && !hasAnyQuote) {
-        const elapsed = Date.now() - lastWatchQuoteRefreshAtRef.current
+      const missingAlerted = watchlist
+        .filter((item) => (item.targetPrice != null || item.stopPrice != null) && !watchQuotesRef.current[item.code])
+        .map((item) => item.code)
+      if (missingAlerted.length > 0) {
+        const elapsed = Date.now() - Math.max(lastWatchQuoteRefreshAtRef.current, lastTargetedQuoteRefreshAtRef.current)
         if (elapsed >= WATCH_QUOTE_COOLDOWN_MS) {
-          void refreshWatchQuotes(false)
+          void refreshWatchQuotes(false, missingAlerted)
         }
       }
       return
@@ -255,28 +299,33 @@ export function useWatchlistState({
 
   const saveWatch = useCallback(
     async (draft: WatchDraft) => {
-      const { draftToInput, validateWatchDraft } = await import("../watchlist")
-      const invalid = validateWatchDraft(draft)
-      if (invalid) {
-        setWatchEditorError(invalid)
-        return
-      }
-      const input = draftToInput(draft)
-      const mode = watchEditor?.mode ?? "add"
+      if (watchSavingRef.current) return
+      watchSavingRef.current = true
       setWatchSaving(true)
       setWatchEditorError(null)
       try {
+        const { draftToInput, validateWatchDraft } = await import("../watchlist")
+        if (unmountedRef.current) return
+        const invalid = validateWatchDraft(draft)
+        if (invalid) {
+          setWatchEditorError(invalid)
+          return
+        }
+        const input = draftToInput(draft)
+        const mode = watchEditor?.mode ?? "add"
         const view = mode === "edit" ? await updateWatchlist(input) : await addWatchlist(input)
+        if (unmountedRef.current) return
         setWatchlist(view.items)
         setWatchEditor(null)
         showBanner(mode === "edit" ? `已更新自选 ${input.name}` : `已加入自选 ${input.name}`, "success")
       } catch (error) {
-        setWatchEditorError(errorMessage(error, "保存自选失败"))
+        if (!unmountedRef.current) setWatchEditorError(errorMessage(error, "保存自选失败"))
       } finally {
-        setWatchSaving(false)
+        watchSavingRef.current = false
+        if (!unmountedRef.current) setWatchSaving(false)
       }
     },
-    [showBanner, watchEditor?.mode],
+    [showBanner, unmountedRef, watchEditor?.mode],
   )
 
   const removeWatch = useCallback(
@@ -305,6 +354,8 @@ export function useWatchlistState({
     async (items: WatchInput[]) => {
       const res = await batchAddWatchlist(items)
       if (!unmountedRef.current) {
+        // 先推进计数避免 grew effect 与下方定向拉取触发两次并发刷新
+        prevWatchCountRef.current = res.view.items.length
         setWatchlist(res.view.items)
         showBanner(`已批量导入 ${res.added} 只自选`, "success")
         const addedCodes = items.map((item) => item.code)

@@ -8,9 +8,13 @@ body {
   padding-left: env(safe-area-inset-left);
   padding-right: env(safe-area-inset-right);
 }
-html.is-mobile .shell {
+html.is-mobile,
+html.is-mobile body {
   height: 100%;
   height: 100dvh;
+}
+html.is-mobile .shell {
+  height: 100%;
 }
 html.is-mobile button,
 html.is-mobile a,

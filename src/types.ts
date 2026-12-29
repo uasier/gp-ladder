@@ -218,6 +218,9 @@ export type FilterState = {
   pctTotalMax: number | null
   todayPctMin: number | null
   todayPctMax: number | null
+  dailyPctDays: number | null
+  dailyPctMin: number | null
+  dailyPctMax: number | null
   priceRange: string
   priceMin: number | null
   priceMax: number | null
@@ -252,6 +255,9 @@ export const DEFAULT_FILTERS: FilterState = {
   pctTotalMax: null,
   todayPctMin: null,
   todayPctMax: null,
+  dailyPctDays: 3,
+  dailyPctMin: 0,
+  dailyPctMax: 2,
   priceRange: "all",
   priceMin: null,
   priceMax: null,
@@ -272,6 +278,9 @@ export const DEFAULT_FILTERS: FilterState = {
 export const ZT_FILTERS: FilterState = {
   ...DEFAULT_FILTERS,
   onlyHighlight: false,
+  dailyPctDays: null,
+  dailyPctMin: null,
+  dailyPctMax: null,
 }
 
 export const EMPTY_SNAPSHOT: Snapshot = {

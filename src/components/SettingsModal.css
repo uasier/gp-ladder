@@ -291,6 +291,30 @@
   font-weight: 600;
 }
 
+.settings-modal .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-input);
+  color: var(--text-sub);
+  cursor: pointer;
+  font-weight: 500;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+}
+.settings-modal .chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+  background: var(--surface-card-hover);
+}
+.settings-modal .chip.on {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-light, var(--accent));
+  font-weight: 600;
+}
+
 .about-brand {
   display: flex;
   align-items: center;

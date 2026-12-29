@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-  <files-path name="app_files" path="." />
-  <external-path name="my_images" path="." />
-  <cache-path name="my_cache_images" path="." />
+  <external-files-path name="app_exports" path="Documents/" />
+  <external-files-path name="app_downloads" path="Download/" />
+  <external-files-path name="pictures" path="Pictures/" />
+  <files-path name="app_exports_internal" path="exports/" />
+  <files-path name="app_logs" path="logs/" />
+  <cache-path name="app_cache" path="." />
 </paths>

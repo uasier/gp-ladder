@@ -23,6 +23,7 @@ import {
   getAvgTurnover,
   getBodyPct,
   getPrice,
+  getRecentDailyPcts,
   getRetailIndex,
   getTodayPct,
   normalizeNumber,
@@ -35,6 +36,7 @@ type Props = {
   item: StockRow | null
   rule: HighlightRule
   inline?: boolean
+  dailyPctDays?: number | null
   onClose: () => void
   onAnalyze?: (item: StockRow) => void
   analyzeLabel?: string
@@ -49,6 +51,7 @@ export function StockDrawer({
   item,
   rule,
   inline = false,
+  dailyPctDays = null,
   onClose,
   onAnalyze,
   analyzeLabel = "AI 短线分析",
@@ -82,6 +85,13 @@ export function StockDrawer({
   const avgTurnover = getAvgTurnover(item)
   const todayPct = getTodayPct(item)
   const bodyPct = getBodyPct(item)
+  const recentDailyPcts = getRecentDailyPcts(item)
+  const drawerDailyPcts =
+    recentDailyPcts.length > 0
+      ? recentDailyPcts.slice(
+          Math.max(0, recentDailyPcts.length - Math.max(10, dailyPctDays ?? 0)),
+        )
+      : []
   const hl = shouldHighlight(item, rule)
   const retail = getRetailIndex(item)
   const retailTrend =
@@ -285,6 +295,28 @@ export function StockDrawer({
                 <span className="kv-k">日均换手</span>
                 <span className="kv-v font-mono">{hasStreakTurnover ? `${avgTurnover.toFixed(2)}%` : "--"}</span>
               </div>
+              {drawerDailyPcts.length > 0 ? (
+                <div className="kv-box full-col">
+                  <span className="kv-k">近 {drawerDailyPcts.length} 日逐日涨幅（旧 → 新）</span>
+                  <div className="drawer-daily-pct-list font-mono">
+                    {drawerDailyPcts.map((pct, idx) => {
+                      const inWindow =
+                        dailyPctDays != null &&
+                        dailyPctDays >= 1 &&
+                        idx >= drawerDailyPcts.length - dailyPctDays
+                      return (
+                        <span
+                          key={idx}
+                          className={`drawer-daily-chip ${pctClass(pct)}${inWindow ? " is-matched" : ""}`}
+                        >
+                          {pct > 0 ? "+" : ""}
+                          {pct.toFixed(2)}%
+                        </span>
+                      )
+                    })}
+                  </div>
+                </div>
+              ) : null}
               {item["涨停统计"] && !item["首次封板"] ? (
                 <div className="kv-box full-col">
                   <span className="kv-k">涨停统计</span>

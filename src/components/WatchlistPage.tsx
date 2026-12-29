@@ -202,7 +202,35 @@ export function WatchlistPage({
     () => groups.length > 0 && items.some((item) => !(item.group || "").trim()),
     [groups.length, items],
   )
+
   const alerts = useMemo(() => countWatchAlerts(items, quotes), [items, quotes])
+
+  useEffect(() => {
+    setQuery((prev) => {
+      let changed = false
+      const next = { ...prev }
+      if (prev.group && prev.group !== "__ungrouped__" && !groups.includes(prev.group)) {
+        next.group = ""
+        changed = true
+      } else if (prev.group === "__ungrouped__" && !hasUngrouped) {
+        next.group = ""
+        changed = true
+      }
+      if (prev.industry && !industries.includes(prev.industry)) {
+        next.industry = ""
+        changed = true
+      }
+      if (prev.market && !markets.includes(prev.market)) {
+        next.market = ""
+        changed = true
+      }
+      if (prev.onlyAlerts && alerts.total === 0) {
+        next.onlyAlerts = false
+        changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [groups, hasUngrouped, industries, markets, alerts.total])
   const { above, below, avgReturn, winRate, avgToday } = useMemo(() => {
     let upCount = 0
     let downCount = 0
@@ -317,6 +345,8 @@ export function WatchlistPage({
         setBatchGroupDraft("")
         setSelectedCodes(new Set())
       }
+    } catch {
+      /* 上层已通过 banner 提示失败 */
     } finally {
       if (mountedRef.current) setBatchBusy(false)
     }
@@ -331,6 +361,8 @@ export function WatchlistPage({
         setSelectedCodes(new Set())
         setBatchConfirmRemove(false)
       }
+    } catch {
+      /* 上层已通过 banner 提示失败 */
     } finally {
       if (mountedRef.current) setBatchBusy(false)
     }

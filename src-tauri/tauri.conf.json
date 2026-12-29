@@ -29,7 +29,7 @@
     "targets": "all",
     "category": "Finance",
     "shortDescription": "A股连涨榜、涨停天梯与昨日涨停工作台",
-    "longDescription": "抓取同花顺连涨榜、东方财富涨停池和昨日涨停，叠加当日行情，在桌面或 Android 里筛选、精选、导出，并可调用 DeepSeek 做短线分析。",
+    "longDescription": "本机 SQLite WAL 行情库计算 A 股连涨榜与涨停连板，叠加东方财富涨停池、昨日涨停与实时行情（含腾讯财经降级），在桌面或 Android 上支持多周期 K 线、筛选、自选提醒、导出及 DeepSeek 流式短线复盘。",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

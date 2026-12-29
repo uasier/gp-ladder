@@ -47,6 +47,7 @@ const EXTRA_FIELDS: &[&str] = &[
     "实体涨幅",
     "昨日连板",
     "昨日封板",
+    "近日涨幅",
 ];
 
 const LADDER_TEMPLATE: &str = include_str!("../templates/ladder.html");
@@ -153,11 +154,13 @@ fn is_numeric_signed_cell(value: &str) -> bool {
 }
 
 fn write_escaped_csv(out: &mut String, value: &str) {
-    let needs_formula_guard = match value.as_bytes().first().copied() {
-        Some(b'=' | b'@' | b'\t' | b'\r') => true,
-        Some(b'+' | b'-') => !is_numeric_signed_cell(value),
-        _ => false,
-    };
+    let trimmed = value.trim_start();
+    let needs_formula_guard = matches!(value.as_bytes().first().copied(), Some(b'\t' | b'\r'))
+        || match trimmed.as_bytes().first().copied() {
+            Some(b'=' | b'@') => true,
+            Some(b'+' | b'-') => !is_numeric_signed_cell(trimmed),
+            _ => false,
+        };
     let needs_quotes = value.contains(['"', ',', '\n', '\r']);
     if needs_quotes {
         out.push('"');
@@ -375,6 +378,23 @@ fn is_windows_reserved_stem(name: &str) -> bool {
 
 /// 绝对路径原样使用；相对路径只取文件名并放到 `base`（应用文档目录）。
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub fn ensure_export_ext(dest: &Path, format: &str) -> PathBuf {
+    let expected = match format.trim().to_ascii_lowercase().as_str() {
+        "csv" => "csv",
+        "json" => "json",
+        _ => "html",
+    };
+    let ext = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if ext.as_deref() == Some(expected) {
+        dest.to_path_buf()
+    } else {
+        dest.with_extension(expected)
+    }
+}
+
 pub fn join_export_path(base: &Path, path: &str) -> Result<PathBuf, String> {
     let raw = path.trim();
     if raw.is_empty() || raw.chars().any(|ch| ch.is_control()) {
@@ -420,6 +440,40 @@ pub fn safe_web_export_path(base: &Path, path: &str) -> Result<PathBuf, String> 
         return Err("导出文件名不合法".into());
     }
     Ok(base.join(name))
+}
+
+/// 写入前端生成的文本导出文件（JSON 备份 / CSV / HTML / TXT），限制扩展名与最大体积。
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub fn write_text_export(
+    base: &Path,
+    path: &str,
+    content: &str,
+    sandboxed: bool,
+) -> Result<PathBuf, String> {
+    const MAX_TEXT_EXPORT_BYTES: usize = 20 * 1024 * 1024;
+    if content.len() > MAX_TEXT_EXPORT_BYTES {
+        return Err("导出内容超过 20MB 安全上限".into());
+    }
+    let dest = if sandboxed {
+        safe_web_export_path(base, path)?
+    } else {
+        join_export_path(base, path)?
+    };
+    let ext = dest
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "json" | "csv" | "html" | "txt") {
+        return Err("仅允许导出 .json / .csv / .html / .txt 文件".into());
+    }
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("无法创建导出目录: {e}"))?;
+        }
+    }
+    fsutil::write_atomic(&dest, content.as_bytes()).map_err(|e| format!("写入导出文件失败: {e}"))?;
+    Ok(dest)
 }
 
 #[cfg_attr(not(feature = "web"), allow(dead_code))]
@@ -569,9 +623,20 @@ mod tests {
         assert!(html.contains("&quot; onclick=&quot;x"));
         assert_eq!(escape_csv("line1\rline2"), "\"line1\rline2\"");
         assert_eq!(escape_csv("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
+        assert_eq!(escape_csv("  =SUM(A1)"), "'  =SUM(A1)");
         assert_eq!(escape_csv("+1+1"), "'+1+1");
+        assert_eq!(escape_csv(" +1+1"), "' +1+1");
         assert_eq!(escape_csv("@SUM(A1)"), "'@SUM(A1)");
         assert_eq!(escape_csv("-6.20%"), "-6.20%");
         assert_eq!(escape_csv("-12.3"), "-12.3");
+
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("gp-txt-exp-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let ok_path = write_text_export(&dir, "../backup.json", "{\"ok\":true}", true).unwrap();
+        assert_eq!(ok_path, dir.join("backup.json"));
+        assert_eq!(fs::read_to_string(&ok_path).unwrap(), "{\"ok\":true}");
+        assert!(write_text_export(&dir, "evil.exe", "bad", true).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

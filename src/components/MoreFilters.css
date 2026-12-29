@@ -119,6 +119,53 @@
   white-space: nowrap;
 }
 
+.filter-item-wide {
+  grid-column: 1 / -1;
+}
+
+.daily-pct-modal-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.daily-pct-days-box {
+  width: 132px;
+  flex: 0 0 auto;
+}
+
+.daily-pct-modal-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.daily-pct-preset-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface-input);
+  color: var(--text-sub);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.daily-pct-preset-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.daily-pct-preset-btn.on {
+  border-color: var(--up-border);
+  background: var(--up-bg);
+  color: var(--up);
+  font-weight: 650;
+}
+
 .highlight-rule-box {
   padding: 14px;
   background: var(--surface-subtle);

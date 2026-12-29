@@ -103,7 +103,7 @@ describe("crawl files", () => {
     }
     expect(manifest.name).toBe(SITE_NAME)
     expect(manifest.lang).toBe("zh-CN")
-    expect(manifest.theme_color).toBe("#0b0f17")
+    expect(manifest.theme_color).toBe("#09090b")
   })
 })
 

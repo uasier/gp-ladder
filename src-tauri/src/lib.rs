@@ -240,6 +240,22 @@ async fn refresh_watchlist_quotes(
 
 #[cfg(feature = "desktop")]
 fn export_dir_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(dir) = app.path().document_dir() {
+            return Ok(dir.join("gp-ladder"));
+        }
+        if let Ok(dir) = app.path().download_dir() {
+            return Ok(dir.join("gp-ladder"));
+        }
+        return Ok(app
+            .path()
+            .app_data_dir()
+            .map_err(|e| format!("无法解析导出目录: {e}"))?
+            .join("files")
+            .join("exports"));
+    }
+    #[cfg(not(target_os = "android"))]
     Ok(app
         .path()
         .app_data_dir()
@@ -286,9 +302,15 @@ async fn export_snapshot(
     block_in(move || {
         std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建导出目录: {e}"))?;
         #[cfg(mobile)]
-        let dest = crate::export::safe_web_export_path(&dir, &path)?;
+        let dest = crate::export::ensure_export_ext(
+            &crate::export::safe_web_export_path(&dir, &path)?,
+            &format,
+        );
         #[cfg(not(mobile))]
-        let dest = crate::export::join_export_path(&dir, &path)?;
+        let dest = crate::export::ensure_export_ext(
+            &crate::export::join_export_path(&dir, &path)?,
+            &format,
+        );
         service::export_snapshot_to_path(
             refresh.as_ref(),
             &cfg,
@@ -331,6 +353,23 @@ async fn save_watch_export(
         #[cfg(not(mobile))]
         let path_arg = path;
         let dest = crate::export::write_xlsx_export(&dir, &path_arg, &bytes)?;
+        Ok(dest.to_string_lossy().into_owned())
+    })
+    .await
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+async fn save_text_export(
+    app: tauri::AppHandle,
+    path: String,
+    content: String,
+) -> Result<String, String> {
+    let dir = export_dir_path(&app)?;
+    block_in(move || {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建导出目录: {e}"))?;
+        let sandboxed = cfg!(mobile);
+        let dest = crate::export::write_text_export(&dir, &path, &content, sandboxed)?;
         Ok(dest.to_string_lossy().into_owned())
     })
     .await
@@ -427,25 +466,33 @@ impl DesktopAiSlots {
 }
 
 #[cfg(feature = "desktop")]
-struct DesktopAnalyzeCancels(std::sync::Mutex<std::collections::HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>);
+struct DesktopCancelRegistry(
+    std::sync::Mutex<std::collections::HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>,
+);
 
 #[cfg(feature = "desktop")]
-impl DesktopAnalyzeCancels {
+impl DesktopCancelRegistry {
     fn new() -> Self {
         Self(std::sync::Mutex::new(std::collections::HashMap::new()))
     }
 
-    fn register(&self, request_id: u64) -> Arc<std::sync::atomic::AtomicBool> {
-        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        if let Ok(mut map) = self.0.lock() {
-            map.insert(request_id, Arc::clone(&flag));
+    fn register(&self, request_id: u64) -> Result<Arc<std::sync::atomic::AtomicBool>, String> {
+        if request_id == 0 {
+            return Err("无效的请求 ID".into());
         }
-        flag
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = map.insert(request_id, Arc::clone(&flag)) {
+            prev.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(flag)
     }
 
-    fn remove(&self, request_id: u64) {
+    fn remove_if_same(&self, request_id: u64, flag: &Arc<std::sync::atomic::AtomicBool>) {
         if let Ok(mut map) = self.0.lock() {
-            map.remove(&request_id);
+            if map.get(&request_id).is_some_and(|cur| Arc::ptr_eq(cur, flag)) {
+                map.remove(&request_id);
+            }
         }
     }
 
@@ -463,6 +510,12 @@ impl DesktopAnalyzeCancels {
 }
 
 #[cfg(feature = "desktop")]
+struct DesktopAnalyzeCancels(DesktopCancelRegistry);
+
+#[cfg(feature = "desktop")]
+struct DesktopPickCancels(DesktopCancelRegistry);
+
+#[cfg(feature = "desktop")]
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AnalyzeStreamDeltaEvent {
@@ -477,11 +530,15 @@ async fn analyze_stock(
     ai_slots: tauri::State<'_, DesktopAiSlots>,
     request: deepseek::AnalyzeRequest,
 ) -> Result<deepseek::AnalyzeResult, String> {
-    let _permit = ai_slots
+    let permit = ai_slots
         .try_acquire()
         .ok_or_else(|| "已有 AI 分析任务正在进行，请稍候".to_string())?;
     let cfg = settings.get()?;
-    block_in(move || crate::deepseek::analyze_stock(&cfg, request)).await
+    block_in(move || {
+        let _permit = permit;
+        crate::deepseek::analyze_stock(&cfg, request)
+    })
+    .await
 }
 
 #[cfg(feature = "desktop")]
@@ -490,7 +547,16 @@ fn cancel_analyze(
     cancels: tauri::State<'_, Arc<DesktopAnalyzeCancels>>,
     request_id: u64,
 ) {
-    cancels.cancel(request_id);
+    cancels.0.cancel(request_id);
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+fn cancel_pick(
+    cancels: tauri::State<'_, Arc<DesktopPickCancels>>,
+    request_id: u64,
+) {
+    cancels.0.cancel(request_id);
 }
 
 #[cfg(feature = "desktop")]
@@ -508,19 +574,21 @@ async fn analyze_stock_stream(
         .ok_or_else(|| "已有 AI 分析任务正在进行，请稍候".to_string())?;
     let cfg = settings.get()?;
     let cancel_store = Arc::clone(&cancels);
-    let cancel_flag = cancel_store.register(request_id);
+    let cancel_flag = cancel_store.0.register(request_id)?;
     struct CancelCleanup {
         store: Arc<DesktopAnalyzeCancels>,
         id: u64,
+        flag: Arc<std::sync::atomic::AtomicBool>,
     }
     impl Drop for CancelCleanup {
         fn drop(&mut self) {
-            self.store.remove(self.id);
+            self.store.0.remove_if_same(self.id, &self.flag);
         }
     }
     let _cleanup = CancelCleanup {
         store: cancel_store,
         id: request_id,
+        flag: Arc::clone(&cancel_flag),
     };
     block_in(move || {
         crate::deepseek::analyze_stock_stream(&cfg, request, &cancel_flag, |chunk| {
@@ -541,13 +609,37 @@ async fn analyze_stock_stream(
 async fn pick_stocks(
     settings: tauri::State<'_, Arc<SettingsState>>,
     ai_slots: tauri::State<'_, DesktopAiSlots>,
+    cancels: tauri::State<'_, Arc<DesktopPickCancels>>,
+    request_id: Option<u64>,
     request: stock_pick::StockPickRequest,
 ) -> Result<stock_pick::StockPickResult, String> {
     let _permit = ai_slots
         .try_acquire()
         .ok_or_else(|| "已有 AI 选股或分析任务正在进行，请稍候".to_string())?;
     let cfg = settings.get()?;
-    block_in(move || stock_pick::pick_stocks(&cfg, request)).await
+    let registered = if let Some(id) = request_id.filter(|id| *id > 0) {
+        let store = Arc::clone(&cancels);
+        let flag = store.0.register(id)?;
+        Some((store, id, flag))
+    } else {
+        None
+    };
+    let cancel_flag = registered
+        .as_ref()
+        .map(|(_, _, flag)| Arc::clone(flag))
+        .unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    struct PickCancelCleanup {
+        registered: Option<(Arc<DesktopPickCancels>, u64, Arc<std::sync::atomic::AtomicBool>)>,
+    }
+    impl Drop for PickCancelCleanup {
+        fn drop(&mut self) {
+            if let Some((store, id, flag)) = self.registered.take() {
+                store.0.remove_if_same(id, &flag);
+            }
+        }
+    }
+    let _cleanup = PickCancelCleanup { registered };
+    block_in(move || stock_pick::pick_stocks_cancelable(&cfg, request, &cancel_flag)).await
 }
 
 #[cfg(feature = "desktop")]
@@ -663,7 +755,9 @@ async fn reveal_app_log(app: tauri::AppHandle) -> Result<String, String> {
     .await?;
     #[cfg(mobile)]
     {
-        open_local_path(&app, &path)?;
+        let _ = app;
+        // Android 7+ 禁止直接用原始路径发起 ACTION_VIEW，tauri-plugin-opener 移动端的 open_path 也会拒收裸路径；
+        // 直接返回日志文件路径，由前端展示并支持一键复制。
         return Ok(path.to_string_lossy().into_owned());
     }
     #[cfg(not(mobile))]
@@ -686,8 +780,17 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(refresh_state)
         .manage(DesktopAiSlots::new())
-        .manage(Arc::new(DesktopAnalyzeCancels::new()))
+        .manage(Arc::new(DesktopAnalyzeCancels(DesktopCancelRegistry::new())))
+        .manage(Arc::new(DesktopPickCancels(DesktopCancelRegistry::new())))
         .setup(|app| {
+            #[cfg(target_os = "android")]
+            let log_dir = app
+                .path()
+                .app_data_dir()
+                .map(|d| d.join("files").join("logs"))
+                .or_else(|_| app.path().app_log_dir())
+                .unwrap_or_else(|_| std::env::temp_dir().join("gp-ladder").join("logs"));
+            #[cfg(not(target_os = "android"))]
             let log_dir = app
                 .path()
                 .app_log_dir()
@@ -733,6 +836,7 @@ pub fn run() {
             refresh_watchlist_quotes,
             export_snapshot,
             save_watch_export,
+            save_text_export,
             get_holder_count,
             get_stock_character,
             get_stock_kline,
@@ -743,6 +847,7 @@ pub fn run() {
             analyze_stock_stream,
             cancel_analyze,
             pick_stocks,
+            cancel_pick,
             get_app_logs,
             get_app_log_path,
             write_app_log,
@@ -759,6 +864,7 @@ pub fn run() {
     app.run(move |_app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             refresh_on_exit.cancel_and_join(std::time::Duration::from_secs(3));
+            applog::flush();
         }
     });
 }

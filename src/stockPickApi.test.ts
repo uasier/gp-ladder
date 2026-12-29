@@ -30,11 +30,28 @@ describe("AI stock-pick transport", () => {
     expect(JSON.parse(options.body)).toEqual(request)
   })
 
-  it("uses the same request through Tauri on desktop and Android", async () => {
+  it("uses the same request through Tauri on desktop and Android and forwards abort to cancel_pick", async () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} })
-    vi.mocked(invoke).mockResolvedValue({ picks: [], candidateCount: 1 })
-    await pickStocks(request)
-    expect(invoke).toHaveBeenCalledWith("pick_stocks", { request })
+    const ac = new AbortController()
+    let resolvePick!: (v: unknown) => void
+    vi.mocked(invoke).mockImplementation((cmd: string) => {
+      if (cmd === "pick_stocks") {
+        return new Promise((resolve) => {
+          resolvePick = resolve
+        })
+      }
+      return Promise.resolve(undefined)
+    })
+    const pending = pickStocks(request, { signal: ac.signal })
+    expect(invoke).toHaveBeenCalledWith(
+      "pick_stocks",
+      expect.objectContaining({ request, requestId: expect.any(Number) }),
+    )
+    const callArgs = vi.mocked(invoke).mock.calls[0][1] as { requestId: number }
+    ac.abort()
+    expect(invoke).toHaveBeenCalledWith("cancel_pick", { requestId: callArgs.requestId })
+    resolvePick({ picks: [], candidateCount: 1 })
+    await pending
   })
 
   it("preserves actionable validation errors from the backend", async () => {
