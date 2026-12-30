@@ -46,8 +46,10 @@ import {
   daysFromCounts,
   filterAndCountFacets,
   formatDailyPctFilterLabel,
+  getRecentUptrend,
   hasActiveFilters,
   isDailyPctFilterActive,
+  isStStock,
   normalizeStockCode,
   sortRows,
   topIndustriesFromCounts,
@@ -173,6 +175,7 @@ export default function App() {
   })
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false)
   const [sectorHeatOpen, setSectorHeatOpen] = useState(false)
+  const preTrendFiltersRef = useRef<Partial<Record<BoardKind, FilterState>>>({})
   const [customPresets, setCustomPresets] = useState<FilterPreset[]>(() => loadCustomPresets())
   const customPresetsRef = useRef(customPresets)
   customPresetsRef.current = customPresets
@@ -362,6 +365,8 @@ export default function App() {
       dailyPctDays: filters.dailyPctDays,
       dailyPctMin: filters.dailyPctMin,
       dailyPctMax: filters.dailyPctMax,
+      recentUptrend: filters.recentUptrend,
+      uptrendWithPullback: filters.uptrendWithPullback,
       priceRange: filters.priceRange,
       priceMin: filters.priceMin,
       priceMax: filters.priceMax,
@@ -390,6 +395,8 @@ export default function App() {
       filters.dailyPctDays,
       filters.dailyPctMin,
       filters.dailyPctMax,
+      filters.recentUptrend,
+      filters.uptrendWithPullback,
       filters.priceRange,
       filters.priceMin,
       filters.priceMax,
@@ -443,6 +450,17 @@ export default function App() {
     () => hasActiveFilters(filters, defaultFiltersForBoard),
     [filters, defaultFiltersForBoard],
   )
+  const uptrendStats = useMemo(() => {
+    let count = 0
+    let hasZeroDays = false
+    for (let i = 0; i < activeSnapshot.rows.length; i += 1) {
+      const row = activeSnapshot.rows[i]
+      if (!hasZeroDays && (Number(row["连涨天数"]) || 0) === 0) hasZeroDays = true
+      if (filters.excludeSt && isStStock(row["股票简称"])) continue
+      if (getRecentUptrend(row)) count += 1
+    }
+    return { count, hasZeroDays }
+  }, [activeSnapshot.rows, filters.excludeSt])
 
   useEffect(() => {
     if (!hasDeepseekKey) return
@@ -678,7 +696,7 @@ export default function App() {
         ? "正在抓取昨日涨停今红…"
         : currentBoard === "zt"
           ? "正在计算涨停天梯…"
-          : "正在计算连涨天梯…",
+          : "正在同步全市场行情与连涨趋势…",
       "busy",
     )
     try {
@@ -842,6 +860,7 @@ export default function App() {
 
   const handleApplyPreset = useCallback(
     (preset: FilterPreset) => {
+      delete preTrendFiltersRef.current[boardRef.current]
       const base = boardRef.current === "lxsz" ? DEFAULT_FILTERS : ZT_FILTERS
       setFilters((cur) => applyPresetToFilters(preset, cur, base))
       if (preset.rule) {
@@ -1132,8 +1151,56 @@ export default function App() {
   }
 
   const handleResetFilters = useCallback(() => {
+    delete preTrendFiltersRef.current[boardRef.current]
     setFilters(boardRef.current === "lxsz" ? DEFAULT_FILTERS : ZT_FILTERS)
   }, [setFilters])
+
+  const handleToggleUptrend = useCallback(() => {
+    const currentBoard = boardRef.current
+    const currentlyOn = filters.recentUptrend
+    if (!currentlyOn) {
+      preTrendFiltersRef.current[currentBoard] = filters
+      setFilters((cur) => ({
+        ...cur,
+        recentUptrend: true,
+        uptrendWithPullback: false,
+        onlyHighlight: false,
+        dailyPctDays: null,
+        dailyPctMin: null,
+        dailyPctMax: null,
+        todayPctMin: null,
+        todayPctMax: null,
+        exactDay: null,
+        minDays: 0,
+        sort: "trendPct",
+      }))
+      if (
+        currentBoard === "lxsz" &&
+        activeSnapshot.rows.length > 0 &&
+        !uptrendStats.hasZeroDays
+      ) {
+        showBanner(
+          "已开启近 3–5 日上涨趋势发现；当前为旧版仅上涨缓存，点击「刷新」可覆盖全市场含当日回调股",
+          "success",
+        )
+      } else {
+        showBanner("已一键发现近 3–5 日整体持续上涨趋势（含中间回调）", "success")
+      }
+      return
+    }
+    const saved = preTrendFiltersRef.current[currentBoard]
+    delete preTrendFiltersRef.current[currentBoard]
+    setFilters((cur) =>
+      saved
+        ? { ...saved, keyword: cur.keyword, viewMode: cur.viewMode }
+        : {
+            ...cur,
+            recentUptrend: false,
+            uptrendWithPullback: false,
+            sort: cur.sort === "trendPct" ? "days" : cur.sort,
+          },
+    )
+  }, [filters, setFilters, activeSnapshot.rows.length, uptrendStats.hasZeroDays, showBanner])
 
   const handleContextStock = useCallback((item: StockRow, x: number, y: number) => {
     setMenu({ x, y, item })
@@ -1203,6 +1270,7 @@ export default function App() {
           rule={rule}
           inline={useInlineInspector}
           dailyPctDays={page === "watch" ? null : activeDailyPctDays}
+          recentUptrend={page !== "watch" && filters.recentUptrend}
           onClose={handleCloseDrawer}
           onAnalyze={(stock) => void handleAnalyze(stock)}
           analyzeLabel={page !== "watch" && board === "jjzt" ? "昨涨今红分析" : "AI 短线复盘"}
@@ -1235,6 +1303,9 @@ export default function App() {
         keyword={filters.keyword}
         onKeywordChange={handleKeywordChange}
         keywordRef={keywordRef}
+        recentUptrend={filters.recentUptrend}
+        uptrendCount={snapshotBoard === board ? uptrendStats.count : 0}
+        onToggleUptrend={handleToggleUptrend}
         pickCandidateCount={snapshotBoard === board ? filtered.length : 0}
         pickLoading={pickLoading}
         onPickStocks={handlePickStable}
@@ -1338,6 +1409,8 @@ export default function App() {
               industries={industries}
               activeMoreCount={activeMoreCount}
               hasActiveFilters={filtersActive}
+              uptrendCount={snapshotBoard === board ? uptrendStats.count : 0}
+              onToggleUptrend={handleToggleUptrend}
               autoRefreshSec={autoRefreshSec}
               autoRefreshAnytime={autoRefreshAnytime}
               autoRefreshStatus={autoRefreshState.status}
@@ -1379,6 +1452,36 @@ export default function App() {
                   </span>
 
                   <div className="active-filter-pills">
+                    {filters.recentUptrend ? (
+                      <>
+                        <button
+                          type="button"
+                          className="active-pill is-trend"
+                          onClick={handleToggleUptrend}
+                          title="点击退出近期上涨趋势发现并恢复之前筛选"
+                        >
+                          近期上涨趋势(3-5日) ✕
+                        </button>
+                        {filters.uptrendWithPullback ? (
+                          <button
+                            type="button"
+                            className="active-pill is-trend"
+                            onClick={() => handleChangeFilters({ uptrendWithPullback: false })}
+                          >
+                            仅含回调 ✕
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="active-pill is-trend-opt"
+                            onClick={() => handleChangeFilters({ uptrendWithPullback: true })}
+                            title="只保留最近 3–5 天中存在回调/下跌日的震荡上涨股"
+                          >
+                            + 仅看含回调
+                          </button>
+                        )}
+                      </>
+                    ) : null}
                     {filters.onlyHighlight ? (
                       <button
                         type="button"
@@ -1403,7 +1506,10 @@ export default function App() {
                         className="active-pill"
                         onClick={() => handleChangeFilters({ exactDay: null })}
                       >
-                        {filters.exactDay}{board === "lxsz" ? "天" : "板"} ✕
+                        {filters.exactDay === 0 && board === "lxsz"
+                          ? "今日平/跌"
+                          : `${filters.exactDay}${board === "lxsz" ? "天" : "板"}`}{" "}
+                        ✕
                       </button>
                     ) : null}
                     {filters.minDays > 0 ? (
@@ -1503,6 +1609,7 @@ export default function App() {
                     onChange={(e) => handleChangeFilters({ sort: e.target.value as SortKey })}
                   >
                     <option value="days">按梯队天数</option>
+                    <option value="trendPct">按近期趋势涨幅</option>
                     <option value="pct">按累计涨幅</option>
                     <option value="todayPct">按今日涨幅</option>
                     <option value="avgPct">按日均涨幅</option>
@@ -1551,6 +1658,25 @@ export default function App() {
               ) : null}
 
               <main className="stage-scroll">
+                {filters.recentUptrend &&
+                board === "lxsz" &&
+                !historyDate &&
+                activeSnapshot.rows.length > 0 &&
+                !uptrendStats.hasZeroDays ? (
+                  <div className="trend-fullmarket-hint" role="status">
+                    <span>
+                      当前缓存仅包含当日上涨标的；点击右侧「刷新全市场」即可同步全市场含当日回调但近 3–5 日持续上涨的趋势股。
+                    </span>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={handleLadderRefresh}
+                      disabled={refreshing}
+                    >
+                      {refreshing ? "同步中…" : "刷新全市场"}
+                    </button>
+                  </div>
+                ) : null}
                 <Ladder
                   rows={activeSnapshot.rows}
                   filtered={filtered}
@@ -1564,6 +1690,7 @@ export default function App() {
                   onContextStock={handleContextStock}
                   board={board}
                   dailyPctDays={activeDailyPctDays}
+                  recentUptrend={filters.recentUptrend}
                   watchedCodes={watchedCodes}
                   onWatch={openWatchFromStock}
                 />

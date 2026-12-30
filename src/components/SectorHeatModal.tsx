@@ -43,6 +43,10 @@ export function SectorHeatModal({
   useDialogFocus(open, panelRef)
 
   const sectors = useMemo(() => computeSectorHeat(rows, rule, sortBy), [rows, rule, sortBy])
+  const aggregatedCount = useMemo(
+    () => sectors.reduce((sum, row) => sum + row.count, 0),
+    [sectors],
+  )
   const maxHeat = useMemo(
     () => sectors.reduce((best, row) => Math.max(best, row.heatScore), 1),
     [sectors],
@@ -80,7 +84,9 @@ export function SectorHeatModal({
           <div>
             <h2 id="sector-heat-title">板块热度与梯队透视</h2>
             <p className="sector-heat-sub">
-              基于当前榜单 {rows.length} 只标的聚合 {sectors.length} 个行业板块 · 点击行业一键联动筛选
+              {aggregatedCount > 0 && aggregatedCount < rows.length
+                ? `基于全市场 ${rows.length} 只中的 ${aggregatedCount} 只连涨标的聚合 ${sectors.length} 个行业板块 · 点击行业一键联动筛选`
+                : `基于当前榜单 ${rows.length} 只标的聚合 ${sectors.length} 个行业板块 · 点击行业一键联动筛选`}
             </p>
           </div>
           <button type="button" className="modal-close" onClick={onClose} aria-label="关闭">

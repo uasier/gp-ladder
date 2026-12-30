@@ -223,6 +223,18 @@
   color: var(--up);
 }
 
+.ws-toggle-chip.is-trend {
+  border-color: var(--up-border);
+  color: var(--up);
+}
+
+.ws-toggle-chip.is-trend.on {
+  border-color: var(--up);
+  background: var(--up-bg);
+  color: var(--up);
+  font-weight: 650;
+}
+
 .ws-price-row {
   display: flex;
   flex-wrap: wrap;
@@ -423,6 +435,10 @@
 .ws-rail-row.is-high:not(.on) .ws-rail-label {
   color: var(--up);
   font-weight: 600;
+}
+
+.ws-rail-row.is-muted:not(.on) .ws-rail-label {
+  color: var(--muted);
 }
 
 .ws-rail-label,

@@ -5,6 +5,7 @@ import { AnalyzeFloat, stripStreamingScoreTail } from "./AnalyzeFloat"
 import { HistoryBar } from "./HistoryBar"
 import { SettingsModal } from "./SettingsModal"
 import { StockKlineCard } from "./StockKlineCard"
+import { Toolbar } from "./Toolbar"
 import { WatchlistBatchModal } from "./WatchlistBatchModal"
 import { WorkspaceSidebar } from "./WorkspaceSidebar"
 import { Ladder } from "./Ladder"
@@ -336,5 +337,127 @@ describe("Consecutive daily gain quick filter UI integration", () => {
     expect(screen.getByText("近3日")).toBeTruthy()
     expect(screen.getByText("+1.8%")).toBeTruthy()
     expect(screen.getAllByText("+3.2%")).toHaveLength(2)
+  })
+})
+
+describe("One-click recent uptrend discovery & full-market UI integration", () => {
+  it("triggers 1-click trend discovery, shows full-market KPI and trend badges for pullback stocks", () => {
+    const onToggleUptrend = vi.fn()
+    const onChangeFilters = vi.fn()
+    const pullbackRow: StockRow = {
+      股票代码: "300750",
+      股票简称: "宁德时代",
+      连涨天数: "0",
+      连续涨跌幅: "-1.10%",
+      今日涨跌幅: "-1.10%",
+      现价: "248.50",
+      今日换手率: "1.40%",
+      散户指数: "-4.20%",
+      所属行业: "电池",
+      近日涨幅: "2.80,2.10,-0.80,3.40,-1.10",
+    }
+    const risingRow: StockRow = {
+      股票代码: "600519",
+      股票简称: "贵州茅台",
+      连涨天数: "3",
+      连续涨跌幅: "6.40%",
+      今日涨跌幅: "+2.10%",
+      现价: "1530.00",
+      今日换手率: "0.90%",
+      散户指数: "-6.00%",
+      所属行业: "白酒",
+      近日涨幅: "1.80,2.40,2.10",
+    }
+
+    render(
+      <>
+        <Toolbar
+          settings={null}
+          page="lxsz"
+          watchCount={0}
+          recentUptrend
+          uptrendCount={2}
+          onToggleUptrend={onToggleUptrend}
+          onPageChange={vi.fn()}
+          updatedAt="2026-12-30 15:00:00"
+          refreshing={false}
+          onRefresh={vi.fn()}
+          onCancel={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onOpenAbout={vi.fn()}
+          theme="dark"
+          onToggleTheme={vi.fn()}
+          update={null}
+        />
+        <WorkspaceSidebar
+          open
+          board="lxsz"
+          snapshot={{
+            rows: [risingRow, pullbackRow],
+            updatedAt: "2026-12-30 15:00:00",
+            count: 2,
+            maxDays: 3,
+            quoteAt: "2026-12-30 15:00:00",
+            industries: ["白酒", "电池"],
+          }}
+          filters={{ ...DEFAULT_FILTERS, recentUptrend: true, onlyHighlight: false, dailyPctDays: null, dailyPctMin: null, dailyPctMax: null }}
+          rule={DEFAULT_HIGHLIGHT}
+          customPresets={[]}
+          days={[3, 0]}
+          dayCounts={{ 3: 1, 0: 1 }}
+          dayTotal={2}
+          industries={[{ name: "电池", count: 1 }, { name: "白酒", count: 1 }]}
+          activeMoreCount={0}
+          hasActiveFilters
+          uptrendCount={2}
+          onToggleUptrend={onToggleUptrend}
+          autoRefreshSec={0}
+          autoRefreshAnytime={false}
+          autoRefreshStatus="已关闭"
+          showLogBar={false}
+          onChangeFilters={onChangeFilters}
+          onResetFilters={vi.fn()}
+          onApplyPreset={vi.fn()}
+          onSavePreset={vi.fn()}
+          onDeletePreset={vi.fn()}
+          onOpenMoreFilters={vi.fn()}
+          onOpenSectorHeat={vi.fn()}
+          onChangeAutoRefreshSec={vi.fn()}
+          onToggleAutoRefreshAnytime={vi.fn()}
+          onExport={vi.fn()}
+          onToggleLogBar={vi.fn()}
+          onCloseMobile={vi.fn()}
+        />
+        <Ladder
+          rows={[risingRow, pullbackRow]}
+          filtered={[pullbackRow, risingRow]}
+          viewMode="cards"
+          rule={DEFAULT_HIGHLIGHT}
+          selectedCode={null}
+          refreshing={false}
+          recentUptrend
+          onRefresh={vi.fn()}
+          onReset={vi.fn()}
+          onSelect={vi.fn()}
+          onContextStock={vi.fn()}
+        />
+      </>,
+    )
+
+    // 顶栏「趋势发现」与侧栏「近期上涨趋势」均可一键触发
+    fireEvent.click(screen.getByRole("button", { name: /趋势发现/ }))
+    expect(onToggleUptrend).toHaveBeenCalledTimes(1)
+
+    // 侧栏显示全市场 KPI 与「今日平/跌」梯队及「仅含回调」子筛选
+    expect(screen.getByText("全市场")).toBeTruthy()
+    expect(screen.getByText("今日平/跌")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "仅含回调" }))
+    expect(onChangeFilters).toHaveBeenCalledWith({ uptrendWithPullback: true })
+
+    // 卡片按 5日趋势 / 3日趋势分组，当日回调但5日趋势向上的标的展示 5日 3阳2阴 与「今日回调」
+    expect(screen.getByText("5 日趋势")).toBeTruthy()
+    expect(screen.getByText("3 日趋势")).toBeTruthy()
+    expect(screen.getByText("5日 3阳2阴")).toBeTruthy()
+    expect(screen.getByText("今日回调")).toBeTruthy()
   })
 })

@@ -54,6 +54,8 @@ export function computeHistoryDiff(
   const prevByCode = new Map<string, StockRow>()
   const prevSectorCount = new Map<string, number>()
   for (const row of prevRows) {
+    // 全市场快照含当日平盘/回调股（连涨天数=0），晋级/新进/掉队仅统计活跃连涨或连板股。
+    if (rowDays(row) <= 0) continue
     const code = rowCode(row)
     if (!code) continue
     prevByCode.set(code, row)
@@ -67,12 +69,13 @@ export function computeHistoryDiff(
   const entrants: DiffStockItem[] = []
 
   for (const row of currentRows) {
+    const currDays = rowDays(row)
+    if (currDays <= 0) continue
     const code = rowCode(row)
     if (!code) continue
     currByCode.set(code, row)
     const ind = rowIndustry(row)
     currSectorCount.set(ind, (currSectorCount.get(ind) || 0) + 1)
-    const currDays = rowDays(row)
     const changePct = getTodayPct(row)
     const name = (row["股票简称"] || code).trim()
     const price = (row["现价"] || row["收盘价(元)"] || "").trim()

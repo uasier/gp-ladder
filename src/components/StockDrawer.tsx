@@ -18,12 +18,14 @@ import {
 } from "../watchlist"
 import {
   buildDetailUrl,
+  formatUptrendSummary,
   formatVolumeRatio,
   getAvgPct,
   getAvgTurnover,
   getBodyPct,
   getPrice,
   getRecentDailyPcts,
+  getRecentUptrend,
   getRetailIndex,
   getTodayPct,
   normalizeNumber,
@@ -37,6 +39,7 @@ type Props = {
   rule: HighlightRule
   inline?: boolean
   dailyPctDays?: number | null
+  recentUptrend?: boolean
   onClose: () => void
   onAnalyze?: (item: StockRow) => void
   analyzeLabel?: string
@@ -52,6 +55,7 @@ export function StockDrawer({
   rule,
   inline = false,
   dailyPctDays = null,
+  recentUptrend = false,
   onClose,
   onAnalyze,
   analyzeLabel = "AI 短线分析",
@@ -77,6 +81,7 @@ export function StockDrawer({
 
   if (!item) return null
   const hasStreak = Boolean(item["连板天数"] || item["连涨天数"])
+  const streakDays = Number(item["连板天数"] || item["连涨天数"]) || 0
   const hasStreakPct =
     parseMetricNumber(item["平均涨幅/天"]) !== null || parseMetricNumber(item["连续涨跌幅"]) !== null
   const hasStreakTurnover =
@@ -86,10 +91,13 @@ export function StockDrawer({
   const todayPct = getTodayPct(item)
   const bodyPct = getBodyPct(item)
   const recentDailyPcts = getRecentDailyPcts(item)
+  const uptrend = getRecentUptrend(item)
+  const highlightTrailDays =
+    recentUptrend && uptrend ? uptrend.days : dailyPctDays
   const drawerDailyPcts =
     recentDailyPcts.length > 0
       ? recentDailyPcts.slice(
-          Math.max(0, recentDailyPcts.length - Math.max(10, dailyPctDays ?? 0)),
+          Math.max(0, recentDailyPcts.length - Math.max(10, highlightTrailDays ?? 0)),
         )
       : []
   const hl = shouldHighlight(item, rule)
@@ -156,9 +164,17 @@ export function StockDrawer({
             <div className="drawer-tag-row">
               <span className="modern-tag">{item["所属行业"] || "行业未知"}</span>
               {hasStreak ? (
-                <span className="modern-tag stage">
-                  {item["连板天数"] || item["连涨天数"]}
-                  {item["连板天数"] ? "连板" : "连涨天"}
+                <span className={`modern-tag${streakDays > 0 ? " stage" : ""}`}>
+                  {item["连板天数"]
+                    ? `${item["连板天数"]}连板`
+                    : streakDays > 0
+                      ? `${streakDays}连涨天`
+                      : "当日平/跌"}
+                </span>
+              ) : null}
+              {uptrend ? (
+                <span className="modern-tag is-trend" title="近 3–5 个交易日整体持续上涨趋势">
+                  {formatUptrendSummary(uptrend)}
                 </span>
               ) : null}
               {hl ? <span className="gold-pill-star">精选</span> : null}
@@ -275,9 +291,13 @@ export function StockDrawer({
             <div className="modern-kv-grid">
               <div className="kv-box">
                 <span className="kv-k">{item["连板天数"] ? "连板身位" : "连涨天数"}</span>
-                <span className="kv-v gold font-mono">
+                <span className={`kv-v font-mono${streakDays > 0 ? " gold" : ""}`}>
                   {hasStreak
-                    ? `${item["连板天数"] || item["连涨天数"]} ${item["连板天数"] ? "连板" : "天"}`
+                    ? item["连板天数"]
+                      ? `${item["连板天数"]} 连板`
+                      : streakDays > 0
+                        ? `${streakDays} 天`
+                        : "当日平/跌"
                     : "--"}
                 </span>
               </div>
@@ -301,9 +321,9 @@ export function StockDrawer({
                   <div className="drawer-daily-pct-list font-mono">
                     {drawerDailyPcts.map((pct, idx) => {
                       const inWindow =
-                        dailyPctDays != null &&
-                        dailyPctDays >= 1 &&
-                        idx >= drawerDailyPcts.length - dailyPctDays
+                        highlightTrailDays != null &&
+                        highlightTrailDays >= 1 &&
+                        idx >= drawerDailyPcts.length - highlightTrailDays
                       return (
                         <span
                           key={idx}

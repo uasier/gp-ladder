@@ -133,6 +133,120 @@ export function parseDailyPctsRaw(raw: string | undefined, fallbackTodayPct: num
   return fallbackTodayPct !== null ? [fallbackTodayPct] : []
 }
 
+export type RecentUptrend = {
+  days: 3 | 4 | 5
+  totalPct: number
+  upDays: number
+  downDays: number
+  flatDays: number
+  hasPullback: boolean
+  maxDrawdownPct: number
+  score: number
+}
+
+/**
+ * 识别最近 3–5 个连续交易日整体持续上涨趋势（允许中间或末日出现温和回调）：
+ * - 优先匹配最长满足条件的窗口（5 > 4 > 3），且起始日必须收涨（p[0] > 0）；
+ * - 窗口复利累计涨幅 >= 2.0%，多数交易日上涨（3日>=2阳、4日>=3阳、5日>=3阳）；
+ * - 回撤受控：无单日深跌（<= -4%）、无连续 2 日下跌、末日较窗口高点回撤 <= 3.0%、
+ *   过程不深破起点（>= -1.0%），且末日收盘严格高于首日收盘（剔除首日脉冲后阴跌）；
+ * - 整体线性回归斜率为正，且 4–5 日窗口末日高于中点。
+ */
+export function detectRecentUptrend(dailyPcts: readonly number[]): RecentUptrend | null {
+  const len = dailyPcts.length
+  if (len < 3) return null
+  const windows: Array<5 | 4 | 3> = [5, 4, 3]
+  for (let w = 0; w < windows.length; w += 1) {
+    const k = windows[w]
+    if (len < k) continue
+    const start = len - k
+    const firstPct = dailyPcts[start]
+    if (!Number.isFinite(firstPct) || firstPct <= 0) continue
+
+    let valid = true
+    let upDays = 0
+    let downDays = 0
+    let flatDays = 0
+    let prevDown = false
+    const curve: number[] = new Array(k + 1)
+    curve[0] = 1
+    let peak = 1
+    let minAfterStart = Infinity
+
+    for (let i = 0; i < k; i += 1) {
+      const pct = dailyPcts[start + i]
+      if (!Number.isFinite(pct) || pct <= -4.0) {
+        valid = false
+        break
+      }
+      if (pct > 0) {
+        upDays += 1
+        prevDown = false
+      } else if (pct < 0) {
+        if (prevDown) {
+          valid = false
+          break
+        }
+        downDays += 1
+        prevDown = true
+      } else {
+        flatDays += 1
+        prevDown = false
+      }
+      const nextVal = curve[i] * (1 + pct / 100)
+      curve[i + 1] = nextVal
+      if (nextVal > peak) peak = nextVal
+      if (nextVal < minAfterStart) minAfterStart = nextVal
+    }
+    if (!valid) continue
+
+    const minUpDays = k === 3 ? 2 : 3
+    if (upDays < minUpDays) continue
+
+    const endVal = curve[k]
+    const totalPct = (endVal - 1) * 100
+    if (totalPct < 2.0) continue
+    if (minAfterStart < 0.99) continue
+    if (endVal <= curve[1]) continue
+    if (k >= 4 && endVal <= curve[Math.floor(k / 2)]) continue
+
+    const maxDrawdownPct = peak > 0 ? ((peak - endVal) / peak) * 100 : 0
+    if (maxDrawdownPct > 3.0 + 1e-9) continue
+
+    // 最小二乘斜率分子（x = 0..k，均值为 k/2）
+    const meanX = k / 2
+    let slopeNum = 0
+    for (let i = 0; i <= k; i += 1) {
+      slopeNum += (i - meanX) * curve[i]
+    }
+    if (slopeNum <= 0) continue
+
+    const score = totalPct * (0.7 + 0.3 * (upDays / k)) - maxDrawdownPct * 0.5
+    return {
+      days: k,
+      totalPct,
+      upDays,
+      downDays,
+      flatDays,
+      hasPullback: downDays > 0,
+      maxDrawdownPct,
+      score,
+    }
+  }
+  return null
+}
+
+export function formatUptrendSummary(trend: RecentUptrend): string {
+  const sign = trend.totalPct > 0 ? "+" : ""
+  const shape =
+    trend.downDays > 0
+      ? `${trend.upDays}阳${trend.downDays}阴`
+      : trend.flatDays > 0
+        ? `${trend.upDays}阳${trend.flatDays}平`
+        : `${trend.upDays}连阳`
+  return `${trend.days}日趋势 ${sign}${trend.totalPct.toFixed(1)}% · ${shape}`
+}
+
 type RowMetrics = {
   days: number
   pctTotal: number | null
@@ -140,6 +254,7 @@ type RowMetrics = {
   avgTurnover: number
   todayPct: number | null
   dailyPcts: number[]
+  uptrend: RecentUptrend | null
   openGainPct: number | null
   bodyPct: number | null
   todayTurnover: number | null
@@ -186,13 +301,15 @@ function getRowMetrics(item: StockRow): RowMetrics {
   const codeRaw = String(item["股票代码"] || "")
 
   const todayPct = parseMetricNumber(item["今日涨跌幅"])
+  const dailyPcts = parseDailyPctsRaw(item["近日涨幅"], todayPct)
   const metrics: RowMetrics = {
     days,
     pctTotal,
     avgPct,
     avgTurnover,
     todayPct,
-    dailyPcts: parseDailyPctsRaw(item["近日涨幅"], todayPct),
+    dailyPcts,
+    uptrend: detectRecentUptrend(dailyPcts),
     openGainPct: parseMetricNumber(item["今开涨幅"]),
     bodyPct: parseMetricNumber(item["实体涨幅"]),
     todayTurnover: parseMetricNumber(item["今日换手率"]),
@@ -233,6 +350,29 @@ export function getTodayPct(item: StockRow): number | null {
 /** 获取标的截至最新交易日的连续逐日涨幅序列（旧 -> 新）。 */
 export function getRecentDailyPcts(item: StockRow): number[] {
   return getRowMetrics(item).dailyPcts
+}
+
+/** 获取标的最近 3–5 日整体持续上涨趋势识别结果（WeakMap 缓存）。 */
+export function getRecentUptrend(item: StockRow): RecentUptrend | null {
+  return getRowMetrics(item).uptrend
+}
+
+/** 按趋势窗口天数（5日 > 4日 > 3日）分组，避免回调股在卡片视图中被埋在 0 天组。 */
+export function groupByUptrendDays(list: StockRow[]): { day: number; items: StockRow[] }[] {
+  const grouped = new Map<number, StockRow[]>()
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i]
+    const day = getRowMetrics(item).uptrend?.days ?? 0
+    let bucket = grouped.get(day)
+    if (!bucket) {
+      bucket = []
+      grouped.set(day, bucket)
+    }
+    bucket.push(item)
+  }
+  return [...grouped.entries()]
+    .sort((a, b) => b[0] - a[0])
+    .map(([day, items]) => ({ day, items }))
 }
 
 /** 校验标的最近 N 个连续交易日是否每天涨幅均落在 [min, max] 含边界区间内。 */
@@ -493,6 +633,8 @@ export function hasActiveFilters(
     filters.dailyPctDays !== defaults.dailyPctDays ||
     filters.dailyPctMin !== defaults.dailyPctMin ||
     filters.dailyPctMax !== defaults.dailyPctMax ||
+    filters.recentUptrend !== defaults.recentUptrend ||
+    filters.uptrendWithPullback !== defaults.uptrendWithPullback ||
     filters.retailRange !== "all" ||
     filters.industry !== "all" ||
     filters.keyword.trim() !== "" ||
@@ -524,6 +666,15 @@ function compareNullableDesc(a: number | null, b: number | null): number {
 
 const sorters: Record<SortKey, (a: StockRow, b: StockRow) => number> = {
   days: (a, b) => getRowMetrics(b).days - getRowMetrics(a).days,
+  trendPct: (a, b) => {
+    const ma = getRowMetrics(a)
+    const mb = getRowMetrics(b)
+    const cmp = compareNullableDesc(ma.uptrend?.totalPct ?? null, mb.uptrend?.totalPct ?? null)
+    if (cmp !== 0) return cmp
+    const scoreCmp = compareNullableDesc(ma.uptrend?.score ?? null, mb.uptrend?.score ?? null)
+    if (scoreCmp !== 0) return scoreCmp
+    return compareNullableDesc(ma.pctTotal, mb.pctTotal)
+  },
   pct: (a, b) => compareNullableDesc(getRowMetrics(a).pctTotal, getRowMetrics(b).pctTotal),
   todayPct: (a, b) => compareNullableDesc(getRowMetrics(a).todayPct, getRowMetrics(b).todayPct),
   avgPct: (a, b) => getRowMetrics(b).avgPct - getRowMetrics(a).avgPct,
@@ -551,6 +702,8 @@ type CompiledCommonFilter = {
   dailyPctDays: number
   dailyPctMin: number | null
   dailyPctMax: number | null
+  recentUptrend: boolean
+  uptrendWithPullback: boolean
   hasVolumeRatio: boolean
   volumeRatioMin: number | null
   volumeRatioMax: number | null
@@ -600,6 +753,8 @@ function compileCommonFilter(filters: FilterCriteria): CompiledCommonFilter {
     dailyPctDays: filters.dailyPctDays ?? 0,
     dailyPctMin: filters.dailyPctMin,
     dailyPctMax: filters.dailyPctMax,
+    recentUptrend: filters.recentUptrend,
+    uptrendWithPullback: filters.uptrendWithPullback,
     hasVolumeRatio: filters.volumeRatioMin !== null || filters.volumeRatioMax !== null,
     volumeRatioMin: filters.volumeRatioMin,
     volumeRatioMax: filters.volumeRatioMax,
@@ -641,6 +796,10 @@ function matchesCommon(m: RowMetrics, c: CompiledCommonFilter, rule: HighlightRu
   }
   if (c.hasDailyPct && !matchesConsecutiveDailyPct(m.dailyPcts, c.dailyPctDays, c.dailyPctMin, c.dailyPctMax)) {
     return false
+  }
+  if (c.recentUptrend) {
+    if (!m.uptrend) return false
+    if (c.uptrendWithPullback && !m.uptrend.hasPullback) return false
   }
   if (c.hasVolumeRatio) {
     if (m.volumeRatio === null) return false

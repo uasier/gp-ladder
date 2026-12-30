@@ -290,6 +290,14 @@
   background: var(--accent-bg);
 }
 
+.modern-tag.is-trend {
+  border-color: var(--up-border);
+  background: var(--up-bg);
+  color: var(--up);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
 .watch-drawer-card .drawer-group-title em {
   color: var(--muted);
   font-style: normal;

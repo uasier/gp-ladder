@@ -228,7 +228,7 @@ pub fn start_refresh(
     emit: Option<RefreshEmit>,
 ) -> Result<(), String> {
     let starting = match board {
-        BoardKind::Lxsz => "正在计算连涨天梯…",
+        BoardKind::Lxsz => "正在同步全市场行情与连涨趋势…",
         BoardKind::Zt => "正在计算涨停天梯…",
         BoardKind::Jjzt => "正在抓取昨日涨停今红…",
     };
@@ -397,9 +397,21 @@ fn run_refresh(
     }
     match result {
         Ok(snap) => {
-            let progress = match &snap.updated_at {
-                Some(ts) => format!("已更新 {} 只 · {ts}", snap.count),
-                None => format!("已更新 {} 只", snap.count),
+            let progress = if board == BoardKind::Lxsz {
+                let rising = snap
+                    .rows
+                    .iter()
+                    .filter(|r| r.get("连涨天数").is_some_and(|v| v != "0" && !v.is_empty()))
+                    .count();
+                match &snap.updated_at {
+                    Some(ts) => format!("已更新全市场 {} 只（连涨 {} 只） · {ts}", snap.count, rising),
+                    None => format!("已更新全市场 {} 只（连涨 {} 只）", snap.count, rising),
+                }
+            } else {
+                match &snap.updated_at {
+                    Some(ts) => format!("已更新 {} 只 · {ts}", snap.count),
+                    None => format!("已更新 {} 只", snap.count),
+                }
             };
             let cache_path = pipeline::cache_path(&settings, board);
             state.store_snapshot_cache(board, cache_path, Arc::new(snap));

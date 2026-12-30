@@ -35,6 +35,8 @@ export const BUILTIN_FILTER_PRESETS: FilterPreset[] = [
       dailyPctDays: null,
       dailyPctMin: null,
       dailyPctMax: null,
+      recentUptrend: false,
+      uptrendWithPullback: false,
       nearDayHigh: false,
       minDays: 0,
       exactDay: null,
@@ -54,6 +56,8 @@ export const BUILTIN_FILTER_PRESETS: FilterPreset[] = [
       dailyPctDays: null,
       dailyPctMin: null,
       dailyPctMax: null,
+      recentUptrend: false,
+      uptrendWithPullback: false,
       pctRange: "5-10",
       volumeRatioMin: 1.5,
       volumeRatioMax: null,
@@ -79,6 +83,8 @@ export const BUILTIN_FILTER_PRESETS: FilterPreset[] = [
       dailyPctDays: null,
       dailyPctMin: null,
       dailyPctMax: null,
+      recentUptrend: false,
+      uptrendWithPullback: false,
     },
   },
   {
@@ -97,6 +103,8 @@ export const BUILTIN_FILTER_PRESETS: FilterPreset[] = [
       dailyPctDays: null,
       dailyPctMin: null,
       dailyPctMax: null,
+      recentUptrend: false,
+      uptrendWithPullback: false,
       retailRange: "out",
       nearDayHigh: false,
       minDays: 0,
@@ -138,6 +146,8 @@ export function sanitizeFilterPatch(raw: unknown): Partial<FilterState> {
   }
   if ("dailyPctMin" in f) out.dailyPctMin = finiteOrNull(f.dailyPctMin)
   if ("dailyPctMax" in f) out.dailyPctMax = finiteOrNull(f.dailyPctMax)
+  if (typeof f.recentUptrend === "boolean") out.recentUptrend = f.recentUptrend
+  if (typeof f.uptrendWithPullback === "boolean") out.uptrendWithPullback = f.uptrendWithPullback
   if (typeof f.priceRange === "string") out.priceRange = f.priceRange
   if ("priceMin" in f) out.priceMin = finiteOrNull(f.priceMin)
   if ("priceMax" in f) out.priceMax = finiteOrNull(f.priceMax)

@@ -397,13 +397,17 @@ pub fn build_ladder(
     on_progress: impl Fn(&str) + Sync,
 ) -> Result<(Vec<StockRow>, String), String> {
     let days = prepare_days(dir, max_dates, cancel, &on_progress)?;
-    on_progress(&format!("正在根据 {} 个交易日计算连涨", days.len()));
+    on_progress(&format!("正在根据 {} 个交易日计算全市场连涨与趋势", days.len()));
     let latest_date = days.last().map(|d| d.date.clone()).unwrap_or_default();
     let rows = ladder_from_days(&days);
     if rows.is_empty() {
-        return Err("本地行情里暂无连涨股票".into());
+        return Err("本地行情里暂无可用股票数据".into());
     }
-    on_progress(&format!("连涨 {} 只", rows.len()));
+    let rising = rows
+        .iter()
+        .filter(|row| row.get("连涨天数").is_some_and(|v| v != "0" && !v.is_empty()))
+        .count();
+    on_progress(&format!("全市场 {} 只（连涨 {} 只）", rows.len(), rising));
     Ok((rows, latest_date))
 }
 
@@ -869,25 +873,10 @@ fn ladder_from_days<D: Borrow<DayFile>>(days: &[D]) -> Vec<StockRow> {
     let Some(last_day) = days.last().map(Borrow::borrow) else {
         return Vec::new();
     };
-    let prev_day = if days.len() >= 2 {
-        Some(days[days.len() - 2].borrow())
-    } else {
-        None
-    };
-    let prev_map: Option<HashMap<&str, f64>> = prev_day.map(|prev| {
-        let mut map = HashMap::with_capacity(prev.rows.len());
-        for bar in &prev.rows {
-            map.insert(bar.code.as_str(), bar.close);
-        }
-        map
-    });
-    // 仅保留最新交易日上涨的候选，跳过下跌/平盘/停牌股的历史构建。
-    let mut candidates: Vec<&str> = Vec::with_capacity(last_day.rows.len() / 2 + 1);
+    // 纳入最新交易日全市场全部有效非停牌标的（含当日平盘/回调股，连涨天数记 0），以便筛选近 3–5 日震荡上涨趋势。
+    let mut candidates: Vec<&str> = Vec::with_capacity(last_day.rows.len());
     for bar in &last_day.rows {
-        let prev_close = prev_map
-            .as_ref()
-            .and_then(|map| map.get(bar.code.as_str()).copied());
-        if is_up(bar, prev_close) {
+        if bar.close.is_finite() && bar.close > 0.0 {
             candidates.push(bar.code.as_str());
         }
     }
@@ -899,8 +888,8 @@ fn ladder_from_days<D: Borrow<DayFile>>(days: &[D]) -> Vec<StockRow> {
             bars.sort_by(|left, right| left.0.cmp(right.0));
             bars.dedup_by(|left, right| left.0 == right.0);
         }
-        if let Some(streak) = streak_of(code, &bars, &calendar, &calendar_index) {
-            ranked.push(streak);
+        if let Some(entry) = market_row_of(code, &bars, &calendar, &calendar_index) {
+            ranked.push(entry);
         }
     }
     ranked.sort_by(|left, right| {
@@ -924,6 +913,8 @@ struct Streak {
     days: i64,
     pct: f64,
     turnover: Option<f64>,
+    today_pct: Option<f64>,
+    today_turnover: Option<f64>,
     close: f64,
     high: Option<f64>,
     low: Option<f64>,
@@ -1084,13 +1075,18 @@ pub fn backfill_recent_daily_pcts(
     }
 }
 
-fn streak_of(
+fn build_streak_entry(
     code: &str,
     bars: &[(&str, &StoredBar)],
     calendar: &[&str],
     calendar_index: &HashMap<&str, usize>,
+    include_non_rising: bool,
 ) -> Option<Streak> {
     if bars.is_empty() {
+        return None;
+    }
+    let last = bars.last()?.1;
+    if !last.close.is_finite() || last.close <= 0.0 {
         return None;
     }
     let mut length = 0usize;
@@ -1107,13 +1103,20 @@ fn streak_of(
         }
         length += 1;
     }
-    if length == 0 {
+    if length == 0 && !include_non_rising {
         return None;
     }
-    let start = bars.len() - length;
-    let last = bars.last()?.1;
-    let pct = cumulative_pct_dated(bars, start)?;
-    let turnover = sum_turnover_dated(&bars[start..]);
+    let last_prev = previous_trading_close(bars, bars.len() - 1, calendar, calendar_index);
+    let today_pct = bar_daily_pct(last, last_prev);
+    let today_turnover = last.turnover;
+    let (pct, turnover) = if length > 0 {
+        let start = bars.len() - length;
+        let pct = cumulative_pct_dated(bars, start)?;
+        let turnover = sum_turnover_dated(&bars[start..]);
+        (pct, turnover)
+    } else {
+        (today_pct.unwrap_or(0.0), today_turnover)
+    };
     let recent_pcts = recent_daily_pcts(bars, calendar, calendar_index);
     let name = bars.iter().rev().find_map(|(_, bar)| {
         let name = bar.name.trim();
@@ -1134,11 +1137,31 @@ fn streak_of(
         days: length as i64,
         pct,
         turnover,
+        today_pct,
+        today_turnover,
         close: last.close,
         high: last.high,
         low: last.low,
         recent_pcts,
     })
+}
+
+fn streak_of(
+    code: &str,
+    bars: &[(&str, &StoredBar)],
+    calendar: &[&str],
+    calendar_index: &HashMap<&str, usize>,
+) -> Option<Streak> {
+    build_streak_entry(code, bars, calendar, calendar_index, false)
+}
+
+fn market_row_of(
+    code: &str,
+    bars: &[(&str, &StoredBar)],
+    calendar: &[&str],
+    calendar_index: &HashMap<&str, usize>,
+) -> Option<Streak> {
+    build_streak_entry(code, bars, calendar, calendar_index, true)
 }
 
 fn is_ex_rights_discontinuity(bar: &StoredBar, previous_close: f64) -> bool {
@@ -1236,8 +1259,15 @@ impl Streak {
         row.insert("收盘价(元)".into(), format_price(Some(self.close)));
         row.insert("最高价(元)".into(), format_price(self.high));
         row.insert("最低价(元)".into(), format_price(self.low));
+        row.insert("现价".into(), format_price(Some(self.close)));
         row.insert("连涨天数".into(), self.days.to_string());
         row.insert("连续涨跌幅".into(), format_signed_percent(Some(self.pct)));
+        if self.today_pct.is_some() {
+            row.insert("今日涨跌幅".into(), format_signed_percent(self.today_pct));
+        }
+        if let Some(turn) = self.today_turnover {
+            row.insert("今日换手率".into(), format!("{turn:.2}%"));
+        }
         row.insert(
             "累计换手率".into(),
             self.turnover.map(|value| format!("{value:.2}%")).unwrap_or_default(),
@@ -1587,7 +1617,7 @@ mod tests {
             day("2026-11-10", vec![bar("000001", 12.1, 11.0, Some(3.0)), bar("000002", 8.4, 8.5, Some(9.0))]),
         ];
         let rows = ladder_from_days(&days);
-        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["股票代码"], "000001");
         assert_eq!(rows[0]["连涨天数"], "3");
         assert_eq!(rows[0]["连续涨跌幅"], "34.44%");
@@ -1595,6 +1625,15 @@ mod tests {
         assert_eq!(rows[0]["收盘价(元)"], "12.10");
         assert_eq!(rows[0]["所属行业"], "银行");
         assert_eq!(rows[0]["序号"], "1");
+
+        // 全市场刷新保留当日回调股（连涨天数记 0，并保留完整连续逐日涨幅序列）
+        assert_eq!(rows[1]["股票代码"], "000002");
+        assert_eq!(rows[1]["连涨天数"], "0");
+        assert_eq!(rows[1]["连续涨跌幅"], "-1.18%");
+        assert_eq!(rows[1]["今日涨跌幅"], "-1.18%");
+        assert_eq!(rows[1]["累计换手率"], "9.00%");
+        assert_eq!(rows[1]["近日涨幅"], "-11.11,6.25,-1.18");
+        assert_eq!(rows[1]["序号"], "2");
     }
 
     #[test]
@@ -1609,8 +1648,37 @@ mod tests {
         assert_eq!(rows[0]["累计换手率"], "1.25%");
         assert_eq!(rows[0]["连续涨跌幅"], "5.00%");
 
-        let flat = vec![day("2026-11-10", vec![bar("000009", 10.0, 10.0, Some(1.0))])];
-        assert!(ladder_from_days(&flat).is_empty());
+        let flat_bar = bar("000009", 10.0, 10.0, Some(1.0));
+        let flat = vec![day("2026-11-10", vec![flat_bar.clone()])];
+        let flat_rows = ladder_from_days(&flat);
+        assert_eq!(flat_rows.len(), 1);
+        assert_eq!(flat_rows[0]["连涨天数"], "0");
+        assert_eq!(flat_rows[0]["连续涨跌幅"], "0.00%");
+        let cal = vec!["2026-11-10"];
+        let cal_idx = build_calendar_index(&cal);
+        assert!(streak_of("000009", &[("2026-11-10", &flat_bar)], &cal, &cal_idx).is_none());
+    }
+
+    #[test]
+    fn full_market_ladder_includes_pullback_stocks_with_recent_pcts_and_excludes_suspended() {
+        // 000001: 4 连阳后当日小幅回调 -0.8% -> 仍被纳入全市场快照，连涨天数=0 且保留完整 5 日涨幅
+        // 000002: 当日停牌（最新日缺失）-> 必须排除
+        // 000003: 近 3 日温和连涨 -> 排在 000001 前面
+        let days = vec![
+            day("2026-11-04", vec![named("000001", "趋势回调", 10.30, 10.00), named("000002", "停牌股", 10.50, 10.00), named("000003", "连涨股", 10.00, 10.10)]),
+            day("2026-11-05", vec![named("000001", "趋势回调", 10.506, 10.30), named("000002", "停牌股", 11.00, 10.50), named("000003", "连涨股", 10.20, 10.00)]),
+            day("2026-11-06", vec![named("000001", "趋势回调", 10.82118, 10.506), named("000002", "停牌股", 11.20, 11.00), named("000003", "连涨股", 10.404, 10.20)]),
+            day("2026-11-07", vec![named("000001", "趋势回调", 11.0376036, 10.82118), named("000003", "连涨股", 10.61208, 10.404)]),
+            day("2026-11-10", vec![named("000001", "趋势回调", 10.9493027712, 11.0376036), named("000003", "连涨股", 10.8243216, 10.61208)]),
+        ];
+        let rows = ladder_from_days(&days);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["股票代码"], "000003");
+        assert_eq!(rows[0]["连涨天数"], "4");
+        assert_eq!(rows[1]["股票代码"], "000001");
+        assert_eq!(rows[1]["连涨天数"], "0");
+        assert_eq!(rows[1]["近日涨幅"], "3.00,2.00,3.00,2.00,-0.80");
+        assert!(!rows.iter().any(|r| r["股票代码"] == "000002"));
     }
 
     #[test]

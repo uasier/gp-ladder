@@ -7,20 +7,24 @@ import {
   countByDay,
   countMoreFilters,
   daysFromCounts,
+  detectRecentUptrend,
   filterAndCountFacets,
   filterAndSort,
   filterRows,
   filtersWithoutFacet,
   formatDailyPctFilterLabel,
+  formatUptrendSummary,
   formatVolumeRatio,
   getAvgPct,
   getAvgTurnover,
   getBodyPct,
   getPrice,
   getRecentDailyPcts,
+  getRecentUptrend,
   getRetailIndex,
   getTodayTurnover,
   getVolumeRatio,
+  groupByUptrendDays,
   hasActiveFilters,
   isDailyPctFilterActive,
   isNearDayHigh,
@@ -466,6 +470,87 @@ describe("consecutive daily gain range filter", () => {
     const partial = { ...ZT_FILTERS, dailyPctDays: 3, dailyPctMin: null, dailyPctMax: null }
     expect(isDailyPctFilterActive(partial)).toBe(false)
     expect(countMoreFilters(partial)).toBe(0)
+  })
+})
+
+describe("recent 3-5 day sustained uptrend discovery", () => {
+  it("detects 3-5 day uptrends including intermediate dips and today mild pullbacks", () => {
+    // 5日阶梯上涨（中间1次回调）
+    const t5 = detectRecentUptrend([-3.0, 3.0, 2.0, -1.5, 2.5, 1.5])
+    expect(t5).not.toBeNull()
+    expect(t5!.days).toBe(5)
+    expect(t5!.upDays).toBe(4)
+    expect(t5!.downDays).toBe(1)
+    expect(t5!.hasPullback).toBe(true)
+    expect(t5!.totalPct).toBeCloseTo(7.66, 1)
+    expect(formatUptrendSummary(t5!)).toBe("5日趋势 +7.7% · 4阳1阴")
+
+    // 5日进二退一（2次不连续温和回调）
+    const t5TwoDip = detectRecentUptrend([2.5, -0.8, 2.8, -0.6, 2.2])
+    expect(t5TwoDip).not.toBeNull()
+    expect(t5TwoDip!.days).toBe(5)
+    expect(t5TwoDip!.upDays).toBe(3)
+    expect(t5TwoDip!.downDays).toBe(2)
+
+    // 4日连涨后今日温和回调（连涨天数=0 场景，依赖全市场刷新）
+    const t4TodayDip = detectRecentUptrend([-2.0, 3.0, 2.0, 2.5, -1.2])
+    expect(t4TodayDip).not.toBeNull()
+    expect(t4TodayDip!.days).toBe(4)
+    expect(t4TodayDip!.hasPullback).toBe(true)
+    expect(t4TodayDip!.totalPct).toBeCloseTo(6.39, 1)
+
+    // 3日纯连阳（无回调）
+    const t3Pure = detectRecentUptrend([1.2, 1.5, 1.8])
+    expect(t3Pure).not.toBeNull()
+    expect(t3Pure!.days).toBe(3)
+    expect(t3Pure!.hasPullback).toBe(false)
+    expect(formatUptrendSummary(t3Pure!)).toBe("3日趋势 +4.6% · 3连阳")
+  })
+
+  it("rejects non-uptrend shapes: spike-then-bleed, consecutive downs, deep crash, flat chop, and rebound-only", () => {
+    // 冲高后连跌2天
+    expect(detectRecentUptrend([9.5, -1.8, -1.5, 0.5])).toBeNull()
+    // 连跌后单日反抽
+    expect(detectRecentUptrend([-3.0, -2.0, 6.0])).toBeNull()
+    // 单日大跌 -5% 剧烈震荡
+    expect(detectRecentUptrend([5.0, -5.0, 4.0, 1.0])).toBeNull()
+    // 横盘窄幅震荡（累计 < 2%）
+    expect(detectRecentUptrend([0.5, 0.4, -0.3, 0.6])).toBeNull()
+    // 首日大涨后横盘回落（末日低于首日）
+    expect(detectRecentUptrend([8.0, 0.5, -2.0])).toBeNull()
+    // 数据不足 3 天
+    expect(detectRecentUptrend([3.0, 4.0])).toBeNull()
+  })
+
+  it("filters, toggles pullback-only, groups by trend window, and sorts by trendPct", () => {
+    const rows: StockRow[] = [
+      { ...qualified, 股票代码: "000001", 连涨天数: "0", 连续涨跌幅: "-1.20%", 今日涨跌幅: "-1.20%", 近日涨幅: "3.00,2.00,2.50,-1.20" },
+      { ...qualified, 股票代码: "000002", 连涨天数: "5", 连续涨跌幅: "12.00%", 今日涨跌幅: "2.00%", 近日涨幅: "2.50,2.00,2.50,2.50,2.00" },
+      { ...qualified, 股票代码: "000003", 连涨天数: "1", 连续涨跌幅: "6.00%", 今日涨跌幅: "6.00%", 近日涨幅: "-3.00,-2.00,6.00" },
+      { ...qualified, 股票代码: "000004", 连涨天数: "2", 连续涨跌幅: "4.50%", 今日涨跌幅: "2.20%", 近日涨幅: "2.00,-1.00,2.50,2.20" },
+    ]
+    expect(getRecentUptrend(rows[0])?.days).toBe(4)
+    expect(getRecentUptrend(rows[2])).toBeNull()
+
+    const trendAll = filterAndSort(
+      rows,
+      { ...ZT_FILTERS, recentUptrend: true, sort: "trendPct" },
+      DEFAULT_HIGHLIGHT,
+    )
+    expect(trendAll.map((r) => r["股票代码"])).toEqual(["000002", "000001", "000004"])
+
+    const pullbackOnly = filterAndSort(
+      rows,
+      { ...ZT_FILTERS, recentUptrend: true, uptrendWithPullback: true, sort: "trendPct" },
+      DEFAULT_HIGHLIGHT,
+    )
+    expect(pullbackOnly.map((r) => r["股票代码"])).toEqual(["000001", "000004"])
+
+    const groups = groupByUptrendDays(trendAll)
+    expect(groups.map((g) => g.day)).toEqual([5, 4])
+    expect(groups[1].items.map((r) => r["股票代码"])).toEqual(["000001", "000004"])
+
+    expect(hasActiveFilters({ ...DEFAULT_FILTERS, recentUptrend: true })).toBe(true)
   })
 })
 

@@ -199,6 +199,7 @@ export type ViewMode = "cards" | "list"
 
 export type SortKey =
   | "days"
+  | "trendPct"
   | "pct"
   | "todayPct"
   | "avgPct"
@@ -221,6 +222,8 @@ export type FilterState = {
   dailyPctDays: number | null
   dailyPctMin: number | null
   dailyPctMax: number | null
+  recentUptrend: boolean
+  uptrendWithPullback: boolean
   priceRange: string
   priceMin: number | null
   priceMax: number | null
@@ -258,6 +261,8 @@ export const DEFAULT_FILTERS: FilterState = {
   dailyPctDays: 3,
   dailyPctMin: 0,
   dailyPctMax: 2,
+  recentUptrend: false,
+  uptrendWithPullback: false,
   priceRange: "all",
   priceMin: null,
   priceMax: null,

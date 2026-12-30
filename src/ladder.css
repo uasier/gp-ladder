@@ -448,6 +448,25 @@ html[data-theme="light"] .board-tabs button.on {
   color: var(--text);
 }
 
+.nav-tool-btn.is-trend {
+  border-color: var(--up-border);
+  background: var(--surface-input);
+  color: var(--up);
+}
+
+.nav-tool-btn.is-trend:hover:not(:disabled) {
+  background: var(--up-bg);
+  border-color: var(--up);
+  color: var(--up);
+}
+
+.nav-tool-btn.is-trend.is-active {
+  background: var(--up-bg);
+  border-color: var(--up);
+  color: var(--up);
+  font-weight: 650;
+}
+
 .nav-tool-btn.is-ai:hover:not(:disabled) {
   border-color: var(--accent-border);
   background: var(--accent-bg);
@@ -744,6 +763,25 @@ html[data-theme="light"] .board-tabs button.on {
   color: var(--gold);
 }
 
+.active-pill.is-trend {
+  border-color: var(--up-border);
+  background: var(--up-bg);
+  color: var(--up);
+  font-weight: 600;
+}
+
+.active-pill.is-trend-opt {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  color: var(--muted);
+}
+
+.active-pill.is-trend-opt:hover {
+  border-style: solid;
+  border-color: var(--up-border);
+  color: var(--up);
+}
+
 .reset-link-btn {
   font-size: 11.5px;
   color: var(--muted);
@@ -891,6 +929,12 @@ html[data-theme="light"] .view-mode-toggle button.on {
   border-color: var(--up-border);
   background: var(--up-bg);
   color: var(--up);
+}
+
+.stage-badge.is-flat {
+  color: var(--muted);
+  border-color: var(--border);
+  background: var(--surface-subtle);
 }
 
 .stage-title {
@@ -1157,6 +1201,74 @@ html[data-theme="light"] .view-mode-toggle button.on {
   line-height: 1.45;
 }
 
+.card-trend-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+}
+
+.card-trend-badge {
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--up-border);
+  background: var(--up-bg);
+  color: var(--up);
+  font-weight: 650;
+}
+
+.card-trend-badge.is-pullback {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-light);
+}
+
+.card-trend-state {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.card-trend-state.is-dip {
+  color: var(--down);
+}
+
+.table-trend-tag {
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--up-border);
+  background: var(--up-bg);
+  color: var(--up);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.trend-fullmarket-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--up-border);
+  background: var(--up-bg);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.trend-fullmarket-hint .btn {
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
 /* =========================================================
    5. 紧凑高密度数据表格 (TradingView-grade Table)
    ========================================================= */
@@ -1170,13 +1282,13 @@ html[data-theme="light"] .view-mode-toggle button.on {
 
 table.modern-table {
   width: 100%;
-  min-width: 860px;
+  min-width: 890px;
   border-collapse: collapse;
   font-size: 12.5px;
   table-layout: fixed;
 }
 
-table.modern-table col.col-w-stock { width: 164px; }
+table.modern-table col.col-w-stock { width: 196px; }
 table.modern-table col.col-w-day { width: 64px; }
 table.modern-table col.col-w-pct { width: 82px; }
 table.modern-table col.col-w-price { width: 84px; }

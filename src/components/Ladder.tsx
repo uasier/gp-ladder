@@ -12,13 +12,16 @@ import { copyText } from "../clipboard"
 import { useIsMobile } from "../hooks/useIsMobile"
 import { useLongPress } from "../longPress"
 import {
+  formatUptrendSummary,
   formatVolumeRatio,
   getBodyPct,
   getOpenGainPct,
   getRecentDailyPcts,
+  getRecentUptrend,
   getRetailIndex,
   getTodayPct,
   groupByDays,
+  groupByUptrendDays,
   normalizeNumber,
   normalizeStockCode,
   pctClass,
@@ -43,6 +46,7 @@ type Props = {
   onContextStock: (item: StockRow, x: number, y: number) => void
   board?: BoardKind
   dailyPctDays?: number | null
+  recentUptrend?: boolean
   watchedCodes?: ReadonlySet<string>
   isWatched?: (code: string) => boolean
   onWatch?: (item: StockRow) => void
@@ -61,6 +65,7 @@ export const Ladder = memo(function Ladder({
   onContextStock,
   board = "lxsz",
   dailyPctDays = null,
+  recentUptrend = false,
   watchedCodes,
   isWatched,
   onWatch,
@@ -157,8 +162,13 @@ export const Ladder = memo(function Ladder({
   }, [])
 
   const groups = useMemo(
-    () => (viewMode === "cards" ? groupByDays(filtered) : []),
-    [filtered, viewMode],
+    () =>
+      viewMode === "cards"
+        ? recentUptrend
+          ? groupByUptrendDays(filtered)
+          : groupByDays(filtered)
+        : [],
+    [filtered, viewMode, recentUptrend],
   )
 
   // 当键盘切股或外部跳转选中超出当前分批渲染范围的标的时，自动扩展渲染上限确保节点可见并能 scrollIntoView。
@@ -212,14 +222,16 @@ export const Ladder = memo(function Ladder({
   const selectedDay = useMemo(() => {
     if (!selectedCode) return null
     const row = rowByCode.get(selectedCode)
-    return row ? Number(row["连涨天数"]) || 0 : null
-  }, [selectedCode, rowByCode])
+    if (!row) return null
+    return recentUptrend ? (getRecentUptrend(row)?.days ?? 0) : Number(row["连涨天数"]) || 0
+  }, [selectedCode, rowByCode, recentUptrend])
 
   const copiedDay = useMemo(() => {
     if (!copiedCode) return null
     const row = rowByCode.get(copiedCode)
-    return row ? Number(row["连涨天数"]) || 0 : null
-  }, [copiedCode, rowByCode])
+    if (!row) return null
+    return recentUptrend ? (getRecentUptrend(row)?.days ?? 0) : Number(row["连涨天数"]) || 0
+  }, [copiedCode, rowByCode, recentUptrend])
 
   const checkWatched = useCallback(
     (code: string) => {
@@ -286,7 +298,7 @@ export const Ladder = memo(function Ladder({
             <tr>
               <th>标的</th>
               <th className="num">{board === "lxsz" ? "连涨" : "连板"}</th>
-              <th className="num">{board === "jjzt" ? "今开" : "累计"}</th>
+              <th className="num">{recentUptrend ? "趋势" : board === "jjzt" ? "今开" : "累计"}</th>
               <th className="num">现价</th>
               <th className="num">今日</th>
               <th className="num">实体</th>
@@ -314,6 +326,7 @@ export const Ladder = memo(function Ladder({
                   active={selectedCode === code}
                   board={board}
                   dailyPctDays={dailyPctDays}
+                  recentUptrend={recentUptrend}
                   isMobile={isMobile}
                   onSelect={onSelect}
                   onContextStock={onContextStock}
@@ -354,6 +367,7 @@ export const Ladder = memo(function Ladder({
           rule={rule}
           board={board}
           dailyPctDays={dailyPctDays}
+          recentUptrend={recentUptrend}
           isMobile={isMobile}
           activeCode={group.day === selectedDay ? selectedCode : null}
           copiedCode={group.day === copiedDay ? copiedCode : null}
@@ -384,6 +398,7 @@ const LadderGroup = memo(function LadderGroup({
   rule,
   board,
   dailyPctDays,
+  recentUptrend,
   isMobile,
   activeCode,
   copiedCode,
@@ -401,6 +416,7 @@ const LadderGroup = memo(function LadderGroup({
   rule: HighlightRule
   board: BoardKind
   dailyPctDays: number | null
+  recentUptrend: boolean
   isMobile: boolean
   activeCode: string | null
   copiedCode: string | null
@@ -412,22 +428,31 @@ const LadderGroup = memo(function LadderGroup({
   consumeLongPressClick: (e: SyntheticEvent) => boolean
   onWatch?: (item: StockRow) => void
 }) {
-  const isTopTier = day >= 4
+  const isTopTier = recentUptrend ? day >= 5 : day >= 4
+  const isFlatTier = !recentUptrend && board === "lxsz" && day === 0
   const unit = board === "lxsz" ? "天" : "板"
+  const badgeText = recentUptrend ? `${day} 日趋势` : `${day} ${unit}`
+  const stageTitle = recentUptrend
+    ? day === 5
+      ? "5 日稳步走高（含震荡回调）"
+      : day === 4
+        ? "4 日持续上行"
+        : "3 日起势走强"
+    : isFlatTier
+      ? "当日平盘 / 回调"
+      : board === "lxsz"
+        ? "连续上涨"
+        : board === "jjzt"
+          ? "昨日连板"
+          : "连板高度"
   return (
     <section className={`group ${isTopTier ? "top-stage" : ""}`}>
       <div className="group-h modern-stage-header">
         <div className="stage-left">
-          <span className={`stage-badge ${isTopTier ? "top-badge" : ""}`}>
-            {day} {unit}
+          <span className={`stage-badge ${isTopTier ? "top-badge" : ""}${isFlatTier ? " is-flat" : ""}`}>
+            {badgeText}
           </span>
-          <span className="stage-title">
-            {board === "lxsz"
-              ? "连续上涨"
-              : board === "jjzt"
-                ? "昨日连板"
-                : "连板高度"}
-          </span>
+          <span className="stage-title">{stageTitle}</span>
           <span className="stage-count">{totalCount} 只</span>
         </div>
       </div>
@@ -452,6 +477,7 @@ const LadderGroup = memo(function LadderGroup({
               consumeLongPressClick={consumeLongPressClick}
               board={board}
               dailyPctDays={dailyPctDays}
+              recentUptrend={recentUptrend}
               watched={watched}
               onWatch={onWatch}
             />
@@ -468,6 +494,7 @@ const StockTableRow = memo(function StockTableRow({
   active,
   board,
   dailyPctDays,
+  recentUptrend,
   isMobile,
   onSelect,
   onContextStock,
@@ -480,6 +507,7 @@ const StockTableRow = memo(function StockTableRow({
   active: boolean
   board: BoardKind
   dailyPctDays?: number | null
+  recentUptrend?: boolean
   isMobile: boolean
   onSelect: (code: string) => void
   onContextStock: (item: StockRow, x: number, y: number) => void
@@ -487,21 +515,40 @@ const StockTableRow = memo(function StockTableRow({
   watched?: boolean
   onWatch?: (item: StockRow) => void
 }) {
+  const days = Number(item["连涨天数"]) || 0
+  const uptrend = recentUptrend ? getRecentUptrend(item) : null
   const todayPct = getTodayPct(item)
   const openGainPct = getOpenGainPct(item)
   const bodyPct = getBodyPct(item)
   const pctValue = normalizeNumber(item["连续涨跌幅"])
-  const heroPct = board === "jjzt" ? (openGainPct ?? todayPct ?? 0) : pctValue
+  const heroPct = uptrend
+    ? uptrend.totalPct
+    : board === "jjzt"
+      ? (openGainPct ?? todayPct ?? 0)
+      : days === 0 && board === "lxsz"
+        ? (todayPct ?? pctValue)
+        : pctValue
+  const heroText = uptrend
+    ? `${uptrend.totalPct > 0 ? "+" : ""}${uptrend.totalPct.toFixed(2)}%`
+    : board === "jjzt"
+      ? item["今开涨幅"] || item["今日涨跌幅"] || "--"
+      : days === 0 && board === "lxsz"
+        ? item["今日涨跌幅"] || item["连续涨跌幅"] || "--"
+        : item["连续涨跌幅"] || "--"
   const hl = shouldHighlight(item, rule)
   const retail = getRetailIndex(item)
   const retailColor = retail === null ? "flat" : retail > 0 ? "up" : "down"
   const code = item["股票代码"]
   const recentPcts = getRecentDailyPcts(item)
+  const trailTake = uptrend
+    ? uptrend.days
+    : dailyPctDays && dailyPctDays >= 1
+      ? Math.min(recentPcts.length, dailyPctDays)
+      : Math.min(recentPcts.length, 5)
   const recentTitle =
     recentPcts.length >= 2
       ? (() => {
-          const take = dailyPctDays && dailyPctDays >= 1 ? Math.min(recentPcts.length, dailyPctDays) : Math.min(recentPcts.length, 5)
-          const slice = recentPcts.slice(recentPcts.length - take)
+          const slice = recentPcts.slice(recentPcts.length - Math.min(recentPcts.length, trailTake))
           return `近${slice.length}日逐日涨幅（旧→新）：${slice.map((v) => `${v > 0 ? "+" : ""}${v.toFixed(2)}%`).join(" / ")}`
         })()
       : undefined
@@ -536,17 +583,29 @@ const StockTableRow = memo(function StockTableRow({
           {hl ? <span className="hl-dot" title="满足精选规则" /> : null}
           <span className="table-stock-name">{item["股票简称"]}</span>
           <span className="table-stock-code">{code}</span>
+          {uptrend ? (
+            <span className="table-trend-tag" title={formatUptrendSummary(uptrend)}>
+              {uptrend.days}日{uptrend.downDays > 0 ? `${uptrend.upDays}阳${uptrend.downDays}阴` : `${uptrend.upDays}连阳`}
+            </span>
+          ) : null}
           {isMobile ? <TonghuashunButton code={code} name={item["股票简称"]} /> : null}
         </div>
       </td>
       <td className="num">
-        <span className="tier-number-highlight">{item["连涨天数"] || "--"}</span>
-        <span className="unit-label">{board === "lxsz" ? "天" : "板"}</span>
+        {board === "lxsz" && days === 0 ? (
+          <span className="muted">平/跌</span>
+        ) : (
+          <>
+            <span className="tier-number-highlight">{item["连涨天数"] || "--"}</span>
+            <span className="unit-label">{board === "lxsz" ? "天" : "板"}</span>
+          </>
+        )}
       </td>
-      <td className={`num col-hero ${pctClass(heroPct)}`}>
-        {board === "jjzt"
-          ? item["今开涨幅"] || item["今日涨跌幅"] || "--"
-          : item["连续涨跌幅"] || "--"}
+      <td
+        className={`num col-hero ${pctClass(heroPct)}`}
+        title={uptrend ? formatUptrendSummary(uptrend) : undefined}
+      >
+        {heroText}
       </td>
       <td className="num price-cell">{item["现价"] || "--"}</td>
       <td className={`num col-semi ${pctClass(todayPct ?? 0)}`} title={recentTitle}>
@@ -602,6 +661,7 @@ const StockCard = memo(function StockCard({
   consumeLongPressClick,
   board = "lxsz",
   dailyPctDays = null,
+  recentUptrend = false,
   watched = false,
   onWatch,
 }: {
@@ -616,9 +676,12 @@ const StockCard = memo(function StockCard({
   consumeLongPressClick: (e: SyntheticEvent) => boolean
   board?: BoardKind
   dailyPctDays?: number | null
+  recentUptrend?: boolean
   watched?: boolean
   onWatch?: (item: StockRow) => void
 }) {
+  const days = Number(item["连涨天数"]) || 0
+  const uptrend = recentUptrend ? getRecentUptrend(item) : null
   const pctValue = normalizeNumber(item["连续涨跌幅"])
   const todayPct = getTodayPct(item)
   const openGainPct = getOpenGainPct(item)
@@ -626,22 +689,27 @@ const StockCard = memo(function StockCard({
   const hl = shouldHighlight(item, rule)
   const retailTone = retail === null ? "" : retail > 0 ? "up" : "down"
   const code = item["股票代码"]
-  const recentPcts = dailyPctDays && dailyPctDays >= 1 ? getRecentDailyPcts(item) : []
+  const trailDays = uptrend ? uptrend.days : dailyPctDays
+  const recentPcts = trailDays && trailDays >= 1 ? getRecentDailyPcts(item) : []
   const matchedTrail =
-    dailyPctDays && dailyPctDays >= 1 && recentPcts.length >= dailyPctDays
-      ? recentPcts.slice(recentPcts.length - Math.min(dailyPctDays, 6))
+    trailDays && trailDays >= 1 && recentPcts.length >= trailDays
+      ? recentPcts.slice(recentPcts.length - Math.min(trailDays, 6))
       : []
 
-  const heroValue =
-    board === "zt"
+  const heroValue = uptrend
+    ? `${uptrend.totalPct > 0 ? "+" : ""}${uptrend.totalPct.toFixed(2)}%`
+    : board === "zt"
       ? `${item["连涨天数"] || "--"}板`
       : board === "jjzt"
         ? item["今开涨幅"] || item["今日涨跌幅"] || "--"
-        : item["连续涨跌幅"] || "--"
+        : days === 0
+          ? item["今日涨跌幅"] || item["连续涨跌幅"] || "--"
+          : item["连续涨跌幅"] || "--"
 
-  const heroClass =
-    board === "lxsz"
-      ? pctClass(pctValue)
+  const heroClass = uptrend
+    ? pctClass(uptrend.totalPct)
+    : board === "lxsz"
+      ? pctClass(days === 0 ? (todayPct ?? pctValue) : pctValue)
       : board === "jjzt"
         ? pctClass(openGainPct ?? todayPct ?? 0)
         : "up"
@@ -741,14 +809,26 @@ const StockCard = memo(function StockCard({
         </div>
       ) : null}
 
-      {/* 启用连续每日涨幅筛选时展示近 N 日逐日涨幅轨迹 */}
+      {/* 近期上涨趋势模式标签（显示窗口形态与当前连涨/回调状态） */}
+      {uptrend ? (
+        <div className="card-trend-strip" title={formatUptrendSummary(uptrend)}>
+          <span className={`card-trend-badge${uptrend.hasPullback ? " is-pullback" : ""}`}>
+            {uptrend.days}日 {uptrend.downDays > 0 ? `${uptrend.upDays}阳${uptrend.downDays}阴` : `${uptrend.upDays}连阳`}
+          </span>
+          <span className={`card-trend-state${days === 0 ? " is-dip" : ""}`}>
+            {days > 0 ? `连涨${days}天` : "今日回调"}
+          </span>
+        </div>
+      ) : null}
+
+      {/* 启用连续每日涨幅或近期趋势筛选时展示近 N 日逐日涨幅轨迹 */}
       {matchedTrail.length > 0 ? (
         <div
           className="card-daily-trail"
-          title={`近${dailyPctDays}日逐日涨幅（旧→新）`}
+          title={`近${trailDays}日逐日涨幅（旧→新）`}
         >
-          <span className="card-daily-label">近{dailyPctDays}日</span>
-          {dailyPctDays && dailyPctDays > matchedTrail.length ? <span className="card-daily-ellipsis">…</span> : null}
+          <span className="card-daily-label">近{trailDays}日</span>
+          {trailDays && trailDays > matchedTrail.length ? <span className="card-daily-ellipsis">…</span> : null}
           {matchedTrail.map((pct, idx) => (
             <span key={idx} className={`card-daily-pill ${pctClass(pct)}`}>
               {pct > 0 ? "+" : ""}

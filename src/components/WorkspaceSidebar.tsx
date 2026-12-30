@@ -32,6 +32,8 @@ type Props = {
   industries: Array<{ name: string; count: number }>
   activeMoreCount: number
   hasActiveFilters: boolean
+  uptrendCount?: number
+  onToggleUptrend?: () => void
   autoRefreshSec: AutoRefreshInterval
   autoRefreshAnytime: boolean
   autoRefreshStatus: string
@@ -79,6 +81,8 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
   industries,
   activeMoreCount,
   hasActiveFilters,
+  uptrendCount = 0,
+  onToggleUptrend,
   autoRefreshSec,
   autoRefreshAnytime,
   autoRefreshStatus,
@@ -138,6 +142,15 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
     !hasDailyPctSeries
 
   const unit = board === "lxsz" ? "天" : "板"
+  const marketStats = useMemo(() => {
+    let rising = 0
+    let nonRising = 0
+    for (let i = 0; i < snapshot.rows.length; i += 1) {
+      if ((Number(snapshot.rows[i]["连涨天数"]) || 0) > 0) rising += 1
+      else nonRising += 1
+    }
+    return { rising, nonRising, isFullMarket: board === "lxsz" && nonRising > 0 }
+  }, [snapshot.rows, board])
   const allPresets = useMemo(
     () => [...BUILTIN_FILTER_PRESETS, ...customPresets],
     [customPresets],
@@ -179,9 +192,27 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
             ) : null}
           </div>
           <div className="ws-kpi-mini">
-            <div className="ws-kpi-cell">
-              <span className="ws-kpi-k">{board === "jjzt" ? "昨涨今红" : board === "zt" ? "涨停数" : "连涨数"}</span>
-              <strong className="ws-kpi-v font-mono">{snapshot.count}</strong>
+            <div
+              className="ws-kpi-cell"
+              title={
+                marketStats.isFullMarket
+                  ? `全市场 ${snapshot.count} 只（连涨 ${marketStats.rising} 只 · 平/回调 ${marketStats.nonRising} 只）`
+                  : undefined
+              }
+            >
+              <span className="ws-kpi-k">
+                {board === "jjzt"
+                  ? "昨涨今红"
+                  : board === "zt"
+                    ? "涨停数"
+                    : marketStats.isFullMarket
+                      ? "全市场"
+                      : "连涨数"}
+              </span>
+              <strong className="ws-kpi-v font-mono">
+                {snapshot.count}
+                {marketStats.isFullMarket ? <em>涨{marketStats.rising}</em> : null}
+              </strong>
             </div>
             <div className="ws-kpi-cell">
               <span className="ws-kpi-k">最高高度</span>
@@ -291,6 +322,35 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
             </button>
           </div>
           <div className="ws-toggle-list">
+            <button
+              type="button"
+              className={`ws-toggle-chip is-trend${filters.recentUptrend ? " on" : ""}`}
+              aria-pressed={filters.recentUptrend}
+              title="一键发现最近 3–5 个交易日整体持续上涨（允许中间或当日温和回调）的标的"
+              onClick={() =>
+                onToggleUptrend
+                  ? onToggleUptrend()
+                  : onChangeFilters({
+                      recentUptrend: !filters.recentUptrend,
+                      uptrendWithPullback: false,
+                    })
+              }
+            >
+              近期上涨趋势{uptrendCount > 0 ? ` (${uptrendCount})` : ""}
+            </button>
+            {filters.recentUptrend ? (
+              <button
+                type="button"
+                className={`ws-toggle-chip is-up${filters.uptrendWithPullback ? " on" : ""}`}
+                aria-pressed={filters.uptrendWithPullback}
+                title="仅保留 3–5 日趋势中包含回调/下跌日的震荡上涨标的"
+                onClick={() =>
+                  onChangeFilters({ uptrendWithPullback: !filters.uptrendWithPullback })
+                }
+              >
+                仅含回调
+              </button>
+            ) : null}
             <button
               type="button"
               className={`ws-toggle-chip${filters.excludeSt ? " on" : ""}`}
@@ -534,13 +594,13 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                 <button
                   key={day}
                   type="button"
-                  className={`ws-rail-row${on ? " on" : ""}${day >= 4 ? " is-high" : ""}`}
+                  className={`ws-rail-row${on ? " on" : ""}${day >= 4 ? " is-high" : ""}${day === 0 && board === "lxsz" ? " is-muted" : ""}`}
                   aria-pressed={on}
                   onClick={() => onChangeFilters({ exactDay: on ? null : day })}
                 >
                   <span className="ws-rail-bar" style={{ width: `${pct}%` }} aria-hidden="true" />
                   <span className="ws-rail-label font-mono">
-                    {day} {unit}
+                    {day === 0 && board === "lxsz" ? "今日平/跌" : `${day} ${unit}`}
                   </span>
                   <span className="ws-rail-count font-mono">{count}</span>
                 </button>

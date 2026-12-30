@@ -42,4 +42,28 @@ describe("computeHistoryDiff", () => {
     expect(diff.entrants).toHaveLength(1)
     expect(diff.dropped).toHaveLength(0)
   })
+
+  it("ignores full-market zero-day rows when computing promoted/entrants/dropped", () => {
+    const prev: StockRow[] = [
+      row("000001", "连涨晋级", 2, "算力", "3.00%"),
+      row("000002", "今日回调掉队", 2, "半导体", "2.50%"),
+      row("000003", "昨日回调今起", 0, "算力", "-1.20%"),
+      row("000004", "持续弱势", 0, "银行", "-0.80%"),
+    ]
+    const curr: StockRow[] = [
+      row("000001", "连涨晋级", 3, "算力", "2.20%"),
+      row("000002", "今日回调掉队", 0, "半导体", "-1.50%"),
+      row("000003", "昨日回调今起", 1, "算力", "4.10%"),
+      row("000004", "持续弱势", 0, "银行", "-0.50%"),
+    ]
+    const diff = computeHistoryDiff(curr, prev, "2026-12-28", "2026-12-25")
+    expect(diff.prevTotal).toBe(2)
+    expect(diff.currTotal).toBe(2)
+    expect(diff.promoted.map((x) => `${x.code}:${x.prevDays}->${x.currDays}`)).toEqual(["000001:2->3"])
+    expect(diff.entrants.map((x) => x.code)).toEqual(["000003"])
+    expect(diff.dropped.map((x) => `${x.code}:${x.prevDays}`)).toEqual(["000002:2"])
+    expect(diff.promotionRate).toBeCloseTo(50, 2)
+    expect(diff.risingSectors[0]).toEqual({ industry: "算力", prevCount: 1, currCount: 2, delta: 1 })
+    expect(diff.coolingSectors[0]).toEqual({ industry: "半导体", prevCount: 1, currCount: 0, delta: -1 })
+  })
 })

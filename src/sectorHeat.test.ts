@@ -56,4 +56,17 @@ describe("computeSectorHeat", () => {
     expect(res[0].name).toBe("B")
     expect(res[1].avgTodayPct).toBeNull()
   })
+
+  it("focuses on rising stocks when full-market snapshot mixes zero-day and positive-day rows", () => {
+    const rows: StockRow[] = [
+      row({ 股票代码: "000001", 股票简称: "芯片甲", 所属行业: "半导体", 连涨天数: "3", 连续涨跌幅: "15%", 今日涨跌幅: "5%" }),
+      // 机械行业虽有 3 只上市股但当日全部下跌（连涨天数=0），不应把机械顶上热度榜
+      row({ 股票代码: "000002", 股票简称: "机械甲", 所属行业: "机械", 连涨天数: "0", 连续涨跌幅: "-2%", 今日涨跌幅: "-2%", "平均涨幅/天": "-2%" }),
+      row({ 股票代码: "000003", 股票简称: "机械乙", 所属行业: "机械", 连涨天数: "0", 连续涨跌幅: "-1%", 今日涨跌幅: "-1%", "平均涨幅/天": "-1%" }),
+      row({ 股票代码: "000004", 股票简称: "机械丙", 所属行业: "机械", 连涨天数: "0", 连续涨跌幅: "-3%", 今日涨跌幅: "-3%", "平均涨幅/天": "-3%" }),
+    ]
+    const sectors = computeSectorHeat(rows, DEFAULT_HIGHLIGHT, "heat")
+    expect(sectors.map((s) => s.name)).toEqual(["半导体"])
+    expect(sectors[0].count).toBe(1)
+  })
 })

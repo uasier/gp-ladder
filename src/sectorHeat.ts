@@ -57,12 +57,23 @@ export function computeSectorHeat(
   sortBy: SectorSortKey = "heat",
 ): SectorHeatRow[] {
   if (rows.length === 0) return []
+  // 全市场快照同时含连涨(>0)与平/回调(0)标的时，热度聚焦于当日上涨/连涨标的，避免按行业总家数失真。
+  let hasPositive = false
+  let hasZero = false
+  for (let i = 0; i < rows.length; i += 1) {
+    const d = Number(rows[i]["连涨天数"]) || 0
+    if (d > 0) hasPositive = true
+    else hasZero = true
+    if (hasPositive && hasZero) break
+  }
+  const onlyRising = hasPositive && hasZero
   const map = new Map<string, SectorAcc>()
 
   for (let i = 0; i < rows.length; i += 1) {
     const item = rows[i]
-    const name = (item["所属行业"] || "").trim() || "未知"
     const days = Number(item["连涨天数"]) || 0
+    if (onlyRising && days <= 0) continue
+    const name = (item["所属行业"] || "").trim() || "未知"
     const pct = parseMetricNumber(item["连续涨跌幅"])
     const pctNum = pct ?? normalizeNumber(item["连续涨跌幅"])
     const todayPct = getTodayPct(item)
