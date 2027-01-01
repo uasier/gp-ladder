@@ -66,6 +66,7 @@ fn intern_field_key(key: &str) -> Cow<'static, str> {
         "近5日涨幅" => Cow::Borrowed("近5日涨幅"),
         "近5日均换手" => Cow::Borrowed("近5日均换手"),
         "筹码样本日" => Cow::Borrowed("筹码样本日"),
+        "筹码算法版本" => Cow::Borrowed("筹码算法版本"),
         other => Cow::Owned(other.to_owned()),
     }
 }

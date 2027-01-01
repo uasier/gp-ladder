@@ -30,6 +30,7 @@ export type StrategyStageTone = "accent" | "ok" | "warn" | "muted"
 export type StrategyEvalOptions = {
   rule?: HighlightRule
   uptrendWithPullback?: boolean
+  includeBreakoutAccel?: boolean
 }
 
 export type StrategyRowTelemetry = {
@@ -70,6 +71,7 @@ export type StrategyDefinition = {
   rules: string[]
   requiresChipMetrics: boolean
   supportsPullbackToggle?: boolean
+  supportsAccelToggle?: boolean
   evaluate: (
     item: StockRow,
     t: StrategyRowTelemetry,
@@ -147,17 +149,18 @@ export const STRATEGIES: readonly StrategyDefinition[] = [
     sourceLabel: "全市场",
     name: "筹码轻·蓄势突破",
     shortName: "筹码轻·蓄势",
-    tagline: "上方无密集套牢 + 下方单峰锁定 + 均线多头量价健康 + 低乖离真蓄势（自动剔除加速高潮）",
-    referenceNote: "对标：神州信息（箱体临界蓄势）/ 盐田港（真空慢牛起势）",
+    tagline: "上方无密集套牢 + 下方单峰锁定 + 均线多头量价健康 + 低乖离真蓄势（支持一键切入已加速突破）",
+    referenceNote: "对标：神州信息 / 彩蝶实业（临界蓄势）、盐田港（真空慢牛）；开「含已加速」覆盖达梦数据型",
     rules: [
       "获利盘 ≥ 85%（上方套牢 < 15%）",
-      "距阶段高点 -10% ~ 0%",
+      "距阶段高点 ≥ -12%（获利 ≥ 95% 放宽至 -15%）",
       "70%集中度 ≤ 12.5% · 成本溢价 2%~20%",
-      "均线多头 · 10日阳阴量比 ≥ 1.15x · 散户 < 0",
-      "MA5乖离 ≤ 7.5% · MA20乖离 ≤ 18% · 5日涨幅 2%~16%",
+      "均线多头 · 10日阳阴量比 ≥ 1.15x · 散户 ≤ +5%（流出加分）",
+      "MA5乖离 ≤ 7.5% · MA20乖离 ≤ 18% · 5日涨幅 2%~16%（开「含已加速」放宽追涨上限）",
     ],
     requiresChipMetrics: true,
-    evaluate: (_item, t) => {
+    supportsAccelToggle: true,
+    evaluate: (_item, t, _rule, options) => {
       if (
         t.profitRatio == null ||
         t.conc70 == null ||
@@ -176,32 +179,61 @@ export const STRATEGIES: readonly StrategyDefinition[] = [
         }
       }
 
-      const passOverhead = t.profitRatio >= 85 && t.fromHighPct >= -10
-      const passLock = t.conc70 <= 12.5 && t.costDiffPct >= 2 && t.costDiffPct <= 20
+      const highFloor = t.profitRatio >= 95 ? -15 : -12
+      const passOverhead = t.profitRatio >= 85 && t.fromHighPct >= highFloor
       const needMaLevel = t.sampleDays >= 60 ? 2 : 1
       const passMa = t.maBullLevel >= needMaLevel
       const passVol = t.upDownVolRatio == null || t.upDownVolRatio >= 1.15
-      const passRetail = t.retail == null || t.retail < 0
-      const passCoiled =
+      // 散户 ≤ +5% 排除主力明显派发，同时保留散户净流出（< 0）作为高契合度加分项，避免误伤小盘缩量蓄势股。
+      const passRetail = t.retail == null || t.retail <= 5
+      const passCore =
+        passOverhead &&
+        passMa &&
+        passVol &&
+        passRetail &&
+        t.costDiffPct >= 2 &&
+        t.ret5 >= 2
+
+      const isCoiled =
+        t.conc70 <= 12.5 &&
+        t.costDiffPct <= 20 &&
         t.biasMa5 <= 7.5 &&
         t.biasMa20 <= 18 &&
-        t.ret5 >= 2 &&
         t.ret5 <= 16
+      const isAccel =
+        !isCoiled &&
+        Boolean(options?.includeBreakoutAccel) &&
+        t.conc70 <= 16.5 &&
+        t.costDiffPct <= 45 &&
+        t.biasMa5 <= 25 &&
+        t.biasMa20 <= 45 &&
+        t.ret5 <= 50
 
-      const matched = passOverhead && passLock && passMa && passVol && passRetail && passCoiled
+      const matched = passCore && (isCoiled || isAccel)
 
       const base = matched ? 45 : 0
       const sProfit = clamp01((t.profitRatio - 80) / 20) * 17
       const sConc = clamp01((13.5 - t.conc70) / 9) * 14
-      const sBias = clamp01((9.5 - Math.max(0, t.biasMa5)) / 7.5) * 10
+      const sBias = isAccel
+        ? clamp01((26 - Math.max(0, t.biasMa5)) / 20) * 7
+        : clamp01((9.5 - Math.max(0, t.biasMa5)) / 7.5) * 10
       const sVol = clamp01(((t.upDownVolRatio ?? 1.2) - 0.9) / 1.1) * 6
-      const sHigh = clamp01((14 + Math.min(0, t.fromHighPct)) / 14) * 4
-      const sRetail = t.retail != null && t.retail < 0 ? clamp01(-t.retail / 4) * 4 : 1.0
+      const sHigh = clamp01((16 + Math.min(0, t.fromHighPct)) / 16) * 4
+      const sRetail =
+        t.retail != null && t.retail < 0
+          ? clamp01(-t.retail / 4) * 4
+          : t.retail != null && t.retail <= 2
+            ? 1.5
+            : 0.5
       const score = Math.round(Math.min(100, base + sProfit + sConc + sBias + sVol + sHigh + sRetail))
 
       const isVacuum = t.profitRatio >= 95 && t.fromHighPct >= -2.5 && (t.turn5 == null || t.turn5 <= 8)
-      const stageLabel = isVacuum ? "真空新高·慢牛蓄势" : "箱体上沿·临界蓄势"
-      const stageTone: StrategyStageTone = isVacuum ? "ok" : "accent"
+      const stageLabel = isAccel
+        ? "筹码真空·放量加速"
+        : isVacuum
+          ? "真空新高·慢牛蓄势"
+          : "箱体上沿·临界蓄势"
+      const stageTone: StrategyStageTone = isAccel ? "warn" : isVacuum ? "ok" : "accent"
       const summaryBadge = `获利${t.profitRatio.toFixed(0)}% · 集中${t.conc70.toFixed(1)}%`
 
       return { matched, score, stageLabel, stageTone, summaryBadge }

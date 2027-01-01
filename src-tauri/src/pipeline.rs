@@ -63,11 +63,11 @@ pub(crate) fn is_fresh_post_close_snapshot(
                 .iter()
                 .take(50)
                 .any(|r| r.get("近日涨幅").is_some_and(|v| !v.trim().is_empty()));
-            let has_chip = snap
-                .rows
-                .iter()
-                .take(50)
-                .any(|r| r.get("筹码获利盘").is_some_and(|v| !v.trim().is_empty()));
+            let has_chip = snap.rows.iter().take(50).any(|r| {
+                r.get("筹码获利盘").is_some_and(|v| !v.trim().is_empty())
+                    && r.get("筹码算法版本").map(String::as_str)
+                        == Some(market_db::CHIP_METRICS_VERSION)
+            });
             has_recent && has_chip
         }
         BoardKind::Zt => true,
@@ -291,10 +291,11 @@ pub fn load_snapshot(settings: &AppSettings, board: BoardKind) -> Snapshot {
             .any(|r| r.get("近日涨幅").is_some_and(|v| !v.is_empty()));
     let needs_chip = board == BoardKind::Lxsz
         && !snap.rows.is_empty()
-        && !snap
-            .rows
-            .iter()
-            .any(|r| r.get("筹码获利盘").is_some_and(|v| !v.is_empty()));
+        && !snap.rows.iter().take(50).any(|r| {
+            r.get("筹码获利盘").is_some_and(|v| !v.is_empty())
+                && r.get("筹码算法版本").map(String::as_str)
+                    == Some(market_db::CHIP_METRICS_VERSION)
+        });
     if needs_recent || needs_chip {
         let db_dir = market_db::db_dir_near(&cache);
         let ref_time = snap.quote_at.clone().or_else(|| snap.updated_at.clone());
@@ -329,6 +330,7 @@ mod tests {
         r.insert("近日涨幅".into(), "1.00,2.00".into());
         if with_chip {
             r.insert("筹码获利盘".into(), "98.0%".into());
+            r.insert("筹码算法版本".into(), market_db::CHIP_METRICS_VERSION.into());
         }
         if with_retail {
             r.insert("散户指数".into(), "-1.20%".into());

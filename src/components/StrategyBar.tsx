@@ -15,9 +15,11 @@ type Props = {
   hasChipMetrics: boolean
   maxSampleDays: number
   uptrendWithPullback: boolean
+  includeBreakoutAccel?: boolean
   refreshing: boolean
   onSelect: (id: StrategyId) => void
   onTogglePullback: () => void
+  onToggleAccel?: () => void
   onRefresh: () => void
 }
 
@@ -28,9 +30,11 @@ export const StrategyBar = memo(function StrategyBar({
   hasChipMetrics,
   maxSampleDays,
   uptrendWithPullback,
+  includeBreakoutAccel = false,
   refreshing,
   onSelect,
   onTogglePullback,
+  onToggleAccel,
   onRefresh,
 }: Props) {
   // 默认折叠详细规则，确保移动端与小屏桌面始终优先露出筛选结果列表；用户按需展开查看完整规则明细。
@@ -112,6 +116,17 @@ export const StrategyBar = memo(function StrategyBar({
         </div>
 
         <div className="strategy-summary-right">
+          {active.supportsAccelToggle && onToggleAccel ? (
+            <button
+              type="button"
+              className={`strategy-subtoggle${includeBreakoutAccel ? " on" : ""}`}
+              aria-pressed={includeBreakoutAccel}
+              onClick={onToggleAccel}
+              title="同时纳入筹码真空但已放量加速突破的标的（如达梦数据型）"
+            >
+              {includeBreakoutAccel ? "✓ 含已加速" : "+ 含已加速"}
+            </button>
+          ) : null}
           {active.supportsPullbackToggle ? (
             <button
               type="button"

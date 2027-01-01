@@ -55,6 +55,7 @@ type Props = {
   recentUptrend?: boolean
   strategyId?: StrategyId | null
   strategyPullbackOnly?: boolean
+  strategyIncludeAccel?: boolean
   watchedCodes?: ReadonlySet<string>
   isWatched?: (code: string) => boolean
   onWatch?: (item: StockRow) => void
@@ -76,6 +77,7 @@ export const Ladder = memo(function Ladder({
   recentUptrend = false,
   strategyId = null,
   strategyPullbackOnly = false,
+  strategyIncludeAccel = false,
   watchedCodes,
   isWatched,
   onWatch,
@@ -172,8 +174,12 @@ export const Ladder = memo(function Ladder({
   }, [])
 
   const strategyEvalOpts = useMemo(
-    () => ({ rule, uptrendWithPullback: strategyPullbackOnly }),
-    [rule, strategyPullbackOnly],
+    () => ({
+      rule,
+      uptrendWithPullback: strategyPullbackOnly,
+      includeBreakoutAccel: strategyIncludeAccel,
+    }),
+    [rule, strategyPullbackOnly, strategyIncludeAccel],
   )
 
   const groups = useMemo(
@@ -364,6 +370,7 @@ export const Ladder = memo(function Ladder({
                   recentUptrend={recentUptrend}
                   strategyId={strategyId}
                   strategyPullbackOnly={strategyPullbackOnly}
+                  strategyIncludeAccel={strategyIncludeAccel}
                   isMobile={isMobile}
                   onSelect={onSelect}
                   onContextStock={onContextStock}
@@ -407,6 +414,7 @@ export const Ladder = memo(function Ladder({
           recentUptrend={recentUptrend}
           strategyId={strategyId}
           strategyPullbackOnly={strategyPullbackOnly}
+          strategyIncludeAccel={strategyIncludeAccel}
           isMobile={isMobile}
           activeCode={group.day === selectedDay ? selectedCode : null}
           copiedCode={group.day === copiedDay ? copiedCode : null}
@@ -440,6 +448,7 @@ const LadderGroup = memo(function LadderGroup({
   recentUptrend,
   strategyId,
   strategyPullbackOnly,
+  strategyIncludeAccel,
   isMobile,
   activeCode,
   copiedCode,
@@ -460,6 +469,7 @@ const LadderGroup = memo(function LadderGroup({
   recentUptrend: boolean
   strategyId: StrategyId | null
   strategyPullbackOnly: boolean
+  strategyIncludeAccel: boolean
   isMobile: boolean
   activeCode: string | null
   copiedCode: string | null
@@ -533,6 +543,7 @@ const LadderGroup = memo(function LadderGroup({
               recentUptrend={recentUptrend}
               strategyId={strategyId}
               strategyPullbackOnly={strategyPullbackOnly}
+              strategyIncludeAccel={strategyIncludeAccel}
               watched={watched}
               onWatch={onWatch}
             />
@@ -552,6 +563,7 @@ const StockTableRow = memo(function StockTableRow({
   recentUptrend,
   strategyId,
   strategyPullbackOnly,
+  strategyIncludeAccel,
   isMobile,
   onSelect,
   onContextStock,
@@ -567,6 +579,7 @@ const StockTableRow = memo(function StockTableRow({
   recentUptrend?: boolean
   strategyId?: StrategyId | null
   strategyPullbackOnly?: boolean
+  strategyIncludeAccel?: boolean
   isMobile: boolean
   onSelect: (code: string) => void
   onContextStock: (item: StockRow, x: number, y: number) => void
@@ -576,7 +589,11 @@ const StockTableRow = memo(function StockTableRow({
 }) {
   const days = Number(item["连涨天数"]) || 0
   const stratEval = strategyId
-    ? evaluateStrategyRow(strategyId, item, { rule, uptrendWithPullback: strategyPullbackOnly })
+    ? evaluateStrategyRow(strategyId, item, {
+        rule,
+        uptrendWithPullback: strategyPullbackOnly,
+        includeBreakoutAccel: strategyIncludeAccel,
+      })
     : null
   const stratTel = strategyId ? getRowStrategyTelemetry(item) : null
   const uptrend = recentUptrend ? getRecentUptrend(item) : null
@@ -754,6 +771,7 @@ const StockCard = memo(function StockCard({
   recentUptrend = false,
   strategyId = null,
   strategyPullbackOnly = false,
+  strategyIncludeAccel = false,
   watched = false,
   onWatch,
 }: {
@@ -771,12 +789,17 @@ const StockCard = memo(function StockCard({
   recentUptrend?: boolean
   strategyId?: StrategyId | null
   strategyPullbackOnly?: boolean
+  strategyIncludeAccel?: boolean
   watched?: boolean
   onWatch?: (item: StockRow) => void
 }) {
   const days = Number(item["连涨天数"]) || 0
   const stratEval = strategyId
-    ? evaluateStrategyRow(strategyId, item, { rule, uptrendWithPullback: strategyPullbackOnly })
+    ? evaluateStrategyRow(strategyId, item, {
+        rule,
+        uptrendWithPullback: strategyPullbackOnly,
+        includeBreakoutAccel: strategyIncludeAccel,
+      })
     : null
   const stratTel = strategyId ? getRowStrategyTelemetry(item) : null
   const uptrend = recentUptrend || strategyId === "recent-uptrend-pullback" ? getRecentUptrend(item) : null

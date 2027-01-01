@@ -28,6 +28,7 @@ const PROGRESSIVE_BACKFILL_BATCH: usize = 6;
 const MAX_DAY_CACHE: usize = 132;
 const MAX_STRATEGY_TRADING_DAYS: usize = 125;
 pub(crate) const MAX_RECENT_DAILY_PCTS: usize = 15;
+pub(crate) const CHIP_METRICS_VERSION: &str = "2";
 
 struct CachedDayEntry {
     day: Arc<DayFile>,
@@ -645,7 +646,10 @@ pub(crate) fn enrich_zt_rows_from_local(dir: &Path, rows: &mut [StockRow], targe
 }
 
 fn is_final_historical_source(source: &str) -> bool {
-    matches!(source, "eastmoney" | "eastmoney+szse" | "eastmoney-close")
+    matches!(
+        source,
+        "eastmoney" | "eastmoney+szse" | "eastmoney-close" | "eastmoney-val"
+    )
 }
 
 fn is_partial_source(source: &str) -> bool {
@@ -654,7 +658,7 @@ fn is_partial_source(source: &str) -> bool {
 
 /// 将新拉取的日行情与已落盘记录合并：
 /// 1. 禁止用残缺源（*-partial）覆盖已有完整日线；
-/// 2. 禁止用缺 OHLC 的历史估值源（eastmoney）降级覆盖已定稿的完整盘后日线（eastmoney-close）；
+/// 2. 禁止用缺 OHLC/换手的历史估值源（eastmoney / eastmoney-val）降级覆盖已定稿的完整日线（eastmoney-close / eastmoney / eastmoney+szse）；
 /// 3. 历史收盘源升级旧日盘中快照（eastmoney-live）时，保留已有 prev_close；
 ///    若收盘价一致，同时保留其 open/high/low/volume 避免压平离线 K 线。
 fn merge_with_existing_day(mut incoming: DayFile, existing: Option<DayFile>) -> Option<DayFile> {
@@ -664,7 +668,14 @@ fn merge_with_existing_day(mut incoming: DayFile, existing: Option<DayFile>) -> 
     if is_partial_source(&incoming.source) && !is_partial_source(&existing.source) {
         return None;
     }
-    if existing.source == "eastmoney-close" && incoming.source == "eastmoney" {
+    if existing.source == "eastmoney-close"
+        && matches!(incoming.source.as_str(), "eastmoney" | "eastmoney-val")
+    {
+        return None;
+    }
+    if matches!(existing.source.as_str(), "eastmoney" | "eastmoney+szse")
+        && incoming.source == "eastmoney-val"
+    {
         return None;
     }
     if is_final_historical_source(&incoming.source) && !existing.rows.is_empty() {
@@ -1351,6 +1362,7 @@ struct ChipStrategyMetrics {
 
 impl ChipStrategyMetrics {
     fn write_to_row(&self, row: &mut StockRow) {
+        row.insert("筹码算法版本".into(), CHIP_METRICS_VERSION.into());
         row.insert("筹码样本日".into(), self.sample_days.to_string());
         if let Some(v) = self.profit_ratio {
             row.insert("筹码获利盘".into(), format!("{v:.1}%"));
@@ -1511,8 +1523,42 @@ fn compute_chip_strategy_metrics(bars: &[(&str, &StoredBar)]) -> Option<ChipStra
         let step = (hi - lo) / BINS as f64;
         let mut dist = [0.0f64; BINS];
 
+        // 缺失历史换手率时，用个股自身已观测换手率（含爆量日振幅阻尼）与当日涨跌幅振幅自校准估算，
+        // 避免高活跃突破股按固定 1.5% 衰减导致远古老筹码残留、集中度与成本严重失真。
+        let mut known_turns: Vec<f64> = adj
+            .iter()
+            .filter_map(|b| b.turnover.filter(|v| v.is_finite() && *v > 0.0))
+            .collect();
+        known_turns.sort_by(|a, b| a.total_cmp(b));
+        let base_turn = if !known_turns.is_empty() {
+            let med = known_turns[known_turns.len() / 2];
+            if known_turns.len() <= 2 {
+                let last_abs = adj.last().and_then(|b| b.pct).map(f64::abs).unwrap_or(0.0);
+                let vol_scale = (0.75 + last_abs / 5.0).clamp(1.0, 2.2);
+                (med / vol_scale).clamp(0.8, 14.0)
+            } else {
+                med.clamp(0.8, 14.0)
+            }
+        } else {
+            2.0
+        };
+        let avg_abs_pct = (adj
+            .iter()
+            .map(|b| b.pct.map(f64::abs).unwrap_or(0.0))
+            .sum::<f64>()
+            / m as f64)
+            .max(0.8);
+
         for b in &adj {
-            let t = b.turnover.filter(|v| *v > 0.0).unwrap_or(1.5).clamp(0.05, 100.0) / 100.0;
+            let t_pct = match b.turnover.filter(|v| v.is_finite() && *v > 0.0) {
+                Some(real_t) => real_t,
+                None => {
+                    let abs_p = b.pct.map(f64::abs).unwrap_or(0.0);
+                    let rel = (0.4 + 0.6 * abs_p / avg_abs_pct).clamp(0.45, 2.4);
+                    (base_turn * rel).clamp(0.3, 35.0)
+                }
+            };
+            let t = t_pct.clamp(0.05, 100.0) / 100.0;
             let decay = 1.0 - t;
             for d in &mut dist {
                 *d *= decay;
@@ -1706,7 +1752,10 @@ pub fn backfill_chip_strategy_metrics(dir: &Path, rows: &mut [StockRow], ref_tim
     }
     let need_codes: Vec<String> = rows
         .iter()
-        .filter(|r| !r.get("筹码获利盘").is_some_and(|v| !v.trim().is_empty()))
+        .filter(|r| {
+            !r.get("筹码获利盘").is_some_and(|v| !v.trim().is_empty())
+                || r.get("筹码算法版本").map(String::as_str) != Some(CHIP_METRICS_VERSION)
+        })
         .filter_map(|r| r.get("股票代码").map(|s| s.trim().to_string()))
         .filter(|s| !s.is_empty())
         .collect();
@@ -1716,7 +1765,9 @@ pub fn backfill_chip_strategy_metrics(dir: &Path, rows: &mut [StockRow], ref_tim
     let code_refs: Vec<&str> = need_codes.iter().map(String::as_str).collect();
     let by_code = collect_candidate_histories(&days, &code_refs);
     for row in rows.iter_mut() {
-        if row.get("筹码获利盘").is_some_and(|v| !v.trim().is_empty()) {
+        if row.get("筹码获利盘").is_some_and(|v| !v.trim().is_empty())
+            && row.get("筹码算法版本").map(String::as_str) == Some(CHIP_METRICS_VERSION)
+        {
             continue;
         }
         let code = row.get("股票代码").map(String::as_str).unwrap_or("").trim();
@@ -3220,6 +3271,75 @@ mod tests {
         assert_eq!(zt_rows[0]["连续涨跌幅"], "33.10%");
         assert_eq!(zt_rows[0]["累计换手率"], "6.50%");
         assert_eq!(zt_rows[0]["所属行业"], "银行");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn calibrated_cyq_handles_missing_historical_turnover_and_upgrades_v1_snapshots() {
+        // 模拟神州信息型：前 25 日低位震荡、5 日温和抬升、26 日高位平台震荡且历史 60 日均缺失换手（turnover = None），末日放量换手 17.79%
+        let mut days: Vec<DayFile> = Vec::new();
+        let start = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+        let mut date = start;
+        let mut prev_close = 10.0;
+        for idx in 0..61 {
+            while matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+                date += Duration::days(1);
+            }
+            let close = if idx < 25 {
+                10.0 + ((idx % 5) as f64 - 2.0) * 0.15
+            } else if idx < 30 {
+                10.2 + (idx - 24) as f64 * 0.65
+            } else if idx < 56 {
+                13.6 + ((idx % 4) as f64 - 1.5) * 0.25
+            } else {
+                [12.85, 14.14, 14.74, 14.02, 15.00][idx - 56]
+            };
+            let mut b = named("000555", "神州测试", close, prev_close);
+            // 仅最新交易日有换手率，历史 60 日全部 None（对齐东财历史估值表真实情况）
+            b.turnover = if idx == 60 { Some(17.79) } else { None };
+            b.volume = if idx == 60 { Some(173_478_700.0) } else { None };
+            days.push(day(&date.format("%Y-%m-%d").to_string(), vec![b]));
+            prev_close = close;
+            date += Duration::days(1);
+        }
+
+        let rows = ladder_from_days(&days);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row["筹码算法版本"], CHIP_METRICS_VERSION);
+        let profit: f64 = row["筹码获利盘"].trim_end_matches('%').parse().unwrap();
+        let conc70: f64 = row["筹码集中度"].trim_end_matches('%').parse().unwrap();
+        let cost: f64 = row["筹码成本"].parse().unwrap();
+        assert!(profit >= 95.0, "expected high profit ratio, got {profit}");
+        assert!(conc70 <= 12.5, "calibrated conc70 should not blow up to ~22%, got {conc70}");
+        assert!(cost >= 13.0, "calibrated cost should follow recent high-turnover platform, got {cost}");
+
+        // 旧快照虽已有旧版筹码字段但缺 `筹码算法版本 = "2"`，backfill 必须自动重算覆写
+        let dir = std::env::temp_dir().join(format!("gp-cyq-v2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for d in &days {
+            save_day(&dir, d).unwrap();
+        }
+        let latest = days.last().unwrap().date.clone();
+        let mut stale_v1 = vec![StockRow::from([
+            ("股票代码".into(), "000555".into()),
+            ("筹码获利盘".into(), "98.4%".into()),
+            ("筹码集中度".into(), "22.6%".into()),
+            ("筹码成本".into(), "12.10".into()),
+        ])];
+        backfill_chip_strategy_metrics(&dir, &mut stale_v1, Some(&format!("{latest} 15:00:00")));
+        assert_eq!(stale_v1[0]["筹码算法版本"], CHIP_METRICS_VERSION);
+        let upgraded_conc: f64 = stale_v1[0]["筹码集中度"].trim_end_matches('%').parse().unwrap();
+        assert!(upgraded_conc <= 12.5, "stale v1 conc70 must be upgraded, got {upgraded_conc}");
+
+        // eastmoney-val 视为终态且不得覆盖 eastmoney-close / eastmoney
+        assert!(is_final_historical_source("eastmoney-val"));
+        let mut val_day = day("2026-11-06", vec![named("600000", "甲", 12.1, 11.0)]);
+        val_day.source = "eastmoney-val".into();
+        let mut em_day = day("2026-11-06", vec![named("600000", "甲", 12.1, 11.0)]);
+        em_day.source = "eastmoney".into();
+        assert!(merge_with_existing_day(val_day, Some(em_day)).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 }

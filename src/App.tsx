@@ -171,6 +171,7 @@ export default function App() {
   const [strategyFilters, setStrategyFilters] = useState<FilterState>(STRATEGY_FILTERS)
   const [strategyId, setStrategyId] = useState<StrategyId>(DEFAULT_STRATEGY_ID)
   const [strategyPullbackOnly, setStrategyPullbackOnly] = useState(false)
+  const [strategyIncludeAccel, setStrategyIncludeAccel] = useState(false)
   const strategyIdRef = useRef(strategyId)
   strategyIdRef.current = strategyId
   const isStrategyPage = page === "strategy"
@@ -444,8 +445,12 @@ export default function App() {
   )
 
   const strategyEvalOpts = useMemo(
-    () => ({ rule, uptrendWithPullback: strategyPullbackOnly }),
-    [rule, strategyPullbackOnly],
+    () => ({
+      rule,
+      uptrendWithPullback: strategyPullbackOnly,
+      includeBreakoutAccel: strategyIncludeAccel,
+    }),
+    [rule, strategyPullbackOnly, strategyIncludeAccel],
   )
   const rowsByBoard = useMemo(() => {
     void cacheVersion
@@ -1520,9 +1525,11 @@ export default function App() {
                   hasChipMetrics={chipCoverage.hasChipMetrics}
                   maxSampleDays={chipCoverage.maxSampleDays}
                   uptrendWithPullback={strategyPullbackOnly}
+                  includeBreakoutAccel={strategyIncludeAccel}
                   refreshing={refreshing || historyLoading || snapshotLoading}
                   onSelect={handleSelectStrategy}
                   onTogglePullback={() => setStrategyPullbackOnly((v) => !v)}
+                  onToggleAccel={() => setStrategyIncludeAccel((v) => !v)}
                   onRefresh={handleLadderRefresh}
                 />
               ) : null}
@@ -1764,6 +1771,7 @@ export default function App() {
                   recentUptrend={filters.recentUptrend}
                   strategyId={isStrategyPage ? strategyId : null}
                   strategyPullbackOnly={strategyPullbackOnly}
+                  strategyIncludeAccel={strategyIncludeAccel}
                   watchedCodes={watchedCodes}
                   onWatch={openWatchFromStock}
                 />

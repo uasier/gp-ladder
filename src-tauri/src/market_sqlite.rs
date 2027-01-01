@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 const DB_FILE_NAME: &str = "market.sqlite";
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 fn db_write_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -100,7 +100,12 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
              trade_date TEXT PRIMARY KEY
          ) WITHOUT ROWID;
 
-         PRAGMA user_version = 1;",
+         UPDATE trade_days
+         SET source = 'eastmoney-val'
+         WHERE source = 'eastmoney-partial'
+           AND (SELECT COUNT(*) FROM daily_bars WHERE daily_bars.trade_date = trade_days.trade_date) >= 3000;
+
+         PRAGMA user_version = 2;",
     )
     .map_err(|err| format!("创建行情库表结构失败: {err}"))?;
     Ok(())

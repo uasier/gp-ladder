@@ -64,7 +64,30 @@ const ytgLike: StockRow = {
   近5日均换手: "2.68%",
 }
 
-// 达梦数据型：已进入高潮加速段（MA5乖离 +18.23%），必须被「真蓄势」策略过滤
+// 彩蝶实业型：高获利盘（97.1%）+ 温和单峰蓄势，仅 3 个月前上影针距高点 -10.33%、小盘单日散户 +2.06%
+const cdsyLike: StockRow = {
+  股票代码: "603073",
+  股票简称: "彩蝶实业",
+  现价: "20.40",
+  连涨天数: "1",
+  今日涨跌幅: "3.82%",
+  今日换手率: "2.72%",
+  散户指数: "2.06%",
+  近日涨幅: "-2.08,5.92,6.27,-2.58,3.82",
+  筹码样本日: "61",
+  筹码获利盘: "97.1%",
+  筹码集中度: "10.6%",
+  筹码成本: "17.62",
+  筹码主峰: "16.01",
+  距高点: "-10.33%",
+  MA5乖离: "5.02%",
+  MA20乖离: "11.94%",
+  均线多头: "2",
+  近5日涨幅: "11.48%",
+  近5日均换手: "3.33%",
+}
+
+// 达梦数据型：已进入高潮加速段（MA5乖离 +18.23%），默认 S1 排除，开启「含已加速」后纳入并标记放量加速
 const dmClimax: StockRow = {
   股票代码: "688692",
   股票简称: "达梦数据",
@@ -158,7 +181,15 @@ describe("multi-source grouped strategy registry", () => {
   it("screens coiled breakout vs climax vs low-vol vacuum accurately", () => {
     expect(evaluateStrategyRow("chip-coiled-breakout", szxxLike).matched).toBe(true)
     expect(evaluateStrategyRow("chip-coiled-breakout", ytgLike).matched).toBe(true)
+    expect(evaluateStrategyRow("chip-coiled-breakout", cdsyLike).matched).toBe(true)
     expect(evaluateStrategyRow("chip-coiled-breakout", dmClimax).matched).toBe(false)
+    // 开启「含已加速」后，达梦数据型高筹码真空放量突破标的被纳入并明确标示为放量加速
+    const dmAccel = evaluateStrategyRow("chip-coiled-breakout", dmClimax, {
+      includeBreakoutAccel: true,
+    })
+    expect(dmAccel.matched).toBe(true)
+    expect(dmAccel.stageLabel).toBe("筹码真空·放量加速")
+    expect(dmAccel.stageTone).toBe("warn")
     expect(evaluateStrategyRow("chip-coiled-breakout", trappedRow).matched).toBe(false)
 
     expect(evaluateStrategyRow("vacuum-steady-climb", ytgLike).matched).toBe(true)

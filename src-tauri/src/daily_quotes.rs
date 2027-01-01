@@ -678,7 +678,10 @@ fn remember_history(date: &str, with_exchange: bool, quotes: &Arc<DailyQuotes>) 
     let ok = if with_exchange {
         quotes.source == "eastmoney+szse"
     } else {
-        matches!(quotes.source.as_str(), "eastmoney" | "eastmoney+szse")
+        matches!(
+            quotes.source.as_str(),
+            "eastmoney" | "eastmoney+szse" | "eastmoney-val"
+        )
     };
     if !ok {
         return;
@@ -927,6 +930,8 @@ fn fetch_historical(
     if is_cancelled(cancel) {
         return Err("已取消".into());
     }
+    // 东财 RPT_DMSK_TS_STOCKNEW 仅保留最新 1 个交易日，历史日期恒返回空；已知晚于请求日时直接跳过，节省 11 次无效请求。
+    let skip_flow = known_newer_live_date(date);
     let (valuation, flow, szse) = std::thread::scope(|scope| {
         let h_val = scope.spawn(|| {
             fetch_datacenter(
@@ -938,13 +943,17 @@ fn fetch_historical(
             )
         });
         let h_flow = scope.spawn(|| {
-            fetch_datacenter(
-                "RPT_DMSK_TS_STOCKNEW",
-                "SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_DATE,CLOSE_PRICE,CHANGE_RATE,TURNOVERRATE,PE_DYNAMIC",
-                date,
-                FLOW_PAGE_SIZE,
-                cancel,
-            )
+            if skip_flow {
+                Ok(Vec::new())
+            } else {
+                fetch_datacenter(
+                    "RPT_DMSK_TS_STOCKNEW",
+                    "SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_DATE,CLOSE_PRICE,CHANGE_RATE,TURNOVERRATE,PE_DYNAMIC",
+                    date,
+                    FLOW_PAGE_SIZE,
+                    cancel,
+                )
+            }
         });
         let h_szse = scope.spawn(|| {
             if with_exchange {
@@ -1020,15 +1029,16 @@ fn fetch_historical(
         .filter(|row| row.close.is_some() || row.open.is_some())
         .count();
     let has_eastmoney = has_valuation || has_flow;
+    // 估值表（RPT_VALUEANALYSIS_DET）已覆盖全市场 5500+ 收盘价与涨跌幅；历史日资金流表恒为空时同样视作完备历史收盘（eastmoney-val）。
     let complete = errors.is_empty()
         && has_valuation
-        && has_flow
         && (!with_exchange || used_szse)
         && priced_count >= MIN_FULL_MARKET_QUOTES;
-    let source = match (used_szse, has_eastmoney, complete) {
-        (true, true, true) => "eastmoney+szse",
-        (false, true, true) => "eastmoney",
-        (true, false, _) => "szse-partial",
+    let source = match (used_szse, has_eastmoney, has_flow, complete) {
+        (true, true, _, true) => "eastmoney+szse",
+        (false, true, true, true) => "eastmoney",
+        (false, true, false, true) => "eastmoney-val",
+        (true, false, _, _) => "szse-partial",
         _ => "eastmoney-partial",
     };
     Ok((assemble(date, source, map)?, complete))

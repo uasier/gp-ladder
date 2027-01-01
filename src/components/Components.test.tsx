@@ -463,6 +463,7 @@ describe("Strategy board switcher & StockChipCard integration", () => {
   it("switches grouped multi-source strategies in StrategyBar, renders chip telemetry on Ladder cards, and displays CYQ diagnosis card in detail", async () => {
     const onSelectStrategy = vi.fn()
     const onTogglePullback = vi.fn()
+    const onToggleAccel = vi.fn()
     const onRefresh = vi.fn()
     const coiledRow: StockRow = {
       股票代码: "000555",
@@ -505,9 +506,11 @@ describe("Strategy board switcher & StockChipCard integration", () => {
           hasChipMetrics
           maxSampleDays={65}
           uptrendWithPullback={false}
+          includeBreakoutAccel={false}
           refreshing={false}
           onSelect={onSelectStrategy}
           onTogglePullback={onTogglePullback}
+          onToggleAccel={onToggleAccel}
           onRefresh={onRefresh}
         />
         <Ladder
@@ -539,6 +542,8 @@ describe("Strategy board switcher & StockChipCard integration", () => {
     expect(screen.queryByLabelText("当前策略规则明细")).toBeNull()
 
     expect(screen.getByRole("tab", { name: /筹码轻·蓄势突破/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /\+ 含已加速/ }))
+    expect(onToggleAccel).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole("tab", { name: /昨涨今红·竞价接力/ }))
     expect(onSelectStrategy).toHaveBeenCalledWith("jjzt-open-red")
 
