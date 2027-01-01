@@ -666,6 +666,16 @@ function compareNullableDesc(a: number | null, b: number | null): number {
 
 const sorters: Record<SortKey, (a: StockRow, b: StockRow) => number> = {
   days: (a, b) => getRowMetrics(b).days - getRowMetrics(a).days,
+  strategyScore: (a, b) => {
+    const pa = parseMetricNumber(a["筹码获利盘"])
+    const pb = parseMetricNumber(b["筹码获利盘"])
+    const cmp = compareNullableDesc(pa, pb)
+    if (cmp !== 0) return cmp
+    const ca = parseMetricNumber(a["筹码集中度"])
+    const cb = parseMetricNumber(b["筹码集中度"])
+    if (ca != null && cb != null && ca !== cb) return ca - cb
+    return compareNullableDesc(getRowMetrics(a).pctTotal, getRowMetrics(b).pctTotal)
+  },
   trendPct: (a, b) => {
     const ma = getRowMetrics(a)
     const mb = getRowMetrics(b)

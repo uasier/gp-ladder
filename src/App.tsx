@@ -29,6 +29,7 @@ import { FeatureErrorBoundary } from "./components/FeatureErrorBoundary"
 import { Ladder } from "./components/Ladder"
 import { LogPanel } from "./components/LogPanel"
 import { RefreshBanner } from "./components/RefreshBanner"
+import { StrategyBar } from "./components/StrategyBar"
 import { Toolbar } from "./components/Toolbar"
 import { UpdateBanner } from "./components/UpdateBanner"
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar"
@@ -46,19 +47,27 @@ import {
   daysFromCounts,
   filterAndCountFacets,
   formatDailyPctFilterLabel,
-  getRecentUptrend,
   hasActiveFilters,
   isDailyPctFilterActive,
-  isStStock,
   normalizeStockCode,
   sortRows,
   topIndustriesFromCounts,
 } from "./stock"
 import { errorMessage, readStorage, writeStorage } from "./storage"
 import {
+  DEFAULT_STRATEGY_ID,
+  compareByStrategyScore,
+  countStrategiesMatchesByBoard,
+  detectChipDataCoverage,
+  evaluateStrategyRow,
+  getStrategy,
+  type StrategyId,
+} from "./strategies"
+import {
   DEFAULT_FILTERS,
   DEFAULT_HIGHLIGHT,
   EMPTY_SNAPSHOT,
+  STRATEGY_FILTERS,
   ZT_FILTERS,
   type FilterState,
   type HighlightRule,
@@ -154,14 +163,36 @@ export default function App() {
   const [snapshotBoard, setSnapshotBoard] = useState<BoardKind>("lxsz")
   const [snapshotLoading, setSnapshotLoading] = useState<boolean>(true)
   const snapshotCacheRef = useRef<Partial<Record<BoardKind, Snapshot>>>({})
+  const [cacheVersion, setCacheVersion] = useState(0)
   const snapshotLoadId = useRef(0)
   const [lxszFilters, setLxszFilters] = useState<FilterState>(DEFAULT_FILTERS)
   const [ztFilters, setZtFilters] = useState<FilterState>(ZT_FILTERS)
   const [jjztFilters, setJjztFilters] = useState<FilterState>(ZT_FILTERS)
-  const filters = board === "zt" ? ztFilters : board === "jjzt" ? jjztFilters : lxszFilters
-  const defaultFiltersForBoard = board === "lxsz" ? DEFAULT_FILTERS : ZT_FILTERS
-  const setFilters =
-    board === "zt" ? setZtFilters : board === "jjzt" ? setJjztFilters : setLxszFilters
+  const [strategyFilters, setStrategyFilters] = useState<FilterState>(STRATEGY_FILTERS)
+  const [strategyId, setStrategyId] = useState<StrategyId>(DEFAULT_STRATEGY_ID)
+  const [strategyPullbackOnly, setStrategyPullbackOnly] = useState(false)
+  const strategyIdRef = useRef(strategyId)
+  strategyIdRef.current = strategyId
+  const isStrategyPage = page === "strategy"
+  const filters = isStrategyPage
+    ? strategyFilters
+    : board === "zt"
+      ? ztFilters
+      : board === "jjzt"
+        ? jjztFilters
+        : lxszFilters
+  const defaultFiltersForBoard = isStrategyPage
+    ? STRATEGY_FILTERS
+    : board === "lxsz"
+      ? DEFAULT_FILTERS
+      : ZT_FILTERS
+  const setFilters = isStrategyPage
+    ? setStrategyFilters
+    : board === "zt"
+      ? setZtFilters
+      : board === "jjzt"
+        ? setJjztFilters
+        : setLxszFilters
   const [rule, setRule] = useState<HighlightRule>(DEFAULT_HIGHLIGHT)
   const isMobile = useIsMobile()
   const [isWideSplit, setIsWideSplit] = useState<boolean>(() =>
@@ -175,7 +206,6 @@ export default function App() {
   })
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false)
   const [sectorHeatOpen, setSectorHeatOpen] = useState(false)
-  const preTrendFiltersRef = useRef<Partial<Record<BoardKind, FilterState>>>({})
   const [customPresets, setCustomPresets] = useState<FilterPreset[]>(() => loadCustomPresets())
   const customPresetsRef = useRef(customPresets)
   customPresetsRef.current = customPresets
@@ -413,13 +443,52 @@ export default function App() {
     ],
   )
 
+  const strategyEvalOpts = useMemo(
+    () => ({ rule, uptrendWithPullback: strategyPullbackOnly }),
+    [rule, strategyPullbackOnly],
+  )
+  const rowsByBoard = useMemo(() => {
+    void cacheVersion
+    return {
+      lxsz: board === "lxsz" ? activeSnapshot.rows : (snapshotCacheRef.current.lxsz?.rows ?? []),
+      zt: board === "zt" ? activeSnapshot.rows : (snapshotCacheRef.current.zt?.rows ?? []),
+      jjzt: board === "jjzt" ? activeSnapshot.rows : (snapshotCacheRef.current.jjzt?.rows ?? []),
+    }
+  }, [cacheVersion, board, activeSnapshot.rows])
+  const sourceTotals = useMemo(
+    () => ({
+      lxsz: rowsByBoard.lxsz.length,
+      zt: rowsByBoard.zt.length,
+      jjzt: rowsByBoard.jjzt.length,
+    }),
+    [rowsByBoard],
+  )
+  const strategyCounts = useMemo(
+    () => countStrategiesMatchesByBoard(rowsByBoard, filters.excludeSt, strategyEvalOpts),
+    [rowsByBoard, filters.excludeSt, strategyEvalOpts],
+  )
+  const chipCoverage = useMemo(
+    () => detectChipDataCoverage(rowsByBoard.lxsz),
+    [rowsByBoard.lxsz],
+  )
+  const strategyMatchedRows = useMemo(
+    () =>
+      isStrategyPage
+        ? activeSnapshot.rows.filter((row) => evaluateStrategyRow(strategyId, row, strategyEvalOpts).matched)
+        : activeSnapshot.rows,
+    [isStrategyPage, activeSnapshot.rows, strategyId, strategyEvalOpts],
+  )
+
   const faceted = useMemo(
-    () => filterAndCountFacets(activeSnapshot.rows, filterCriteriaKey, rule, sidebarOpen),
-    [activeSnapshot.rows, filterCriteriaKey, rule, sidebarOpen],
+    () => filterAndCountFacets(strategyMatchedRows, filterCriteriaKey, rule, sidebarOpen),
+    [strategyMatchedRows, filterCriteriaKey, rule, sidebarOpen],
   )
   const filtered = useMemo(
-    () => sortRows(faceted.filtered, filters.sort),
-    [faceted.filtered, filters.sort],
+    () =>
+      filters.sort === "strategyScore"
+        ? [...faceted.filtered].sort((a, b) => compareByStrategyScore(strategyId, a, b, strategyEvalOpts))
+        : sortRows(faceted.filtered, filters.sort),
+    [faceted.filtered, filters.sort, strategyId, strategyEvalOpts],
   )
   const days = useMemo(
     () => (sidebarOpen ? daysFromCounts(faceted.dayCounts, filters.exactDay) : []),
@@ -450,17 +519,6 @@ export default function App() {
     () => hasActiveFilters(filters, defaultFiltersForBoard),
     [filters, defaultFiltersForBoard],
   )
-  const uptrendStats = useMemo(() => {
-    let count = 0
-    let hasZeroDays = false
-    for (let i = 0; i < activeSnapshot.rows.length; i += 1) {
-      const row = activeSnapshot.rows[i]
-      if (!hasZeroDays && (Number(row["连涨天数"]) || 0) === 0) hasZeroDays = true
-      if (filters.excludeSt && isStStock(row["股票简称"])) continue
-      if (getRecentUptrend(row)) count += 1
-    }
-    return { count, hasZeroDays }
-  }, [activeSnapshot.rows, filters.excludeSt])
 
   useEffect(() => {
     if (!hasDeepseekKey) return
@@ -483,7 +541,11 @@ export default function App() {
       }
       const prev = snapshotCacheRef.current[kind]
       const effective = isSameSnapshot(prev, normalized) ? prev! : normalized
+      const changed = snapshotCacheRef.current[kind] !== effective
       snapshotCacheRef.current[kind] = effective
+      if (changed && !unmountedRef.current) {
+        setCacheVersion((v) => v + 1)
+      }
       if (unmountedRef.current || requestId !== snapshotLoadId.current || boardRef.current !== kind) {
         return effective
       }
@@ -498,6 +560,34 @@ export default function App() {
       throw err
     }
   }, [])
+
+  // 进入「策略」板块时，静默从本地磁盘预读未加载的其余榜单缓存（零外网），让所有分组策略实时显示准确命中数。
+  useEffect(() => {
+    if (!isStrategyPage) return
+    const kinds: BoardKind[] = ["lxsz", "zt", "jjzt"]
+    for (const kind of kinds) {
+      if (snapshotCacheRef.current[kind]) continue
+      void getSnapshot(kind)
+        .then((data) => {
+          if (unmountedRef.current) return
+          const normalized: Snapshot = {
+            rows: data.rows ?? [],
+            updatedAt: data.updatedAt ?? null,
+            count: data.count ?? data.rows?.length ?? 0,
+            maxDays: data.maxDays ?? 0,
+            quoteAt: data.quoteAt ?? null,
+            industries: data.industries ?? [],
+          }
+          const prev = snapshotCacheRef.current[kind]
+          const effective = isSameSnapshot(prev, normalized) ? prev! : normalized
+          if (snapshotCacheRef.current[kind] !== effective) {
+            snapshotCacheRef.current[kind] = effective
+            setCacheVersion((v) => v + 1)
+          }
+        })
+        .catch(() => undefined)
+    }
+  }, [isStrategyPage])
 
   const loadSettings = useCallback(async () => {
     const view = await getSettings().catch(() => probeRuntime())
@@ -832,41 +922,76 @@ export default function App() {
     },
   })
 
+  const switchBoardData = useCallback(
+    (targetBoard: BoardKind) => {
+      if (targetBoard === boardRef.current) return
+      boardRef.current = targetBoard
+      setBoard(targetBoard)
+      handleBoardChange(targetBoard)
+      const cached = snapshotCacheRef.current[targetBoard]
+      if (cached) {
+        setSnapshotBoard(targetBoard)
+        setSnapshot(cached)
+        setSnapshotLoading(false)
+      } else {
+        setSnapshot(EMPTY_SNAPSHOT)
+        setSnapshotLoading(true)
+      }
+      void loadSnapshot(targetBoard).catch((error) => showBanner(errorMessage(error, "加载快照失败"), "error"))
+    },
+    [handleBoardChange, loadSnapshot, showBanner],
+  )
+
   const openPage = useCallback((next: AppPage) => {
-    if (next === pageRef.current) return
-    setPage(next)
     setSelectedCode(null)
     setWatchSelectedCode(null)
     setMenu(null)
     setMoreFiltersOpen(false)
     if (next === "watch") {
+      if (pageRef.current !== "watch") setPage("watch")
       return
     }
-    if (next === boardRef.current) return
-    boardRef.current = next
-    setBoard(next)
-    handleBoardChange(next)
-    const cached = snapshotCacheRef.current[next]
-    if (cached) {
-      setSnapshotBoard(next)
-      setSnapshot(cached)
-      setSnapshotLoading(false)
-    } else {
-      setSnapshot(EMPTY_SNAPSHOT)
-      setSnapshotLoading(true)
+    if (next === "jjzt") {
+      setPage("strategy")
+      setStrategyId("jjzt-open-red")
+      setStrategyFilters((cur) => ({ ...cur, sort: "strategyScore" }))
+      switchBoardData("jjzt")
+      return
     }
-    void loadSnapshot(next).catch((error) => showBanner(errorMessage(error, "加载快照失败"), "error"))
-  }, [handleBoardChange, loadSnapshot, setWatchSelectedCode, showBanner])
+    if (next === "strategy") {
+      setPage("strategy")
+      const targetBoard = getStrategy(strategyIdRef.current).source
+      switchBoardData(targetBoard)
+      return
+    }
+    setPage(next)
+    switchBoardData(next)
+  }, [setWatchSelectedCode, switchBoardData])
+
+  const handleSelectStrategy = useCallback(
+    (nextId: StrategyId) => {
+      setStrategyId(nextId)
+      setSelectedCode(null)
+      setStrategyFilters((cur) => ({ ...cur, sort: "strategyScore" }))
+      const targetBoard = getStrategy(nextId).source
+      switchBoardData(targetBoard)
+    },
+    [switchBoardData],
+  )
 
   const handleApplyPreset = useCallback(
     (preset: FilterPreset) => {
-      delete preTrendFiltersRef.current[boardRef.current]
-      const base = boardRef.current === "lxsz" ? DEFAULT_FILTERS : ZT_FILTERS
+      const base =
+        pageRef.current === "strategy"
+          ? STRATEGY_FILTERS
+          : boardRef.current === "lxsz"
+            ? DEFAULT_FILTERS
+            : ZT_FILTERS
       setFilters((cur) => applyPresetToFilters(preset, cur, base))
       if (preset.rule) {
         setRule({ ...DEFAULT_HIGHLIGHT, ...preset.rule })
       }
-      showBanner(`已应用策略「${preset.name}」`, "success")
+      showBanner(`已应用模板「${preset.name}」`, "success")
     },
     [setFilters, showBanner],
   )
@@ -879,7 +1004,7 @@ export default function App() {
         saveCustomPresets(next)
         return next
       })
-      showBanner(`已保存策略「${preset.name}」`, "success")
+      showBanner(`已保存模板「${preset.name}」`, "success")
     },
     [filters, rule, showBanner],
   )
@@ -1151,56 +1276,13 @@ export default function App() {
   }
 
   const handleResetFilters = useCallback(() => {
-    delete preTrendFiltersRef.current[boardRef.current]
-    setFilters(boardRef.current === "lxsz" ? DEFAULT_FILTERS : ZT_FILTERS)
-  }, [setFilters])
-
-  const handleToggleUptrend = useCallback(() => {
-    const currentBoard = boardRef.current
-    const currentlyOn = filters.recentUptrend
-    if (!currentlyOn) {
-      preTrendFiltersRef.current[currentBoard] = filters
-      setFilters((cur) => ({
-        ...cur,
-        recentUptrend: true,
-        uptrendWithPullback: false,
-        onlyHighlight: false,
-        dailyPctDays: null,
-        dailyPctMin: null,
-        dailyPctMax: null,
-        todayPctMin: null,
-        todayPctMax: null,
-        exactDay: null,
-        minDays: 0,
-        sort: "trendPct",
-      }))
-      if (
-        currentBoard === "lxsz" &&
-        activeSnapshot.rows.length > 0 &&
-        !uptrendStats.hasZeroDays
-      ) {
-        showBanner(
-          "已开启近 3–5 日上涨趋势发现；当前为旧版仅上涨缓存，点击「刷新」可覆盖全市场含当日回调股",
-          "success",
-        )
-      } else {
-        showBanner("已一键发现近 3–5 日整体持续上涨趋势（含中间回调）", "success")
-      }
+    if (pageRef.current === "strategy") {
+      setStrategyFilters(STRATEGY_FILTERS)
+      setStrategyPullbackOnly(false)
       return
     }
-    const saved = preTrendFiltersRef.current[currentBoard]
-    delete preTrendFiltersRef.current[currentBoard]
-    setFilters((cur) =>
-      saved
-        ? { ...saved, keyword: cur.keyword, viewMode: cur.viewMode }
-        : {
-            ...cur,
-            recentUptrend: false,
-            uptrendWithPullback: false,
-            sort: cur.sort === "trendPct" ? "days" : cur.sort,
-          },
-    )
-  }, [filters, setFilters, activeSnapshot.rows.length, uptrendStats.hasZeroDays, showBanner])
+    setFilters(boardRef.current === "lxsz" ? DEFAULT_FILTERS : ZT_FILTERS)
+  }, [setFilters])
 
   const handleContextStock = useCallback((item: StockRow, x: number, y: number) => {
     setMenu({ x, y, item })
@@ -1270,7 +1352,10 @@ export default function App() {
           rule={rule}
           inline={useInlineInspector}
           dailyPctDays={page === "watch" ? null : activeDailyPctDays}
-          recentUptrend={page !== "watch" && filters.recentUptrend}
+          recentUptrend={
+            page !== "watch" &&
+            (filters.recentUptrend || (isStrategyPage && strategyId === "recent-uptrend-pullback"))
+          }
           onClose={handleCloseDrawer}
           onAnalyze={(stock) => void handleAnalyze(stock)}
           analyzeLabel={page !== "watch" && board === "jjzt" ? "昨涨今红分析" : "AI 短线复盘"}
@@ -1298,14 +1383,12 @@ export default function App() {
       <Toolbar
         settings={settings}
         page={page}
+        strategyCount={strategyCounts[strategyId] ?? 0}
         watchCount={watchlist.length}
         watchAlertCount={watchAlertCount}
         keyword={filters.keyword}
         onKeywordChange={handleKeywordChange}
         keywordRef={keywordRef}
-        recentUptrend={filters.recentUptrend}
-        uptrendCount={snapshotBoard === board ? uptrendStats.count : 0}
-        onToggleUptrend={handleToggleUptrend}
         pickCandidateCount={snapshotBoard === board ? filtered.length : 0}
         pickLoading={pickLoading}
         onPickStocks={handlePickStable}
@@ -1409,8 +1492,6 @@ export default function App() {
               industries={industries}
               activeMoreCount={activeMoreCount}
               hasActiveFilters={filtersActive}
-              uptrendCount={snapshotBoard === board ? uptrendStats.count : 0}
-              onToggleUptrend={handleToggleUptrend}
               autoRefreshSec={autoRefreshSec}
               autoRefreshAnytime={autoRefreshAnytime}
               autoRefreshStatus={autoRefreshState.status}
@@ -1431,6 +1512,21 @@ export default function App() {
             />
 
             <div className="workspace-main">
+              {isStrategyPage ? (
+                <StrategyBar
+                  activeId={strategyId}
+                  counts={strategyCounts}
+                  sourceTotals={sourceTotals}
+                  hasChipMetrics={chipCoverage.hasChipMetrics}
+                  maxSampleDays={chipCoverage.maxSampleDays}
+                  uptrendWithPullback={strategyPullbackOnly}
+                  refreshing={refreshing || historyLoading || snapshotLoading}
+                  onSelect={handleSelectStrategy}
+                  onTogglePullback={() => setStrategyPullbackOnly((v) => !v)}
+                  onRefresh={handleLadderRefresh}
+                />
+              ) : null}
+
               <div className="stage-subbar">
                 <div className="stage-subbar-left">
                   <button
@@ -1457,8 +1553,10 @@ export default function App() {
                         <button
                           type="button"
                           className="active-pill is-trend"
-                          onClick={handleToggleUptrend}
-                          title="点击退出近期上涨趋势发现并恢复之前筛选"
+                          onClick={() =>
+                            handleChangeFilters({ recentUptrend: false, uptrendWithPullback: false })
+                          }
+                          title="点击关闭近期上涨趋势筛选"
                         >
                           近期上涨趋势(3-5日) ✕
                         </button>
@@ -1470,16 +1568,7 @@ export default function App() {
                           >
                             仅含回调 ✕
                           </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="active-pill is-trend-opt"
-                            onClick={() => handleChangeFilters({ uptrendWithPullback: true })}
-                            title="只保留最近 3–5 天中存在回调/下跌日的震荡上涨股"
-                          >
-                            + 仅看含回调
-                          </button>
-                        )}
+                        ) : null}
                       </>
                     ) : null}
                     {filters.onlyHighlight ? (
@@ -1608,6 +1697,7 @@ export default function App() {
                     value={filters.sort}
                     onChange={(e) => handleChangeFilters({ sort: e.target.value as SortKey })}
                   >
+                    {isStrategyPage ? <option value="strategyScore">按策略契合度</option> : null}
                     <option value="days">按梯队天数</option>
                     <option value="trendPct">按近期趋势涨幅</option>
                     <option value="pct">按累计涨幅</option>
@@ -1658,25 +1748,6 @@ export default function App() {
               ) : null}
 
               <main className="stage-scroll">
-                {filters.recentUptrend &&
-                board === "lxsz" &&
-                !historyDate &&
-                activeSnapshot.rows.length > 0 &&
-                !uptrendStats.hasZeroDays ? (
-                  <div className="trend-fullmarket-hint" role="status">
-                    <span>
-                      当前缓存仅包含当日上涨标的；点击右侧「刷新全市场」即可同步全市场含当日回调但近 3–5 日持续上涨的趋势股。
-                    </span>
-                    <button
-                      type="button"
-                      className="btn primary"
-                      onClick={handleLadderRefresh}
-                      disabled={refreshing}
-                    >
-                      {refreshing ? "同步中…" : "刷新全市场"}
-                    </button>
-                  </div>
-                ) : null}
                 <Ladder
                   rows={activeSnapshot.rows}
                   filtered={filtered}
@@ -1691,6 +1762,8 @@ export default function App() {
                   board={board}
                   dailyPctDays={activeDailyPctDays}
                   recentUptrend={filters.recentUptrend}
+                  strategyId={isStrategyPage ? strategyId : null}
+                  strategyPullbackOnly={strategyPullbackOnly}
                   watchedCodes={watchedCodes}
                   onWatch={openWatchFromStock}
                 />

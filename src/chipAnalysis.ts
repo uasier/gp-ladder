@@ -1,0 +1,471 @@
+import { getRetailIndex } from "./stock"
+import type { KlineBar, StockRow } from "./types"
+
+export type CyqBin = {
+  price: number
+  ratio: number
+}
+
+export type ChipStageId =
+  | "coiled-breakout"
+  | "vacuum-climb"
+  | "climax-accel"
+  | "overhead-pressure"
+  | "consolidation"
+
+export type ChipStageTone = "accent" | "ok" | "warn" | "muted"
+
+export type ChipRuleCheck = {
+  id: string
+  label: string
+  passed: boolean
+  detail: string
+}
+
+export type StockChipAnalysis = {
+  sampleDays: number
+  close: number
+  lastDate: string
+  lastPct: number | null
+  cyqBins: CyqBin[]
+  profitRatio: number
+  overheadTotal: number
+  overheadBands: {
+    near0to5: number
+    mid5to15: number
+    far15Plus: number
+  }
+  avgCost: number
+  peakPrice: number
+  costDiffPct: number
+  conc70: number
+  conc90: number
+  p05: number
+  p15: number
+  p50: number
+  p85: number
+  p95: number
+  ma5: number | null
+  ma10: number | null
+  ma20: number | null
+  ma60: number | null
+  ma120: number | null
+  ma250: number | null
+  biasMa5: number | null
+  biasMa20: number | null
+  biasMa60: number | null
+  ret5: number | null
+  ret20: number | null
+  turn5: number | null
+  turn20: number | null
+  upDownVolRatio10d: number | null
+  high60: number
+  high120: number
+  highAll: number
+  fromHigh60Pct: number
+  fromHigh120Pct: number
+  fromHighAllPct: number
+  maBullFull: boolean
+  maBullShort: boolean
+  stageId: ChipStageId
+  stageLabel: string
+  stageTone: ChipStageTone
+  keyResist: string
+  keySupport: string
+  checks: ChipRuleCheck[]
+  passedChecks: number
+  verdict: string
+}
+
+function cyqQuantile(bins: CyqBin[], q: number): number {
+  let acc = 0
+  for (let i = 0; i < bins.length; i += 1) {
+    acc += bins[i].ratio
+    if (acc >= q) return bins[i].price
+  }
+  return bins.length > 0 ? bins[bins.length - 1].price : 0
+}
+
+function smaLast(bars: KlineBar[], period: number): number | null {
+  if (bars.length < period) return null
+  let sum = 0
+  for (let i = bars.length - period; i < bars.length; i += 1) {
+    sum += bars[i].close
+  }
+  return sum / period
+}
+
+function maxHighIn(bars: KlineBar[], lookback: number): { high: number; date: string } {
+  const start = Math.max(0, bars.length - lookback)
+  let best = -Infinity
+  let date = ""
+  for (let i = start; i < bars.length; i += 1) {
+    const h = Math.max(bars[i].high, bars[i].close)
+    if (h > best) {
+      best = h
+      date = bars[i].date
+    }
+  }
+  return { high: Number.isFinite(best) ? best : 0, date }
+}
+
+/**
+ * 基于前复权日 K（最高 260 日）运行换手率衰减三角 CYQ 筹码模型与蓄势突破诊断。
+ * 与桌面/Web 详情抽屉的 K 线缓存共用数据，零额外网络请求。
+ */
+export function analyzeStockChips(
+  bars: KlineBar[],
+  item?: StockRow | null,
+  binCount = 120,
+): StockChipAnalysis | null {
+  if (bars.length < 10) return null
+  const last = bars[bars.length - 1]
+  const cur = last.close
+  if (!Number.isFinite(cur) || cur <= 0) return null
+
+  let lo = Infinity
+  let hi = -Infinity
+  for (let i = 0; i < bars.length; i += 1) {
+    if (bars[i].low < lo) lo = bars[i].low
+    if (bars[i].high > hi) hi = bars[i].high
+  }
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null
+  const rawSpan = Math.max(hi - lo, cur * 0.02, 0.01)
+  lo -= rawSpan * 0.02
+  hi += rawSpan * 0.02
+  const step = (hi - lo) / binCount
+  const prices = new Float64Array(binCount)
+  const dist = new Float64Array(binCount)
+  for (let i = 0; i < binCount; i += 1) {
+    prices[i] = lo + (i + 0.5) * step
+  }
+
+  for (let idx = 0; idx < bars.length; idx += 1) {
+    const b = bars[idx]
+    const turnPct = b.turnover != null && Number.isFinite(b.turnover) && b.turnover > 0 ? b.turnover : 1.5
+    const t = Math.max(0.0005, Math.min(1, turnPct / 100))
+    const decay = 1 - t
+    for (let i = 0; i < binCount; i += 1) {
+      dist[i] *= decay
+    }
+    const bl = Math.min(b.low, b.open, b.close)
+    const bh = Math.max(b.high, b.open, b.close)
+    const avgP = Math.max(bl, Math.min(bh, (b.open + bh + bl + 2 * b.close) / 5))
+    if (bh - bl < step * 0.5) {
+      const bin = Math.max(0, Math.min(binCount - 1, Math.floor((avgP - lo) / step)))
+      dist[bin] += t
+    } else {
+      const iStart = Math.max(0, Math.min(binCount - 1, Math.floor((bl - lo) / step)))
+      const iEnd = Math.max(0, Math.min(binCount - 1, Math.floor((bh - lo) / step)))
+      let wSum = 0
+      const weights: number[] = new Array(iEnd - iStart + 1)
+      for (let i = iStart; i <= iEnd; i += 1) {
+        const p = prices[i]
+        const raw = p <= avgP ? (p - bl) / Math.max(avgP - bl, 1e-6) : (bh - p) / Math.max(bh - avgP, 1e-6)
+        const w = Math.max(0.05, raw)
+        weights[i - iStart] = w
+        wSum += w
+      }
+      if (wSum > 0) {
+        for (let i = iStart; i <= iEnd; i += 1) {
+          dist[i] += t * (weights[i - iStart] / wSum)
+        }
+      }
+    }
+  }
+
+  let total = 0
+  for (let i = 0; i < binCount; i += 1) total += dist[i]
+  if (total <= 0) return null
+
+  const cyqBins: CyqBin[] = new Array(binCount)
+  let profit = 0
+  let near0to5 = 0
+  let mid5to15 = 0
+  let far15Plus = 0
+  let avgCost = 0
+  let peakIdx = 0
+  let peakVal = -1
+  let overheadPeakPrice: number | null = null
+  let overheadPeakVal = 0
+
+  for (let i = 0; i < binCount; i += 1) {
+    const ratio = dist[i] / total
+    const p = prices[i]
+    cyqBins[i] = { price: p, ratio }
+    avgCost += p * ratio
+    if (ratio > peakVal) {
+      peakVal = ratio
+      peakIdx = i
+    }
+    if (p <= cur) {
+      profit += ratio
+    } else {
+      if (ratio > overheadPeakVal) {
+        overheadPeakVal = ratio
+        overheadPeakPrice = p
+      }
+      if (p <= cur * 1.05) near0to5 += ratio
+      else if (p <= cur * 1.15) mid5to15 += ratio
+      else far15Plus += ratio
+    }
+  }
+
+  const profitRatio = Math.max(0, Math.min(100, profit * 100))
+  const overheadTotal = Math.max(0, 100 - profitRatio)
+  const peakPrice = prices[peakIdx]
+  const costDiffPct = avgCost > 0 ? ((cur / avgCost) - 1) * 100 : 0
+  const p05 = cyqQuantile(cyqBins, 0.05)
+  const p15 = cyqQuantile(cyqBins, 0.15)
+  const p50 = cyqQuantile(cyqBins, 0.50)
+  const p85 = cyqQuantile(cyqBins, 0.85)
+  const p95 = cyqQuantile(cyqBins, 0.95)
+  const conc70 = p85 + p15 > 0 ? ((p85 - p15) / (p85 + p15)) * 100 : 0
+  const conc90 = p95 + p05 > 0 ? ((p95 - p05) / (p95 + p05)) * 100 : 0
+
+  const ma5 = smaLast(bars, 5)
+  const ma10 = smaLast(bars, 10)
+  const ma20 = smaLast(bars, 20)
+  const ma60 = smaLast(bars, 60)
+  const ma120 = smaLast(bars, 120)
+  const ma250 = smaLast(bars, 250)
+  const biasMa5 = ma5 && ma5 > 0 ? ((cur / ma5) - 1) * 100 : null
+  const biasMa20 = ma20 && ma20 > 0 ? ((cur / ma20) - 1) * 100 : null
+  const biasMa60 = ma60 && ma60 > 0 ? ((cur / ma60) - 1) * 100 : null
+  const maBullShort = Boolean(ma5 != null && ma10 != null && ma20 != null && cur > ma5 && ma5 > ma10 && ma10 > ma20)
+  const maBullFull = Boolean(maBullShort && (ma60 == null || cur > ma60))
+
+  const ret5 = bars.length >= 6 && bars[bars.length - 6].close > 0
+    ? ((cur / bars[bars.length - 6].close) - 1) * 100
+    : null
+  const ret20 = bars.length >= 21 && bars[bars.length - 21].close > 0
+    ? ((cur / bars[bars.length - 21].close) - 1) * 100
+    : null
+
+  const avgTurn = (n: number): number | null => {
+    const start = Math.max(0, bars.length - n)
+    let sum = 0
+    let cnt = 0
+    for (let i = start; i < bars.length; i += 1) {
+      const t = bars[i].turnover
+      if (t != null && Number.isFinite(t) && t >= 0) {
+        sum += t
+        cnt += 1
+      }
+    }
+    return cnt > 0 ? sum / cnt : null
+  }
+  const turn5 = avgTurn(5)
+  const turn20 = avgTurn(20)
+
+  // 近 10 日阳阴量比
+  let upSum = 0
+  let upCnt = 0
+  let dnSum = 0
+  let dnCnt = 0
+  const volStart = Math.max(0, bars.length - 10)
+  for (let i = volStart; i < bars.length; i += 1) {
+    const b = bars[i]
+    const prevClose = i > 0 ? bars[i - 1].close : b.open
+    const pct = b.changePct ?? (prevClose > 0 ? ((b.close - prevClose) / prevClose) * 100 : 0)
+    const act = b.volume > 0 ? b.volume : (b.turnover ?? 0)
+    if (act <= 0) continue
+    if (pct > 0) {
+      upSum += act
+      upCnt += 1
+    } else if (pct < 0) {
+      dnSum += act
+      dnCnt += 1
+    }
+  }
+  const upDownVolRatio10d =
+    upCnt > 0 && dnCnt > 0
+      ? Math.min(9.99, (upSum / upCnt) / (dnSum / dnCnt))
+      : upCnt >= 3 && dnCnt === 0
+        ? 3.0
+        : null
+
+  const h60 = maxHighIn(bars, 60)
+  const h120 = maxHighIn(bars, 120)
+  const hAll = maxHighIn(bars, bars.length)
+  const fromHigh60Pct = h60.high > 0 ? Math.min(0, ((cur - h60.high) / h60.high) * 100) : 0
+  const fromHigh120Pct = h120.high > 0 ? Math.min(0, ((cur - h120.high) / h120.high) * 100) : 0
+  const fromHighAllPct = hAll.high > 0 ? Math.min(0, ((cur - hAll.high) / hAll.high) * 100) : 0
+
+  const retail = item ? getRetailIndex(item) : null
+
+  // 4 组「筹码轻·蓄势突破」硬条件逐项诊断
+  const passOverhead = profitRatio >= 85 && fromHigh120Pct >= -10
+  const passLock = conc70 <= 12.5 && costDiffPct >= 2 && costDiffPct <= 20
+  const volHealthy = upDownVolRatio10d == null || upDownVolRatio10d >= 1.15
+  const retailHealthy = retail == null || retail < 0
+  const passTrendVol = maBullFull && volHealthy && retailHealthy
+  const passCoiled =
+    (biasMa5 == null || biasMa5 <= 7.5) &&
+    (biasMa20 == null || biasMa20 <= 18) &&
+    (ret5 == null || (ret5 >= 2 && ret5 <= 16))
+
+  const checks: ChipRuleCheck[] = [
+    {
+      id: "overhead",
+      label: "上方无套牢",
+      passed: passOverhead,
+      detail: `获利盘 ${profitRatio.toFixed(1)}%（≥85%），距半年高 ${fromHigh120Pct.toFixed(1)}%（≥-10%）`,
+    },
+    {
+      id: "lock",
+      label: "单峰锁定",
+      passed: passLock,
+      detail: `70%集中度 ${conc70.toFixed(1)}%（≤12.5%），成本溢价 ${costDiffPct >= 0 ? "+" : ""}${costDiffPct.toFixed(1)}%（2%~20%）`,
+    },
+    {
+      id: "trendVol",
+      label: "多头量价",
+      passed: passTrendVol,
+      detail: `${maBullFull ? "均线多头" : "均线未多头"} · 10日阳阴量比 ${upDownVolRatio10d != null ? `${upDownVolRatio10d.toFixed(2)}x` : "--"}${retail != null ? ` · 散户 ${retail.toFixed(2)}%` : ""}`,
+    },
+    {
+      id: "coiled",
+      label: "低乖离蓄势",
+      passed: passCoiled,
+      detail: `MA5乖离 ${biasMa5 != null ? `${biasMa5 >= 0 ? "+" : ""}${biasMa5.toFixed(1)}%` : "--"}（≤7.5%），5日涨幅 ${ret5 != null ? `${ret5 >= 0 ? "+" : ""}${ret5.toFixed(1)}%` : "--"}（2%~16%）`,
+    },
+  ]
+  const passedChecks = checks.filter((c) => c.passed).length
+
+  // 阶段自动分类
+  let stageId: ChipStageId
+  let stageLabel: string
+  let stageTone: ChipStageTone
+  const isOverheated =
+    (biasMa5 != null && biasMa5 > 10) ||
+    (biasMa20 != null && biasMa20 > 24) ||
+    (ret5 != null && ret5 > 20)
+
+  if (profitRatio >= 85 && isOverheated) {
+    stageId = "climax-accel"
+    stageLabel = "脱离蓄势 · 加速高潮"
+    stageTone = "warn"
+  } else if (
+    profitRatio >= 95 &&
+    fromHigh120Pct >= -2.5 &&
+    (biasMa5 == null || biasMa5 <= 7.5) &&
+    (turn5 == null || turn5 <= 8)
+  ) {
+    stageId = "vacuum-climb"
+    stageLabel = "真空新高 · 慢牛蓄势"
+    stageTone = "ok"
+  } else if (
+    profitRatio >= 85 &&
+    fromHigh120Pct >= -12 &&
+    conc70 <= 13.5 &&
+    maBullShort &&
+    (biasMa5 == null || biasMa5 <= 8.5)
+  ) {
+    stageId = "coiled-breakout"
+    stageLabel = "箱体上沿 · 临界蓄势"
+    stageTone = "accent"
+  } else if (profitRatio < 65) {
+    stageId = "overhead-pressure"
+    stageLabel = "上方承压 · 消化套牢"
+    stageTone = "muted"
+  } else {
+    stageId = "consolidation"
+    stageLabel = "温和整理 · 蓄势观察"
+    stageTone = "muted"
+  }
+
+  // 关键阻力 & 防守位
+  const keyResist =
+    profitRatio >= 98.5 && fromHighAllPct >= -1.5
+      ? `近 ${bars.length} 日新高真空区`
+      : h120.high > cur * 1.005
+        ? `${h120.high.toFixed(2)}（半年高${h120.date ? ` ${h120.date.slice(5)}` : ""}）${
+            overheadPeakPrice && Math.abs(overheadPeakPrice - h120.high) / cur > 0.02
+              ? ` / 筹码压 ${overheadPeakPrice.toFixed(2)}`
+              : ""
+          }`
+        : overheadPeakPrice
+          ? `${overheadPeakPrice.toFixed(2)}（上方套牢峰）`
+          : `${hAll.high.toFixed(2)}（区间高）`
+
+  const supportParts: string[] = []
+  if (ma5 != null) supportParts.push(`${ma5.toFixed(2)} (MA5)`)
+  if (peakPrice > 0 && peakPrice <= cur * 1.02) {
+    supportParts.push(`${peakPrice.toFixed(2)} (主峰)`)
+  } else if (ma20 != null) {
+    supportParts.push(`${ma20.toFixed(2)} (MA20)`)
+  }
+  const keySupport = supportParts.length > 0 ? supportParts.join(" / ") : `${avgCost.toFixed(2)} (均成本)`
+
+  // 一句话客观技术诊断
+  let verdict: string
+  if (stageId === "vacuum-climb") {
+    verdict = `获利盘 ${profitRatio.toFixed(1)}% 且贴近近 ${bars.length} 日高点，主筹峰锁定在 ${peakPrice.toFixed(2)}（70%集中度 ${conc70.toFixed(1)}%），${
+      turn5 != null ? `5日均换手 ${turn5.toFixed(1)}% 较克制、` : ""
+    }MA5乖离 ${biasMa5 != null ? `+${biasMa5.toFixed(1)}%` : "--"}，呈上方真空慢推态，防守看 MA5 与底峰承接。`
+  } else if (stageId === "coiled-breakout") {
+    verdict = `获利盘达 ${profitRatio.toFixed(1)}%（上方套牢仅 ${overheadTotal.toFixed(1)}%），70% 筹码紧凑锁定在 ${p15.toFixed(2)}–${p85.toFixed(2)}（集中度 ${conc70.toFixed(1)}%），距半年高 ${fromHigh120Pct.toFixed(1)}% 且乖离受控，贴合蓄势临界突破形态；观察放量突破前高与主峰 ${peakPrice.toFixed(2)} 防守。`
+  } else if (stageId === "climax-accel") {
+    verdict = `虽获利盘高达 ${profitRatio.toFixed(1)}%、上方套牢仅 ${overheadTotal.toFixed(1)}%，但 MA5 乖离已达 ${biasMa5 != null ? `+${biasMa5.toFixed(1)}%` : "--"}（5日涨幅 ${ret5 != null ? `+${ret5.toFixed(1)}%` : "--"}），已脱离低位蓄势进入加速兑现段，警惕前高分歧与获利回吐，宜看缩量回踩承接。`
+  } else if (stageId === "overhead-pressure") {
+    verdict = `当前上方套牢盘占比 ${overheadTotal.toFixed(1)}%（均成本 ${avgCost.toFixed(2)}，距半年高 ${fromHigh120Pct.toFixed(1)}%），尚处套牢筹码消化阶段，需持续放量换手将主筹峰上移或回踩夯实底部后再看突破力度。`
+  } else {
+    verdict = `获利盘 ${profitRatio.toFixed(1)}%、70% 筹码集中度 ${conc70.toFixed(1)}%（主筹峰 ${peakPrice.toFixed(2)}），当前位于均线与筹码整理区间；若后续缩量夯实、阳线放量并站稳多头均线，可跟踪临界突破信号。`
+  }
+
+  return {
+    sampleDays: bars.length,
+    close: cur,
+    lastDate: last.date,
+    lastPct: last.changePct,
+    cyqBins,
+    profitRatio,
+    overheadTotal,
+    overheadBands: {
+      near0to5: near0to5 * 100,
+      mid5to15: mid5to15 * 100,
+      far15Plus: far15Plus * 100,
+    },
+    avgCost,
+    peakPrice,
+    costDiffPct,
+    conc70,
+    conc90,
+    p05,
+    p15,
+    p50,
+    p85,
+    p95,
+    ma5,
+    ma10,
+    ma20,
+    ma60,
+    ma120,
+    ma250,
+    biasMa5,
+    biasMa20,
+    biasMa60,
+    ret5,
+    ret20,
+    turn5,
+    turn20,
+    upDownVolRatio10d,
+    high60: h60.high,
+    high120: h120.high,
+    highAll: hAll.high,
+    fromHigh60Pct,
+    fromHigh120Pct,
+    fromHighAllPct,
+    maBullFull,
+    maBullShort,
+    stageId,
+    stageLabel,
+    stageTone,
+    keyResist,
+    keySupport,
+    checks,
+    passedChecks,
+    verdict,
+  }
+}

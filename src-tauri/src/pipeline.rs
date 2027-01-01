@@ -85,21 +85,36 @@ pub fn run_refresh(
 pub fn load_snapshot(settings: &AppSettings, board: BoardKind) -> Snapshot {
     let cache = cache_path(settings, board);
     let mut snap = snapshot::load_cache(&cache);
-    // 兼容升级前的旧快照：若尚未包含 `近日涨幅`，直接从本机 SQLite 行情库按交易日无感回填。
-    if !snap.rows.is_empty()
+    // 兼容升级前的旧快照：若缺少 `近日涨幅` 或（连涨榜）缺少 `筹码获利盘`，从本机 SQLite 行情库无感回填。
+    let needs_recent = !snap.rows.is_empty()
         && !snap
             .rows
             .iter()
-            .any(|r| r.get("近日涨幅").is_some_and(|v| !v.is_empty()))
-    {
+            .any(|r| r.get("近日涨幅").is_some_and(|v| !v.is_empty()));
+    let needs_chip = board == BoardKind::Lxsz
+        && !snap.rows.is_empty()
+        && !snap
+            .rows
+            .iter()
+            .any(|r| r.get("筹码获利盘").is_some_and(|v| !v.is_empty()));
+    if needs_recent || needs_chip {
         let db_dir = market_db::db_dir_near(&cache);
         let ref_time = snap.quote_at.clone().or_else(|| snap.updated_at.clone());
-        market_db::backfill_recent_daily_pcts(
-            &db_dir,
-            &mut snap.rows,
-            ref_time.as_deref(),
-            board == BoardKind::Jjzt,
-        );
+        if needs_recent {
+            market_db::backfill_recent_daily_pcts(
+                &db_dir,
+                &mut snap.rows,
+                ref_time.as_deref(),
+                board == BoardKind::Jjzt,
+            );
+        }
+        if needs_chip {
+            market_db::backfill_chip_strategy_metrics(
+                &db_dir,
+                &mut snap.rows,
+                ref_time.as_deref(),
+            );
+        }
     }
     snap
 }

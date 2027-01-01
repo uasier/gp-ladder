@@ -54,6 +54,18 @@ fn intern_field_key(key: &str) -> Cow<'static, str> {
         "昨日连板" => Cow::Borrowed("昨日连板"),
         "昨日封板" => Cow::Borrowed("昨日封板"),
         "近日涨幅" => Cow::Borrowed("近日涨幅"),
+        "筹码获利盘" => Cow::Borrowed("筹码获利盘"),
+        "筹码集中度" => Cow::Borrowed("筹码集中度"),
+        "筹码成本" => Cow::Borrowed("筹码成本"),
+        "筹码主峰" => Cow::Borrowed("筹码主峰"),
+        "距高点" => Cow::Borrowed("距高点"),
+        "MA5乖离" => Cow::Borrowed("MA5乖离"),
+        "MA20乖离" => Cow::Borrowed("MA20乖离"),
+        "均线多头" => Cow::Borrowed("均线多头"),
+        "阳阴量比" => Cow::Borrowed("阳阴量比"),
+        "近5日涨幅" => Cow::Borrowed("近5日涨幅"),
+        "近5日均换手" => Cow::Borrowed("近5日均换手"),
+        "筹码样本日" => Cow::Borrowed("筹码样本日"),
         other => Cow::Owned(other.to_owned()),
     }
 }

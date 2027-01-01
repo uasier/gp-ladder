@@ -37,6 +37,18 @@
   color: var(--kline-ma20, #a855f7);
 }
 
+.kline-cyq-profit {
+  color: var(--up);
+}
+
+.kline-cyq-overhead {
+  color: #38bdf8;
+}
+
+html[data-theme="light"] .kline-cyq-overhead {
+  color: #0284c7;
+}
+
 html[data-theme="light"] .kline-card-box {
   --kline-ma20: #7c3aed;
 }

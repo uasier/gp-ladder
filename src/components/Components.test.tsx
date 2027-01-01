@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { AnalyzeFloat, stripStreamingScoreTail } from "./AnalyzeFloat"
 import { HistoryBar } from "./HistoryBar"
 import { SettingsModal } from "./SettingsModal"
+import { StockChipCard } from "./StockChipCard"
 import { StockKlineCard } from "./StockKlineCard"
+import { StrategyBar } from "./StrategyBar"
 import { Toolbar } from "./Toolbar"
 import { WatchlistBatchModal } from "./WatchlistBatchModal"
 import { WorkspaceSidebar } from "./WorkspaceSidebar"
@@ -340,10 +342,9 @@ describe("Consecutive daily gain quick filter UI integration", () => {
   })
 })
 
-describe("One-click recent uptrend discovery & full-market UI integration", () => {
-  it("triggers 1-click trend discovery, shows full-market KPI and trend badges for pullback stocks", () => {
-    const onToggleUptrend = vi.fn()
-    const onChangeFilters = vi.fn()
+describe("Full-market UI & streamlined 4-tab navigation integration", () => {
+  it("renders streamlined 4 top tabs, full-market KPI, zero-day tier, and recent-uptrend cards", () => {
+    const onPageChange = vi.fn()
     const pullbackRow: StockRow = {
       股票代码: "300750",
       股票简称: "宁德时代",
@@ -374,11 +375,9 @@ describe("One-click recent uptrend discovery & full-market UI integration", () =
         <Toolbar
           settings={null}
           page="lxsz"
+          strategyCount={7}
           watchCount={0}
-          recentUptrend
-          uptrendCount={2}
-          onToggleUptrend={onToggleUptrend}
-          onPageChange={vi.fn()}
+          onPageChange={onPageChange}
           updatedAt="2026-12-30 15:00:00"
           refreshing={false}
           onRefresh={vi.fn()}
@@ -400,7 +399,7 @@ describe("One-click recent uptrend discovery & full-market UI integration", () =
             quoteAt: "2026-12-30 15:00:00",
             industries: ["白酒", "电池"],
           }}
-          filters={{ ...DEFAULT_FILTERS, recentUptrend: true, onlyHighlight: false, dailyPctDays: null, dailyPctMin: null, dailyPctMax: null }}
+          filters={{ ...DEFAULT_FILTERS, onlyHighlight: false, dailyPctDays: null, dailyPctMin: null, dailyPctMax: null }}
           rule={DEFAULT_HIGHLIGHT}
           customPresets={[]}
           days={[3, 0]}
@@ -409,13 +408,11 @@ describe("One-click recent uptrend discovery & full-market UI integration", () =
           industries={[{ name: "电池", count: 1 }, { name: "白酒", count: 1 }]}
           activeMoreCount={0}
           hasActiveFilters
-          uptrendCount={2}
-          onToggleUptrend={onToggleUptrend}
           autoRefreshSec={0}
           autoRefreshAnytime={false}
           autoRefreshStatus="已关闭"
           showLogBar={false}
-          onChangeFilters={onChangeFilters}
+          onChangeFilters={vi.fn()}
           onResetFilters={vi.fn()}
           onApplyPreset={vi.fn()}
           onSavePreset={vi.fn()}
@@ -444,20 +441,114 @@ describe("One-click recent uptrend discovery & full-market UI integration", () =
       </>,
     )
 
-    // 顶栏「趋势发现」与侧栏「近期上涨趋势」均可一键触发
-    fireEvent.click(screen.getByRole("button", { name: /趋势发现/ }))
-    expect(onToggleUptrend).toHaveBeenCalledTimes(1)
+    // 顶栏精简为 4 个一级板块：连涨 / 涨停 / 策略 / 自选池（昨涨今红已融入策略）
+    expect(screen.queryByRole("button", { name: "昨涨今红" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: /策略/ }))
+    expect(onPageChange).toHaveBeenCalledWith("strategy")
 
-    // 侧栏显示全市场 KPI 与「今日平/跌」梯队及「仅含回调」子筛选
+    // 侧栏显示「自定义模板」、全市场 KPI 与「今日平/跌」梯队
+    expect(screen.getByText("自定义模板")).toBeTruthy()
     expect(screen.getByText("全市场")).toBeTruthy()
     expect(screen.getByText("今日平/跌")).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: "仅含回调" }))
-    expect(onChangeFilters).toHaveBeenCalledWith({ uptrendWithPullback: true })
 
     // 卡片按 5日趋势 / 3日趋势分组，当日回调但5日趋势向上的标的展示 5日 3阳2阴 与「今日回调」
     expect(screen.getByText("5 日趋势")).toBeTruthy()
     expect(screen.getByText("3 日趋势")).toBeTruthy()
     expect(screen.getByText("5日 3阳2阴")).toBeTruthy()
     expect(screen.getByText("今日回调")).toBeTruthy()
+  })
+})
+
+describe("Strategy board switcher & StockChipCard integration", () => {
+  it("switches grouped multi-source strategies in StrategyBar, renders chip telemetry on Ladder cards, and displays CYQ diagnosis card in detail", async () => {
+    const onSelectStrategy = vi.fn()
+    const onTogglePullback = vi.fn()
+    const onRefresh = vi.fn()
+    const coiledRow: StockRow = {
+      股票代码: "000555",
+      股票简称: "神州信息",
+      连涨天数: "1",
+      连续涨跌幅: "6.99%",
+      今日涨跌幅: "6.99%",
+      现价: "15.00",
+      今日换手率: "17.79%",
+      散户指数: "-3.88%",
+      所属行业: "IT服务Ⅱ",
+      筹码样本日: "65",
+      筹码获利盘: "97.0%",
+      筹码集中度: "6.3%",
+      筹码成本: "13.80",
+      筹码主峰: "14.43",
+      距高点: "-8.48%",
+      MA5乖离: "6.01%",
+      MA20乖离: "8.74%",
+      均线多头: "2",
+      阳阴量比: "1.36",
+      近5日涨幅: "9.65%",
+      近5日均换手: "19.39%",
+    }
+
+    render(
+      <>
+        <StrategyBar
+          activeId="chip-coiled-breakout"
+          counts={{
+            "chip-coiled-breakout": 12,
+            "vacuum-steady-climb": 5,
+            "recent-uptrend-pullback": 48,
+            "steady-small-yang": 9,
+            "jjzt-open-red": 18,
+            "zt-strong-first-board": 14,
+            "low-buy-accumulation": 22,
+          }}
+          sourceTotals={{ lxsz: 5300, zt: 64, jjzt: 18 }}
+          hasChipMetrics
+          maxSampleDays={65}
+          uptrendWithPullback={false}
+          refreshing={false}
+          onSelect={onSelectStrategy}
+          onTogglePullback={onTogglePullback}
+          onRefresh={onRefresh}
+        />
+        <Ladder
+          rows={[coiledRow]}
+          filtered={[coiledRow]}
+          viewMode="cards"
+          rule={DEFAULT_HIGHLIGHT}
+          selectedCode={null}
+          refreshing={false}
+          strategyId="chip-coiled-breakout"
+          onRefresh={vi.fn()}
+          onReset={vi.fn()}
+          onSelect={vi.fn()}
+          onContextStock={vi.fn()}
+        />
+        <StockChipCard code="600519" item={{ 散户指数: "-3.50%" }} />
+      </>,
+    )
+
+    // 分组策略切换：含「筹码轻·蓄势突破」「昨涨今红·竞价接力」「早盘强封·干净首板」「稳健小阳·主力吸筹」
+    expect(screen.getByText("筹码与趋势")).toBeTruthy()
+    expect(screen.getByText("短线接力")).toBeTruthy()
+    expect(screen.getByText("资金低吸")).toBeTruthy()
+    expect(screen.getByRole("tab", { name: /筹码轻·蓄势突破/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole("tab", { name: /昨涨今红·竞价接力/ }))
+    expect(onSelectStrategy).toHaveBeenCalledWith("jjzt-open-red")
+
+    // 策略模式卡片展示高契合分组、阶段标签与筹码微指标
+    expect(screen.getByText("高契合")).toBeTruthy()
+    expect(screen.getByText("箱体上沿·临界蓄势")).toBeTruthy()
+    expect(screen.getByText("获利 97%")).toBeTruthy()
+    expect(screen.getByText("集中 6.3%")).toBeTruthy()
+
+    // 详情页融合的筹码结构与蓄势诊断卡
+    await waitFor(() => {
+      expect(screen.getByText("筹码结构与蓄势诊断")).toBeTruthy()
+      expect(screen.getByText(/获利盘/)).toBeTruthy()
+    })
+    expect(screen.getByText("上方无套牢")).toBeTruthy()
+    expect(screen.getByText("单峰锁定")).toBeTruthy()
+    expect(screen.getByText("上方阻力")).toBeTruthy()
+    expect(screen.getByText("下方防守")).toBeTruthy()
   })
 })

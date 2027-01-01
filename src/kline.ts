@@ -8,7 +8,7 @@ const CACHE_TTL_MS = 10 * 60 * 1000
 const klineCache = createAsyncTtlCache<StockKlineView>(
   normalizeStockCode,
   "暂不支持该股票代码",
-  (code) => getStockKline(code, 90),
+  (code) => getStockKline(code, 260),
   CACHE_TTL_MS,
 )
 
@@ -61,6 +61,10 @@ export type KlineChartGeometry = {
   width: number
   height: number
   padX: number
+  plotLeft: number
+  plotRight: number
+  cyqLeft: number
+  cyqWidth: number
   priceTop: number
   priceBottom: number
   volTop: number
@@ -83,14 +87,20 @@ export function buildKlineGeometry(
   height = 176,
   refs: Array<{ label: string; price: number | null | undefined; tone: "cost" | "target" | "stop" }> = [],
   visibleSpan?: number,
+  rightReservePx = 0,
 ): KlineChartGeometry | null {
   if (!allBars.length) return null
   const padX = 8
+  const cyqGap = rightReservePx > 0 ? 8 : 0
+  const cyqWidth = Math.max(0, Math.min(Math.round(width * 0.32), rightReservePx))
+  const plotLeft = padX
+  const plotW = Math.max(40, width - padX * 2 - cyqWidth - cyqGap)
+  const plotRight = plotLeft + plotW
+  const cyqLeft = cyqWidth > 0 ? plotRight + cyqGap : plotRight
   const priceTop = 12
   const priceBottom = Math.round(height * 0.68)
   const volTop = priceBottom + 10
   const volBottom = height - 6
-  const plotW = Math.max(40, width - padX * 2)
   const priceH = Math.max(20, priceBottom - priceTop)
   const volH = Math.max(12, volBottom - volTop)
 
@@ -200,6 +210,10 @@ export function buildKlineGeometry(
     width,
     height,
     padX,
+    plotLeft,
+    plotRight,
+    cyqLeft,
+    cyqWidth,
     priceTop,
     priceBottom,
     volTop,

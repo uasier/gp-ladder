@@ -2,7 +2,7 @@ export type StockRow = Record<string, string>
 
 export type BoardKind = "lxsz" | "zt" | "jjzt"
 
-export type AppPage = BoardKind | "watch"
+export type AppPage = BoardKind | "strategy" | "watch"
 
 export type Snapshot = {
   rows: StockRow[]
@@ -199,6 +199,7 @@ export type ViewMode = "cards" | "list"
 
 export type SortKey =
   | "days"
+  | "strategyScore"
   | "trendPct"
   | "pct"
   | "todayPct"
@@ -286,6 +287,11 @@ export const ZT_FILTERS: FilterState = {
   dailyPctDays: null,
   dailyPctMin: null,
   dailyPctMax: null,
+}
+
+export const STRATEGY_FILTERS: FilterState = {
+  ...ZT_FILTERS,
+  sort: "strategyScore",
 }
 
 export const EMPTY_SNAPSHOT: Snapshot = {

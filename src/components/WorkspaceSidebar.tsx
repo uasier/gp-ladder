@@ -1,7 +1,6 @@
 import { memo, useEffect, useMemo, useState } from "react"
 import "./WorkspaceSidebar.css"
 import {
-  BUILTIN_FILTER_PRESETS,
   matchesPreset,
   type FilterPreset,
 } from "../filterPresets"
@@ -32,8 +31,6 @@ type Props = {
   industries: Array<{ name: string; count: number }>
   activeMoreCount: number
   hasActiveFilters: boolean
-  uptrendCount?: number
-  onToggleUptrend?: () => void
   autoRefreshSec: AutoRefreshInterval
   autoRefreshAnytime: boolean
   autoRefreshStatus: string
@@ -81,8 +78,6 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
   industries,
   activeMoreCount,
   hasActiveFilters,
-  uptrendCount = 0,
-  onToggleUptrend,
   autoRefreshSec,
   autoRefreshAnytime,
   autoRefreshStatus,
@@ -151,10 +146,6 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
     }
     return { rising, nonRising, isFullMarket: board === "lxsz" && nonRising > 0 }
   }, [snapshot.rows, board])
-  const allPresets = useMemo(
-    () => [...BUILTIN_FILTER_PRESETS, ...customPresets],
-    [customPresets],
-  )
   const maxDayCount = useMemo(
     () => days.reduce((best, d) => Math.max(best, dayCounts[d] || 0), 1),
     [days, dayCounts],
@@ -234,16 +225,16 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
           </div>
         </section>
 
-        {/* 2. 策略方案 */}
+        {/* 2. 自定义筛选模板（内置战法已统一升级归口至顶栏「策略」板块） */}
         <section className="ws-section">
           <div className="ws-sec-head">
-            <span>策略方案</span>
+            <span>自定义模板</span>
             {!creatingPreset ? (
               <button
                 type="button"
                 className="ws-sec-link"
                 onClick={() => setCreatingPreset(true)}
-                title="保存当前筛选与精选规则为模板"
+                title="保存当前筛选与精选规则为自定义模板"
               >
                 + 保存
               </button>
@@ -254,8 +245,8 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
               <input
                 type="text"
                 maxLength={24}
-                placeholder="输入策略名…"
-                aria-label="策略名称"
+                placeholder="输入模板名…"
+                aria-label="模板名称"
                 autoFocus
                 value={presetName}
                 onChange={(e) => setPresetName(e.target.value)}
@@ -283,34 +274,36 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
               </button>
             </form>
           ) : null}
-          <div className="ws-chip-grid">
-            {allPresets.map((preset) => {
-              const active = matchesPreset(preset, filters, rule)
-              return (
-                <span key={preset.id} className={`ws-preset-item${active ? " on" : ""}`}>
-                  <button
-                    type="button"
-                    className="ws-preset-btn"
-                    title={preset.description || `套用「${preset.name}」`}
-                    aria-pressed={active}
-                    onClick={() => onApplyPreset(preset)}
-                  >
-                    {preset.name}
-                  </button>
-                  {!preset.builtin ? (
+          {customPresets.length > 0 ? (
+            <div className="ws-chip-grid">
+              {customPresets.map((preset) => {
+                const active = matchesPreset(preset, filters, rule)
+                return (
+                  <span key={preset.id} className={`ws-preset-item${active ? " on" : ""}`}>
+                    <button
+                      type="button"
+                      className="ws-preset-btn"
+                      title={preset.description || `套用「${preset.name}」`}
+                      aria-pressed={active}
+                      onClick={() => onApplyPreset(preset)}
+                    >
+                      {preset.name}
+                    </button>
                     <button
                       type="button"
                       className="ws-preset-del"
-                      aria-label={`删除策略 ${preset.name}`}
+                      aria-label={`删除模板 ${preset.name}`}
                       onClick={() => onDeletePreset(preset.id)}
                     >
                       ✕
                     </button>
-                  ) : null}
-                </span>
-              )
-            })}
-          </div>
+                  </span>
+                )
+              })}
+            </div>
+          ) : !creatingPreset ? (
+            <small className="ws-daily-hint">点击右上「+ 保存」沉淀个人常用筛选组合</small>
+          ) : null}
         </section>
 
         {/* 3. 快捷条件 */}
@@ -322,35 +315,6 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
             </button>
           </div>
           <div className="ws-toggle-list">
-            <button
-              type="button"
-              className={`ws-toggle-chip is-trend${filters.recentUptrend ? " on" : ""}`}
-              aria-pressed={filters.recentUptrend}
-              title="一键发现最近 3–5 个交易日整体持续上涨（允许中间或当日温和回调）的标的"
-              onClick={() =>
-                onToggleUptrend
-                  ? onToggleUptrend()
-                  : onChangeFilters({
-                      recentUptrend: !filters.recentUptrend,
-                      uptrendWithPullback: false,
-                    })
-              }
-            >
-              近期上涨趋势{uptrendCount > 0 ? ` (${uptrendCount})` : ""}
-            </button>
-            {filters.recentUptrend ? (
-              <button
-                type="button"
-                className={`ws-toggle-chip is-up${filters.uptrendWithPullback ? " on" : ""}`}
-                aria-pressed={filters.uptrendWithPullback}
-                title="仅保留 3–5 日趋势中包含回调/下跌日的震荡上涨标的"
-                onClick={() =>
-                  onChangeFilters({ uptrendWithPullback: !filters.uptrendWithPullback })
-                }
-              >
-                仅含回调
-              </button>
-            ) : null}
             <button
               type="button"
               className={`ws-toggle-chip${filters.excludeSt ? " on" : ""}`}

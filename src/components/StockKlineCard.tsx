@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react"
 import "./StockKlineCard.css"
+import { analyzeStockChips } from "../chipAnalysis"
 import { useAsyncStockResource } from "../hooks/useAsyncStockResource"
 import { buildKlineGeometry, clearStockKline, loadStockKline } from "../kline"
 import { pctClass } from "../stock"
@@ -16,6 +17,7 @@ const KLINE_SPANS: KlineSpan[] = [20, 45, 90]
 export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = null }: Props) {
   const { phase, retry } = useAsyncStockResource(code, loadStockKline, clearStockKline, "日 K 数据暂时不可用")
   const [span, setSpan] = useState<KlineSpan>(45)
+  const [showCyq, setShowCyq] = useState<boolean>(true)
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const [pinnedIdx, setPinnedIdx] = useState<number | null>(null)
   const touchDraggingRef = useRef(false)
@@ -31,6 +33,11 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
     return Math.min(phase.data.bars.length, span)
   }, [phase, span])
 
+  const chipOverlay = useMemo(() => {
+    if (!showCyq || phase.kind !== "ok" || phase.data.bars.length < 15) return null
+    return analyzeStockChips(phase.data.bars, null, 72)
+  }, [phase, showCyq])
+
   const geom = useMemo(() => {
     if (phase.kind !== "ok" || phase.data.bars.length === 0) return null
     const refs = watchEntry
@@ -40,8 +47,43 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
           { label: "止损", price: watchEntry.stopPrice, tone: "stop" as const },
         ]
       : []
-    return buildKlineGeometry(phase.data.bars, 360, 184, refs, span)
-  }, [phase, span, watchEntry])
+    const reserve = chipOverlay ? 76 : 0
+    return buildKlineGeometry(phase.data.bars, 360, 184, refs, span, reserve)
+  }, [phase, span, watchEntry, chipOverlay])
+
+  const cyqRenderBars = useMemo(() => {
+    if (!geom || !chipOverlay || geom.cyqWidth <= 0) return null
+    const priceRange = geom.paddedMax - geom.paddedMin
+    const priceH = Math.max(1, geom.priceBottom - geom.priceTop)
+    if (priceRange <= 0) return null
+    const yOf = (price: number) => geom.priceTop + ((geom.paddedMax - price) / priceRange) * priceH
+    const visible = chipOverlay.cyqBins.filter(
+      (b) => b.price >= geom.paddedMin && b.price <= geom.paddedMax,
+    )
+    const maxRatio = visible.reduce((best, b) => Math.max(best, b.ratio), 0)
+    if (maxRatio <= 0 || visible.length === 0) return null
+    const barH = Math.max(1.2, (priceH / visible.length) * 0.88)
+    const rects = visible
+      .map((b) => {
+        const w = (b.ratio / maxRatio) * geom.cyqWidth
+        return {
+          y: yOf(b.price) - barH / 2,
+          w,
+          h: barH,
+          profit: b.price <= chipOverlay.close,
+        }
+      })
+      .filter((r) => r.w >= 0.4)
+    const avgCostY =
+      chipOverlay.avgCost >= geom.paddedMin && chipOverlay.avgCost <= geom.paddedMax
+        ? yOf(chipOverlay.avgCost)
+        : null
+    const curY =
+      chipOverlay.close >= geom.paddedMin && chipOverlay.close <= geom.paddedMax
+        ? yOf(chipOverlay.close)
+        : null
+    return { rects, avgCostY, curY }
+  }, [geom, chipOverlay])
 
   const focusIdx = hoverIdx ?? pinnedIdx
   const activeCandle = useMemo(() => {
@@ -76,8 +118,8 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
   function indexFromClientX(clientX: number, rect: DOMRect): number | null {
     if (!geom || geom.candles.length === 0 || rect.width <= 0) return null
     const svgX = ((clientX - rect.left) / rect.width) * geom.width
-    const plotW = Math.max(1, geom.width - geom.padX * 2)
-    const ratio = Math.max(0, Math.min(1, (svgX - geom.padX) / plotW))
+    const plotW = Math.max(1, geom.plotRight - geom.plotLeft)
+    const ratio = Math.max(0, Math.min(1, (svgX - geom.plotLeft) / plotW))
     return Math.min(geom.candles.length - 1, Math.floor(ratio * geom.candles.length))
   }
 
@@ -108,6 +150,15 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
               {days}日
             </button>
           ))}
+          <button
+            type="button"
+            className={showCyq ? "on" : ""}
+            aria-pressed={showCyq}
+            title="在 K 线右侧叠加 CYQ 筹码峰分布"
+            onClick={() => setShowCyq((v) => !v)}
+          >
+            筹码峰
+          </button>
         </div>
       </div>
 
@@ -134,7 +185,14 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
                 <span className="kline-ma5">━ MA5</span>
                 <span className="kline-ma10">━ MA10</span>
                 <span className="kline-ma20">━ MA20</span>
-                <span>{geom.useTurnoverForSub ? "下栏: 换手" : "下栏: 量"}</span>
+                {cyqRenderBars ? (
+                  <>
+                    <span className="kline-cyq-profit">■ 获利</span>
+                    <span className="kline-cyq-overhead">■ 套牢</span>
+                  </>
+                ) : (
+                  <span>{geom.useTurnoverForSub ? "下栏: 换手" : "下栏: 量"}</span>
+                )}
               </span>
               <span className="kline-source">
                 {phase.data.source} · {visibleCount}日
@@ -247,7 +305,7 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
                 <line
                   x1="4"
                   y1={geom.priceBottom + 4}
-                  x2={geom.width - 4}
+                  x2={geom.plotRight}
                   y2={geom.priceBottom + 4}
                   stroke="var(--border)"
                   strokeDasharray="3 3"
@@ -264,9 +322,9 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
                   return (
                     <g key={`${line.tone}-${line.label}`}>
                       <line
-                        x1={geom.padX}
+                        x1={geom.plotLeft}
                         y1={line.y}
-                        x2={geom.width - geom.padX}
+                        x2={geom.plotRight}
                         y2={line.y}
                         stroke={color}
                         strokeWidth="0.9"
@@ -274,7 +332,7 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
                         opacity="0.72"
                       />
                       <text
-                        x={geom.width - geom.padX - 2}
+                        x={geom.plotRight - 2}
                         y={labelY}
                         textAnchor="end"
                         fill={color}
@@ -346,11 +404,67 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
                     strokeLinejoin="round"
                   />
                 ) : null}
+                {cyqRenderBars ? (
+                  <g aria-label="右侧 CYQ 筹码分布峰">
+                    <line
+                      x1={geom.cyqLeft - 4}
+                      y1={geom.priceTop}
+                      x2={geom.cyqLeft - 4}
+                      y2={geom.priceBottom}
+                      stroke="var(--border)"
+                      strokeWidth="0.9"
+                    />
+                    {cyqRenderBars.rects.map((r, i) => (
+                      <rect
+                        key={i}
+                        x={geom.cyqLeft}
+                        y={r.y}
+                        width={r.w}
+                        height={r.h}
+                        fill={r.profit ? "var(--up)" : "#38bdf8"}
+                        opacity={r.profit ? 0.62 : 0.72}
+                      />
+                    ))}
+                    {cyqRenderBars.curY != null ? (
+                      <line
+                        x1={geom.cyqLeft - 4}
+                        y1={cyqRenderBars.curY}
+                        x2={geom.cyqLeft + geom.cyqWidth}
+                        y2={cyqRenderBars.curY}
+                        stroke="var(--up)"
+                        strokeWidth="0.9"
+                        strokeDasharray="2 2"
+                        opacity="0.8"
+                      />
+                    ) : null}
+                    {cyqRenderBars.avgCostY != null ? (
+                      <line
+                        x1={geom.cyqLeft}
+                        y1={cyqRenderBars.avgCostY}
+                        x2={geom.cyqLeft + geom.cyqWidth}
+                        y2={cyqRenderBars.avgCostY}
+                        stroke="var(--gold)"
+                        strokeWidth="1.15"
+                        strokeDasharray="2 2"
+                      />
+                    ) : null}
+                    <text
+                      x={geom.cyqLeft + geom.cyqWidth / 2}
+                      y={geom.volBottom - 2}
+                      textAnchor="middle"
+                      fill="var(--muted)"
+                      fontSize="8.5"
+                      fontFamily="var(--font-mono)"
+                    >
+                      CYQ峰
+                    </text>
+                  </g>
+                ) : null}
                 {focusIdx != null && activeCandle ? (() => {
                   const priceLabel = activeCandle.bar.close.toFixed(2)
                   const badgeW = Math.max(40, Math.ceil(priceLabel.length * 5.6 + 8))
-                  const placeRight = activeCandle.x < geom.width * 0.28
-                  const badgeX = placeRight ? geom.width - geom.padX - badgeW : geom.padX
+                  const placeRight = activeCandle.x < geom.plotLeft + (geom.plotRight - geom.plotLeft) * 0.28
+                  const badgeX = placeRight ? geom.plotRight - badgeW : geom.plotLeft
                   return (
                     <g>
                       <line
@@ -363,9 +477,9 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
                         strokeDasharray="2 2"
                       />
                       <line
-                        x1={geom.padX}
+                        x1={geom.plotLeft}
                         y1={activeCandle.closeY}
-                        x2={geom.width - geom.padX}
+                        x2={geom.plotRight}
                         y2={activeCandle.closeY}
                         stroke="var(--accent)"
                         strokeWidth="0.85"

@@ -16,10 +16,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-const LOOKBACK_CALENDAR_DAYS: i64 = 45;
-const RETENTION_CALENDAR_DAYS: i64 = 90;
+const LOOKBACK_CALENDAR_DAYS: i64 = 90;
+const RETENTION_CALENDAR_DAYS: i64 = 180;
 const REFRESH_RECENT: usize = 2;
-const MAX_DAY_CACHE: usize = 48;
+const MAX_DAY_CACHE: usize = 132;
+const MAX_STRATEGY_TRADING_DAYS: usize = 125;
 pub(crate) const MAX_RECENT_DAILY_PCTS: usize = 15;
 
 struct CachedDayEntry {
@@ -102,8 +103,8 @@ pub fn snapshot_for_date(dir: &Path, board: BoardKind, date: &str) -> Result<Sna
     if dates.last().map(String::as_str) != Some(target) {
         return Err(format!("本地行情库中没有 {target} 的收盘数据"));
     }
-    if dates.len() > 35 {
-        dates = dates.split_off(dates.len() - 35);
+    if dates.len() > MAX_STRATEGY_TRADING_DAYS {
+        dates = dates.split_off(dates.len() - MAX_STRATEGY_TRADING_DAYS);
     }
     let days = load_days_cached(dir, &dates);
     if days.is_empty() {
@@ -574,7 +575,7 @@ fn prepare_days(
         let next_idx = AtomicUsize::new(0);
         let done_count = AtomicUsize::new(1);
         let shared_err: Mutex<Option<String>> = Mutex::new(None);
-        let workers = rest.len().min(2);
+        let workers = rest.len().min(3);
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| loop {
@@ -607,7 +608,16 @@ fn prepare_days(
         return Err("已取消".into());
     }
     prune_old_days(dir, today);
-    let days = load_days_cached(dir, &candidates);
+    let mut load_dates: Vec<String> = stored_dates(dir).into_iter().collect();
+    load_dates.sort();
+    if load_dates.len() > MAX_STRATEGY_TRADING_DAYS {
+        load_dates = load_dates.split_off(load_dates.len() - MAX_STRATEGY_TRADING_DAYS);
+    }
+    let days = if load_dates.is_empty() {
+        load_days_cached(dir, &candidates)
+    } else {
+        load_days_cached(dir, &load_dates)
+    };
     if days.is_empty() {
         return Err(last_error.unwrap_or_else(|| "本地还没有可用行情".into()));
     }
@@ -906,6 +916,404 @@ fn ladder_from_days<D: Borrow<DayFile>>(days: &[D]) -> Vec<StockRow> {
         .collect()
 }
 
+struct ChipStrategyMetrics {
+    sample_days: usize,
+    profit_ratio: Option<f64>,
+    conc70: Option<f64>,
+    avg_cost: Option<f64>,
+    peak_price: Option<f64>,
+    from_high_pct: Option<f64>,
+    bias_ma5: Option<f64>,
+    bias_ma20: Option<f64>,
+    ma_bull_level: u8,
+    up_down_vol_ratio: Option<f64>,
+    ret5: Option<f64>,
+    turn5: Option<f64>,
+}
+
+impl ChipStrategyMetrics {
+    fn write_to_row(&self, row: &mut StockRow) {
+        row.insert("筹码样本日".into(), self.sample_days.to_string());
+        if let Some(v) = self.profit_ratio {
+            row.insert("筹码获利盘".into(), format!("{v:.1}%"));
+        }
+        if let Some(v) = self.conc70 {
+            row.insert("筹码集中度".into(), format!("{v:.1}%"));
+        }
+        if let Some(v) = self.avg_cost {
+            row.insert("筹码成本".into(), format_price(Some(v)));
+        }
+        if let Some(v) = self.peak_price {
+            row.insert("筹码主峰".into(), format_price(Some(v)));
+        }
+        if let Some(v) = self.from_high_pct {
+            row.insert("距高点".into(), format_signed_percent(Some(v)));
+        }
+        if let Some(v) = self.bias_ma5 {
+            row.insert("MA5乖离".into(), format_signed_percent(Some(v)));
+        }
+        if let Some(v) = self.bias_ma20 {
+            row.insert("MA20乖离".into(), format_signed_percent(Some(v)));
+        }
+        row.insert("均线多头".into(), self.ma_bull_level.to_string());
+        if let Some(v) = self.up_down_vol_ratio {
+            row.insert("阳阴量比".into(), format!("{v:.2}"));
+        }
+        if let Some(v) = self.ret5 {
+            row.insert("近5日涨幅".into(), format_signed_percent(Some(v)));
+        }
+        if let Some(v) = self.turn5 {
+            row.insert("近5日均换手".into(), format!("{v:.2}%"));
+        }
+    }
+}
+
+struct AdjBar {
+    open: f64,
+    high: f64,
+    low: f64,
+    close: f64,
+    volume: Option<f64>,
+    turnover: Option<f64>,
+    pct: Option<f64>,
+}
+
+fn cyq_quantile(lo: f64, step: f64, dist: &[f64], q: f64) -> f64 {
+    let mut acc = 0.0;
+    for (idx, &d) in dist.iter().enumerate() {
+        acc += d;
+        if acc >= q {
+            return lo + (idx as f64 + 0.5) * step;
+        }
+    }
+    lo + (dist.len() as f64 - 0.5).max(0.0) * step
+}
+
+/// 基于本机行情序列计算前复权 CYQ 筹码分布、多周期均线、阶段高点与阳阴量比，用于全市场策略板块筛选。
+fn compute_chip_strategy_metrics(bars: &[(&str, &StoredBar)]) -> Option<ChipStrategyMetrics> {
+    let n = bars.len();
+    if n < 5 {
+        return None;
+    }
+    let last_close = bars.last()?.1.close;
+    if !last_close.is_finite() || last_close <= 0.0 {
+        return None;
+    }
+
+    // 1. 逆序构建前复权因子（处理分红送转除权缺口），保证 CYQ 成本峰与均线不被除权扭曲。
+    let mut factors = vec![1.0f64; n];
+    let mut factor = 1.0f64;
+    for i in (1..n).rev() {
+        factors[i] = factor;
+        let cur = bars[i].1;
+        let prev = bars[i - 1].1;
+        if prev.close.is_finite() && prev.close > 0.0 && is_ex_rights_discontinuity(cur, prev.close) {
+            let implied_prev = cur
+                .prev_close
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .or_else(|| {
+                    cur.change_pct
+                        .filter(|p| p.is_finite() && *p > -99.0)
+                        .map(|p| cur.close / (1.0 + p / 100.0))
+                });
+            if let Some(ip) = implied_prev.filter(|v| v.is_finite() && *v > 0.0) {
+                factor *= ip / prev.close;
+            }
+        }
+    }
+    factors[0] = factor;
+
+    let mut adj: Vec<AdjBar> = Vec::with_capacity(n);
+    for (i, (_, bar)) in bars.iter().enumerate() {
+        let f = factors[i];
+        let close = bar.close * f;
+        if !close.is_finite() || close <= 0.0 {
+            continue;
+        }
+        let prev_close = adj
+            .last()
+            .map(|b| b.close)
+            .or_else(|| bar.prev_close.filter(|v| v.is_finite() && *v > 0.0).map(|v| v * f))
+            .unwrap_or(close);
+        let pct = bar
+            .change_pct
+            .filter(|v| v.is_finite())
+            .or_else(|| (prev_close > 0.0).then_some((close - prev_close) / prev_close * 100.0));
+        let open = bar
+            .open
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v * f)
+            .unwrap_or(prev_close);
+        let high = bar
+            .high
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v * f)
+            .unwrap_or_else(|| close.max(prev_close) * 1.004)
+            .max(close)
+            .max(open);
+        let low = bar
+            .low
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v * f)
+            .unwrap_or_else(|| close.min(prev_close) * 0.996)
+            .min(close)
+            .min(open);
+        adj.push(AdjBar {
+            open,
+            high,
+            low,
+            close,
+            volume: bar.volume.filter(|v| v.is_finite() && *v > 0.0),
+            turnover: bar.turnover.filter(|v| v.is_finite() && *v >= 0.0),
+            pct,
+        });
+    }
+    let m = adj.len();
+    if m < 5 {
+        return None;
+    }
+    let cur = adj[m - 1].close;
+
+    // 2. 64 档三角分布 + 换手衰减 CYQ 筹码模拟（全市场 5400 股 < 40ms）。
+    let (profit_ratio, conc70, avg_cost, peak_price) = if m >= 10 {
+        const BINS: usize = 64;
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for b in &adj {
+            if b.low < lo {
+                lo = b.low;
+            }
+            if b.high > hi {
+                hi = b.high;
+            }
+        }
+        let span = (hi - lo).max(cur * 0.02).max(0.01);
+        lo -= span * 0.02;
+        hi += span * 0.02;
+        let step = (hi - lo) / BINS as f64;
+        let mut dist = [0.0f64; BINS];
+
+        for b in &adj {
+            let t = b.turnover.filter(|v| *v > 0.0).unwrap_or(1.5).clamp(0.05, 100.0) / 100.0;
+            let decay = 1.0 - t;
+            for d in &mut dist {
+                *d *= decay;
+            }
+            let avg_p = ((b.open + b.high + b.low + 2.0 * b.close) / 5.0).clamp(b.low, b.high);
+            if b.high - b.low < step * 0.5 {
+                let idx = (((avg_p - lo) / step).floor() as isize).clamp(0, (BINS - 1) as isize) as usize;
+                dist[idx] += t;
+            } else {
+                let i_start = (((b.low - lo) / step).floor() as isize).clamp(0, (BINS - 1) as isize) as usize;
+                let i_end = (((b.high - lo) / step).floor() as isize).clamp(0, (BINS - 1) as isize) as usize;
+                let mut weights = [0.0f64; BINS];
+                let mut w_sum = 0.0;
+                for (i, slot) in weights.iter_mut().enumerate().take(i_end + 1).skip(i_start) {
+                    let p = lo + (i as f64 + 0.5) * step;
+                    let raw = if p <= avg_p {
+                        (p - b.low) / (avg_p - b.low).max(1e-6)
+                    } else {
+                        (b.high - p) / (b.high - avg_p).max(1e-6)
+                    };
+                    let w = raw.max(0.05);
+                    *slot = w;
+                    w_sum += w;
+                }
+                if w_sum > 0.0 {
+                    for i in i_start..=i_end {
+                        dist[i] += t * (weights[i] / w_sum);
+                    }
+                }
+            }
+        }
+        let total: f64 = dist.iter().sum();
+        if total > 0.0 {
+            for d in &mut dist {
+                *d /= total;
+            }
+            let mut profit = 0.0;
+            let mut cost = 0.0;
+            let mut peak_idx = 0usize;
+            let mut peak_val = -1.0;
+            for (i, &d) in dist.iter().enumerate() {
+                let p = lo + (i as f64 + 0.5) * step;
+                if p <= cur {
+                    profit += d;
+                }
+                cost += p * d;
+                if d > peak_val {
+                    peak_val = d;
+                    peak_idx = i;
+                }
+            }
+            let p15 = cyq_quantile(lo, step, &dist, 0.15);
+            let p85 = cyq_quantile(lo, step, &dist, 0.85);
+            let conc = if p85 + p15 > 0.0 {
+                Some(((p85 - p15) / (p85 + p15) * 100.0).max(0.0))
+            } else {
+                None
+            };
+            let peak_p = lo + (peak_idx as f64 + 0.5) * step;
+            (
+                Some((profit * 100.0).clamp(0.0, 100.0)),
+                conc,
+                Some(cost),
+                Some(peak_p),
+            )
+        } else {
+            (None, None, None, None)
+        }
+    } else {
+        (None, None, None, None)
+    };
+
+    // 3. 均线多头与乖离率
+    let sma = |period: usize| -> Option<f64> {
+        if m < period {
+            return None;
+        }
+        let sum: f64 = adj[m - period..].iter().map(|b| b.close).sum();
+        Some(sum / period as f64)
+    };
+    let ma5 = sma(5);
+    let ma10 = sma(10);
+    let ma20 = sma(20);
+    let ma60 = sma(60);
+    let bias_ma5 = ma5.filter(|v| *v > 0.0).map(|v| (cur / v - 1.0) * 100.0);
+    let bias_ma20 = ma20.filter(|v| *v > 0.0).map(|v| (cur / v - 1.0) * 100.0);
+    let short_bull = matches!((ma5, ma10, ma20), (Some(m5), Some(m10), Some(m20)) if cur > m5 && m5 > m10 && m10 > m20);
+    let ma_bull_level = if !short_bull {
+        0
+    } else if ma60.is_some_and(|m60| cur > m60) {
+        2
+    } else {
+        1
+    };
+
+    // 4. 阶段高点距离（近 120 日或全可用区间）
+    let hi_window = &adj[m.saturating_sub(120)..];
+    let period_high = hi_window
+        .iter()
+        .map(|b| b.high.max(b.close))
+        .fold(0.0f64, f64::max);
+    let from_high_pct = (period_high > 0.0).then_some(((cur - period_high) / period_high * 100.0).min(0.0));
+
+    // 5. 近 10 日阳阴量比（优先成交量，沪/北交所历史缺失成交量时回退换手率，口径等价）
+    let mut up_sum = 0.0;
+    let mut up_cnt = 0usize;
+    let mut dn_sum = 0.0;
+    let mut dn_cnt = 0usize;
+    for b in &adj[m.saturating_sub(10)..] {
+        let Some(pct) = b.pct else { continue };
+        let Some(act) = b.volume.or_else(|| b.turnover.filter(|v| *v > 0.0)) else {
+            continue;
+        };
+        if pct > 0.0 {
+            up_sum += act;
+            up_cnt += 1;
+        } else if pct < 0.0 {
+            dn_sum += act;
+            dn_cnt += 1;
+        }
+    }
+    let up_down_vol_ratio = if up_cnt > 0 && dn_cnt > 0 {
+        Some(((up_sum / up_cnt as f64) / (dn_sum / dn_cnt as f64)).min(9.99))
+    } else if up_cnt >= 3 && dn_cnt == 0 {
+        Some(3.0)
+    } else {
+        None
+    };
+
+    // 6. 近 5 日复利涨幅与 5 日均换手
+    let ret5 = if m >= 6 && adj[m - 6].close > 0.0 {
+        Some((cur / adj[m - 6].close - 1.0) * 100.0)
+    } else {
+        None
+    };
+    let mut turn_sum = 0.0;
+    let mut turn_cnt = 0usize;
+    for b in &adj[m.saturating_sub(5)..] {
+        if let Some(t) = b.turnover {
+            turn_sum += t;
+            turn_cnt += 1;
+        }
+    }
+    let turn5 = (turn_cnt > 0).then_some(turn_sum / turn_cnt as f64);
+
+    Some(ChipStrategyMetrics {
+        sample_days: m,
+        profit_ratio,
+        conc70,
+        avg_cost,
+        peak_price,
+        from_high_pct,
+        bias_ma5,
+        bias_ma20,
+        ma_bull_level,
+        up_down_vol_ratio,
+        ret5,
+        turn5,
+    })
+}
+
+/// 为升级前的旧快照从本机 SQLite 行情库无感回填全市场筹码与均线策略指标（零外网请求）。
+pub fn backfill_chip_strategy_metrics(dir: &Path, rows: &mut [StockRow], ref_time: Option<&str>) {
+    if rows.is_empty() || !dir.is_dir() {
+        return;
+    }
+    let snap_date = ref_time
+        .map(str::trim)
+        .and_then(|t| t.get(..10))
+        .filter(|d| is_iso_date(d));
+    let mut dates: Vec<String> = stored_dates(dir)
+        .into_iter()
+        .filter(|d| snap_date.is_none_or(|sd| d.as_str() <= sd))
+        .collect();
+    if dates.len() < 5 {
+        return;
+    }
+    dates.sort();
+    if dates.len() > MAX_STRATEGY_TRADING_DAYS {
+        dates = dates.split_off(dates.len() - MAX_STRATEGY_TRADING_DAYS);
+    }
+    let db_latest = dates.last().map(String::as_str).unwrap_or("");
+    if let Some(sd) = snap_date {
+        if db_latest != sd {
+            return;
+        }
+    }
+    let days = load_days_cached(dir, &dates);
+    if days.len() < 5 {
+        return;
+    }
+    let need_codes: Vec<String> = rows
+        .iter()
+        .filter(|r| !r.get("筹码获利盘").is_some_and(|v| !v.trim().is_empty()))
+        .filter_map(|r| r.get("股票代码").map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if need_codes.is_empty() {
+        return;
+    }
+    let code_refs: Vec<&str> = need_codes.iter().map(String::as_str).collect();
+    let by_code = collect_candidate_histories(&days, &code_refs);
+    for row in rows.iter_mut() {
+        if row.get("筹码获利盘").is_some_and(|v| !v.trim().is_empty()) {
+            continue;
+        }
+        let code = row.get("股票代码").map(String::as_str).unwrap_or("").trim();
+        let Some(bars) = by_code.get(code) else {
+            continue;
+        };
+        if bars.last().map(|(d, _)| *d) != Some(db_latest) {
+            continue;
+        }
+        if let Some(metrics) = compute_chip_strategy_metrics(bars) {
+            metrics.write_to_row(row);
+        }
+    }
+}
+
 struct Streak {
     code: String,
     name: String,
@@ -919,6 +1327,7 @@ struct Streak {
     high: Option<f64>,
     low: Option<f64>,
     recent_pcts: String,
+    chip_metrics: Option<ChipStrategyMetrics>,
 }
 
 fn bar_daily_pct(bar: &StoredBar, previous_close: Option<f64>) -> Option<f64> {
@@ -1118,6 +1527,9 @@ fn build_streak_entry(
         (today_pct.unwrap_or(0.0), today_turnover)
     };
     let recent_pcts = recent_daily_pcts(bars, calendar, calendar_index);
+    let chip_metrics = include_non_rising
+        .then(|| compute_chip_strategy_metrics(bars))
+        .flatten();
     let name = bars.iter().rev().find_map(|(_, bar)| {
         let name = bar.name.trim();
         (!name.is_empty()).then(|| name.to_string())
@@ -1143,6 +1555,7 @@ fn build_streak_entry(
         high: last.high,
         low: last.low,
         recent_pcts,
+        chip_metrics,
     })
 }
 
@@ -1275,6 +1688,9 @@ impl Streak {
         row.insert("所属行业".into(), self.industry);
         if !self.recent_pcts.is_empty() {
             row.insert("近日涨幅".into(), self.recent_pcts);
+        }
+        if let Some(chip) = self.chip_metrics {
+            chip.write_to_row(&mut row);
         }
         row
     }
@@ -2177,6 +2593,64 @@ mod tests {
         ])];
         backfill_recent_daily_pcts(&dir, &mut jjzt_rows, Some("2026-11-11 09:30:00"), true);
         assert_eq!(jjzt_rows[0]["近日涨幅"], "-1.00,2.00,3.00,4.00,3.50");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chip_strategy_metrics_compute_cyq_ma_and_backfill_legacy_snapshots() {
+        let mut days: Vec<DayFile> = Vec::new();
+        let start = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+        let mut date = start;
+        let mut prev_close = 10.0;
+        for idx in 0..65 {
+            while matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+                date += Duration::days(1);
+            }
+            let close = if idx < 55 {
+                10.0 + ((idx % 4) as f64 - 1.5) * 0.08
+            } else {
+                prev_close * 1.012
+            };
+            let up = close >= prev_close;
+            let mut b = named("000555", "蓄势测试", close, prev_close);
+            b.turnover = Some(if idx < 55 { 1.8 } else if up { 3.5 } else { 1.2 });
+            b.volume = Some(if idx < 55 { 8000.0 } else if up { 18000.0 } else { 6000.0 });
+            days.push(day(&date.format("%Y-%m-%d").to_string(), vec![b]));
+            prev_close = close;
+            date += Duration::days(1);
+        }
+
+        let rows = ladder_from_days(&days);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row["筹码样本日"], "65");
+        assert_eq!(row["均线多头"], "2");
+        let profit: f64 = row["筹码获利盘"].trim_end_matches('%').parse().unwrap();
+        let conc: f64 = row["筹码集中度"].trim_end_matches('%').parse().unwrap();
+        assert!(profit >= 95.0, "expected high profit ratio, got {profit}");
+        assert!(conc <= 10.0, "expected tight 70% concentration, got {conc}");
+        assert!(!row["筹码成本"].is_empty());
+        assert!(!row["筹码主峰"].is_empty());
+        assert!(!row["MA5乖离"].is_empty());
+        assert!(!row["MA20乖离"].is_empty());
+        assert!(!row["近5日涨幅"].is_empty());
+
+        // 旧缓存无筹码字段时，从 SQLite 自动无感回填
+        let dir = std::env::temp_dir().join(format!("gp-chip-backfill-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for d in &days {
+            save_day(&dir, d).unwrap();
+        }
+        let latest_date = days.last().unwrap().date.clone();
+        let mut legacy = vec![StockRow::from([
+            ("股票代码".into(), "000555".into()),
+            ("股票简称".into(), "蓄势测试".into()),
+        ])];
+        backfill_chip_strategy_metrics(&dir, &mut legacy, Some(&format!("{latest_date} 15:00:00")));
+        assert_eq!(legacy[0]["筹码样本日"], "65");
+        assert_eq!(legacy[0]["均线多头"], "2");
+        assert!(!legacy[0]["筹码获利盘"].is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }

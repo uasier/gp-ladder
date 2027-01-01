@@ -18,7 +18,7 @@ use std::time::{Duration as StdDuration, Instant};
 const WINDOW_DAYS: usize = 60;
 const MIN_SAMPLE_DAYS: usize = 40;
 const MIN_OBSERVATIONS: usize = 30;
-const KLINE_LIMIT: usize = 90;
+const KLINE_LIMIT: usize = 260;
 const CACHE_TTL: StdDuration = StdDuration::from_secs(6 * 60 * 60);
 const LIMIT_WEIGHT: u8 = 30;
 const STREAK_WEIGHT: u8 = 20;

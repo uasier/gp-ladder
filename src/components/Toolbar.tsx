@@ -8,14 +8,12 @@ import { RelativeTime } from "./RelativeTime"
 type Props = {
   settings: SettingsView | null
   page: AppPage
+  strategyCount?: number
   watchCount: number
   watchAlertCount?: number
   keyword?: string
   onKeywordChange?: (value: string) => void
   keywordRef?: RefObject<HTMLInputElement | null>
-  recentUptrend?: boolean
-  uptrendCount?: number
-  onToggleUptrend?: () => void
   pickCandidateCount?: number
   pickLoading?: boolean
   onPickStocks?: () => void
@@ -46,14 +44,12 @@ type Props = {
 export const Toolbar = memo(function Toolbar({
   settings,
   page,
+  strategyCount = 0,
   watchCount,
   watchAlertCount = 0,
   keyword = "",
   onKeywordChange,
   keywordRef,
-  recentUptrend = false,
-  uptrendCount = 0,
-  onToggleUptrend,
   pickCandidateCount = 0,
   pickLoading = false,
   onPickStocks,
@@ -115,11 +111,12 @@ export const Toolbar = memo(function Toolbar({
           </button>
           <button
             type="button"
-            aria-current={page === "jjzt" ? "page" : undefined}
-            className={page === "jjzt" ? "on" : ""}
-            onClick={() => onPageChange("jjzt")}
+            aria-current={page === "strategy" ? "page" : undefined}
+            className={page === "strategy" ? "on" : ""}
+            onClick={() => onPageChange("strategy")}
           >
-            昨涨今红
+            <span>策略</span>
+            {strategyCount > 0 ? <em className="tab-count">{strategyCount > 99 ? "99+" : strategyCount}</em> : null}
           </button>
           <button
             type="button"
@@ -179,27 +176,6 @@ export const Toolbar = memo(function Toolbar({
       ) : null}
 
       <div className="nav-actions">
-        {!isWatch && onToggleUptrend ? (
-          <button
-            type="button"
-            className={`nav-tool-btn is-trend${recentUptrend ? " is-active" : ""}`}
-            aria-pressed={recentUptrend}
-            onClick={onToggleUptrend}
-            title={
-              recentUptrend
-                ? "正在展示近 3–5 日整体持续上涨趋势（含中间回调），点击退出并恢复原筛选"
-                : "一键发现近 3–5 日整体持续上涨趋势（允许中间或当日温和回调）"
-            }
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-              <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
-              <polyline points="16 7 22 7 22 13" />
-            </svg>
-            <span>趋势发现</span>
-            {uptrendCount > 0 ? <span className="nav-tool-count">{uptrendCount}</span> : null}
-          </button>
-        ) : null}
-
         {!isWatch && onPickStocks ? (
           <button
             type="button"

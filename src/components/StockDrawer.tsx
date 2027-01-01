@@ -6,6 +6,7 @@ import { useDialogFocus } from "../hooks/useDialogFocus"
 import { useIsMobile } from "../hooks/useIsMobile"
 import { HolderCountCard } from "./HolderCountCard"
 import { StockCharacterCard } from "./StockCharacterCard"
+import { StockChipCard } from "./StockChipCard"
 import { StockKlineCard } from "./StockKlineCard"
 import { TonghuashunButton } from "./TonghuashunButton"
 import type { HighlightRule, StockRow } from "../types"
@@ -226,8 +227,11 @@ export function StockDrawer({
             </div>
           </div>
 
-          {/* 可切周期 20/45/90 日 SVG K 线迷你图 + 自选参考线 */}
+          {/* 可切周期 20/45/90 日 SVG K 线迷你图 + 右侧 CYQ 筹码峰 + 自选参考线 */}
           <StockKlineCard code={code} watchEntry={watchEntry} />
+
+          {/* 筹码结构与蓄势诊断卡（共用 K 线缓存，零额外网络请求） */}
+          <StockChipCard code={code} item={item} />
 
           {/* 自选记录卡 */}
           {watchEntry ? (
