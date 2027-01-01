@@ -1550,7 +1550,7 @@ dependencies = [
 
 [[package]]
 name = "gp-ladder"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "axum",
  "chrono",
