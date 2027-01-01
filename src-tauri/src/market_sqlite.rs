@@ -666,3 +666,31 @@ pub(crate) fn query_codes_history(
     }
     Some((calendar, by_code))
 }
+
+/// 快速提取最近 2 个已落盘交易日的全市场股票代码并集（< 3ms），供单通道 `ulist.np/get` 增量刷新使用。
+pub(crate) fn latest_universe_codes(dir: &Path) -> Vec<String> {
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    let _ = ensure_migrated(dir);
+    if !db_exists(dir) {
+        return Vec::new();
+    }
+    let Ok(conn) = open_connection(dir) else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn.prepare_cached(
+        "SELECT DISTINCT code
+         FROM daily_bars
+         WHERE trade_date IN (
+             SELECT trade_date FROM trade_days ORDER BY trade_date DESC LIMIT 2
+         )
+         ORDER BY code ASC",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
+}

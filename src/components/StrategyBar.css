@@ -1,46 +1,57 @@
 .strategy-bar {
   flex: 0 0 auto;
-  padding: 10px 14px;
+  padding: 7px 14px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.strategy-groups {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.strategy-group-row {
+/* 单行横滑策略条，彻底避免窄屏/移动端多行折行挤占视口 */
+.strategy-rail {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-wrap: nowrap;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-bottom: 1px;
+}
+
+.strategy-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.strategy-rail-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.strategy-rail-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  margin: 0 2px;
+  flex-shrink: 0;
 }
 
 .strategy-group-label {
-  flex: 0 0 64px;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--muted);
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
   white-space: nowrap;
-}
-
-.strategy-tabs {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  flex: 1 1 auto;
+  flex-shrink: 0;
 }
 
 .strategy-tab {
-  height: 28px;
-  padding: 0 9px;
+  height: 27px;
+  padding: 0 8px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface-input);
@@ -50,6 +61,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
 }
 
@@ -63,6 +76,10 @@
   background: var(--accent-bg);
   color: var(--accent-light);
   font-weight: 650;
+}
+
+.strategy-tab-short {
+  display: none;
 }
 
 .strategy-tab-idx {
@@ -95,28 +112,22 @@
   color: var(--accent-light);
 }
 
-.strategy-detail-row {
+/* 紧凑摘要行 */
+.strategy-summary-bar {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.strategy-desc {
-  display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
+  gap: 8px;
+  min-height: 22px;
 }
 
-.strategy-desc-left {
-  display: inline-flex;
-  align-items: baseline;
+.strategy-summary-left {
+  display: flex;
+  align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
 }
 
 .strategy-source-pill {
@@ -128,23 +139,97 @@
   background: var(--surface-card);
   color: var(--text);
   white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.strategy-summary-meta {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.strategy-summary-tagline {
+  font-size: 11px;
+  color: var(--text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.strategy-summary-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.strategy-rules-toggle {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface-input);
+  color: var(--text-sub);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.strategy-rules-toggle:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.strategy-rules-toggle.on {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-light);
+}
+
+.strategy-caret {
+  font-size: 9px;
+  line-height: 1;
+}
+
+/* 可展开规则面板（限高可滚，避免在小屏展开时遮挡全部结果） */
+.strategy-detail-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.strategy-detail-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
 }
 
 .strategy-tagline {
   color: var(--text-sub);
 }
 
-.strategy-meta {
-  font-size: 11px;
+.strategy-ref {
+  font-size: 10.5px;
   color: var(--muted);
-  white-space: nowrap;
 }
 
 .strategy-rules {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
 }
 
 .strategy-rule-chip {
@@ -154,17 +239,19 @@
   background: var(--surface-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-xs);
-  padding: 1px 7px;
+  padding: 1px 6px;
 }
 
 .strategy-subtoggle {
+  height: 22px;
   font-size: 10.5px;
   font-weight: 600;
-  padding: 1px 8px;
+  padding: 0 7px;
   border-radius: var(--radius-xs);
   border: 1px dashed var(--border-strong);
   background: var(--surface-input);
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .strategy-subtoggle:hover {
@@ -184,18 +271,77 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 7px 10px;
+  gap: 8px;
+  padding: 5px 9px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--gold-border);
   background: var(--gold-bg);
   color: var(--text);
-  font-size: 11.5px;
+  font-size: 11px;
+  line-height: 1.35;
 }
 
 .strategy-refresh-notice .btn {
   flex-shrink: 0;
   height: 24px;
-  padding: 0 10px;
+  padding: 0 9px;
   font-size: 11px;
+}
+
+/* 移动端 / 窄屏极致紧凑适配：总高度控制在 ~70px，把绝大部分屏幕留给筛选结果 */
+@media (max-width: 720px) {
+  .strategy-bar {
+    padding: 6px 10px;
+    gap: 5px;
+  }
+  .strategy-group-label,
+  .strategy-tab-idx,
+  .strategy-tab-name,
+  .strategy-summary-tagline {
+    display: none;
+  }
+  .strategy-tab-short {
+    display: inline;
+  }
+  .strategy-tab {
+    height: 30px;
+    padding: 0 9px;
+    font-size: 11.5px;
+  }
+  .strategy-rules-toggle,
+  .strategy-subtoggle {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+  .strategy-detail-panel {
+    max-height: 132px;
+  }
+}
+
+html.is-mobile .strategy-bar {
+  padding: 6px 10px;
+  gap: 5px;
+}
+
+html.is-mobile .strategy-group-label,
+html.is-mobile .strategy-tab-idx,
+html.is-mobile .strategy-tab-name,
+html.is-mobile .strategy-summary-tagline {
+  display: none;
+}
+
+html.is-mobile .strategy-tab-short {
+  display: inline;
+}
+
+html.is-mobile .strategy-tab {
+  min-height: 32px;
+  padding: 0 10px;
+}
+
+html.is-mobile .strategy-rules-toggle,
+html.is-mobile .strategy-subtoggle {
+  min-height: 28px;
+  padding: 0 9px;
 }

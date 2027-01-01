@@ -7,11 +7,12 @@
 use crate::applog;
 use crate::format::{json_to_optional_float, shanghai_offset};
 use crate::http::{self, USER_AGENT};
-use chrono::TimeZone;
+use crate::quotes::{self, QuoteMetrics};
+use chrono::{DateTime, FixedOffset, TimeZone, Timelike, Utc};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,20 +21,46 @@ const CLIST_URLS: &[&str] = &[
     "https://push2.eastmoney.com/api/qt/clist/get",
 ];
 const CLIST_FS: &str = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048";
-const CLIST_FIELDS: &str = "f12,f14,f100,f2,f3,f4,f5,f6,f8,f9,f15,f16,f17,f18,f124";
+const CLIST_FIELDS: &str =
+    "f12,f14,f100,f2,f3,f4,f5,f6,f8,f9,f10,f15,f16,f17,f18,f20,f21,f84,f87,f124";
 const PAGE_SIZE: u32 = 100;
 const MAX_LIVE_PAGES: u64 = 80;
+const LIVE_ULIST_BATCH: usize = 400;
+const MIN_UNIVERSE_CODES: usize = 3_500;
+const PROBE_SECIDS: &str = "1.000001,1.600519,0.000001";
 const DATACENTER_URL: &str = "https://datacenter-web.eastmoney.com/api/data/v1/get";
-const DATACENTER_PAGE_SIZE: u32 = 500;
+const VALUATION_PAGE_SIZE: u32 = 5000;
+const FLOW_PAGE_SIZE: u32 = 500;
 const MAX_DATACENTER_PAGES: u32 = 40;
 const SZSE_URL: &str = "https://www.szse.cn/api/report/ShowReport/data";
 const MAX_SZSE_PAGES: u32 = 300;
 const MAX_CACHE_ENTRIES: usize = 32;
 const LIVE_DATE_TTL: Duration = Duration::from_secs(60);
+const LIVE_CLOCK_DEDUP_TTL: Duration = Duration::from_secs(3);
+
+type HistoryCache = HashMap<(String, bool), Arc<DailyQuotes>>;
+type LiveFetchPayload = (DailyQuotes, HashMap<String, QuoteMetrics>, Option<f64>);
 
 static LIVE_HOST: Mutex<Option<(String, bool)>> = Mutex::new(None);
 static LIVE_QUOTE_DATE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
-static CACHE: Mutex<Option<HashMap<String, Arc<DailyQuotes>>>> = Mutex::new(None);
+static LIVE_CLOCK_CACHE: Mutex<Option<(Instant, MarketClock)>> = Mutex::new(None);
+static LIVE_BUNDLE_CACHE: Mutex<Option<(Instant, LiveMarketBundle)>> = Mutex::new(None);
+static CACHE: Mutex<Option<HistoryCache>> = Mutex::new(None);
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MarketClock {
+    pub date: String,
+    pub max_quote_ts: f64,
+    pub finalized_close: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct LiveMarketBundle {
+    pub date: String,
+    pub finalized_close: bool,
+    pub quotes: Arc<DailyQuotes>,
+    pub metrics: Arc<HashMap<String, QuoteMetrics>>,
+}
 
 /// 回收多余的全市场日行情内存缓存。
 pub fn trim_caches() {
@@ -52,6 +79,399 @@ pub fn trim_caches() {
         if guard.as_ref().is_some_and(|(at, _)| at.elapsed() >= LIVE_DATE_TTL) {
             *guard = None;
         }
+    }
+    if let Ok(mut guard) = LIVE_CLOCK_CACHE.lock() {
+        if guard
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() >= LIVE_CLOCK_DEDUP_TTL)
+        {
+            *guard = None;
+        }
+    }
+    if let Ok(mut guard) = LIVE_BUNDLE_CACHE.lock() {
+        if let Some((at, bundle)) = guard.as_ref() {
+            // 盘中快照超过 2 分钟自动释放；盘后收盘定稿保留至次日（最多 18 小时）避免切换榜单重拉。
+            let expired = if bundle.finalized_close {
+                at.elapsed() >= Duration::from_secs(18 * 3600)
+            } else {
+                at.elapsed() >= Duration::from_secs(120)
+            };
+            if expired {
+                *guard = None;
+            }
+        }
+    }
+}
+
+/// 判断给定交易日与最新行情时间戳是否已进入盘后终态收盘（上海时间 15:05 后且行情时间 ≥ 15:00，或已跨自然日）。
+pub(crate) fn is_post_close_at(
+    trade_date: &str,
+    max_quote_ts: f64,
+    now_shanghai: DateTime<FixedOffset>,
+) -> bool {
+    let now_date = now_shanghai.date_naive().format("%Y-%m-%d").to_string();
+    if trade_date < now_date.as_str() {
+        return true;
+    }
+    if trade_date > now_date.as_str() {
+        return false;
+    }
+    let now_hm = now_shanghai.hour() * 100 + now_shanghai.minute();
+    if now_hm < 1505 {
+        return false;
+    }
+    let quote_hm = shanghai_offset()
+        .timestamp_opt(max_quote_ts as i64, 0)
+        .single()
+        .map(|dt| dt.hour() * 100 + dt.minute())
+        .unwrap_or(0);
+    quote_hm >= 1500
+}
+
+/// 1 次极轻量（<1KB）探针请求：获知当前 A 股市场真实最新交易日、行情时间戳及是否已盘后定稿。
+pub(crate) fn probe_market_clock(cancel: Option<&AtomicBool>) -> Result<MarketClock, String> {
+    if is_cancelled(cancel) {
+        return Err("已取消".into());
+    }
+    if let Ok(guard) = LIVE_CLOCK_CACHE.lock() {
+        if let Some((at, clock)) = guard.as_ref() {
+            if at.elapsed() < LIVE_CLOCK_DEDUP_TTL {
+                return Ok(clock.clone());
+            }
+        }
+    }
+    let query = [
+        ("fltt", "2".into()),
+        ("invt", "2".into()),
+        ("fields", "f12,f2,f124".into()),
+        ("secids", PROBE_SECIDS.into()),
+    ];
+    let items = quotes::fetch_ulist_with_retry(&query, Duration::from_secs(8), cancel)?;
+    let max_ts = items
+        .iter()
+        .filter_map(|item| {
+            json_to_optional_float(&item["f124"]).filter(|v| v.is_finite() && *v > 0.0)
+        })
+        .max_by(|a, b| a.total_cmp(b))
+        .ok_or_else(|| "无法从市场探针解析最新交易时间".to_string())?;
+    let date = shanghai_date(max_ts).ok_or_else(|| "市场探针交易日无效".to_string())?;
+    let now_sh = Utc::now().with_timezone(&shanghai_offset());
+    let finalized_close = is_post_close_at(&date, max_ts, now_sh);
+    let clock = MarketClock {
+        date: date.clone(),
+        max_quote_ts: max_ts,
+        finalized_close,
+    };
+    if let Ok(mut guard) = LIVE_QUOTE_DATE.lock() {
+        *guard = Some((Instant::now(), date));
+    }
+    if let Ok(mut guard) = LIVE_CLOCK_CACHE.lock() {
+        *guard = Some((Instant::now(), clock.clone()));
+    }
+    Ok(clock)
+}
+
+/// 读取内存中可复用的全市场单通道快照（盘后定稿长期有效，盘中在 `max_intraday_age` 内跨板块复用）。
+pub(crate) fn cached_live_bundle(
+    date: &str,
+    max_intraday_age: Duration,
+) -> Option<LiveMarketBundle> {
+    let guard = LIVE_BUNDLE_CACHE.lock().ok()?;
+    let (at, bundle) = guard.as_ref()?;
+    if bundle.date != date {
+        return None;
+    }
+    if bundle.finalized_close || at.elapsed() <= max_intraday_age {
+        Some(bundle.clone())
+    } else {
+        None
+    }
+}
+
+fn remember_live_bundle(bundle: &LiveMarketBundle) {
+    if let Ok(mut guard) = LIVE_BUNDLE_CACHE.lock() {
+        *guard = Some((Instant::now(), bundle.clone()));
+    }
+}
+
+fn fetch_live_bundle_via_ulist(
+    date: &str,
+    source: &str,
+    finalized_close: bool,
+    codes: &[String],
+    cancel: Option<&AtomicBool>,
+    on_progress: &(impl Fn(&str) + Sync),
+) -> Result<LiveMarketBundle, String> {
+    let secid_pairs: Vec<(String, String)> = codes
+        .iter()
+        .filter_map(|code| quotes::build_eastmoney_secid(code).map(|secid| (code.clone(), secid)))
+        .collect();
+    if secid_pairs.len() < 3_000 {
+        return Err("本地股票代码列表不足，转走全市场发现通道".into());
+    }
+    let chunks: Vec<String> = secid_pairs
+        .chunks(LIVE_ULIST_BATCH)
+        .map(|chunk| {
+            chunk
+                .iter()
+                .map(|(_, secid)| secid.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect();
+    let total_batches = chunks.len();
+    on_progress(&format!("正在增量拉取 {date} 实时全市场 1/{total_batches}"));
+    let queue = Mutex::new(chunks.into_iter().rev().collect::<Vec<_>>());
+    let collected = Mutex::new(Vec::<Vec<Value>>::with_capacity(total_batches));
+    let failed_batches = AtomicUsize::new(0);
+    let completed = AtomicUsize::new(0);
+    let last_err = Mutex::new(String::new());
+    let workers = 4.min(total_batches);
+    let report_lock = Mutex::new(on_progress);
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let queue = &queue;
+            let collected = &collected;
+            let failed_batches = &failed_batches;
+            let completed = &completed;
+            let last_err = &last_err;
+            let report_lock = &report_lock;
+            scope.spawn(move || loop {
+                if is_cancelled(cancel) {
+                    break;
+                }
+                let secids = match queue.lock() {
+                    Ok(mut q) => q.pop(),
+                    Err(_) => None,
+                };
+                let Some(secids) = secids else {
+                    break;
+                };
+                let query = [
+                    ("fltt", "2".into()),
+                    ("invt", "2".into()),
+                    ("fields", CLIST_FIELDS.into()),
+                    ("secids", secids),
+                ];
+                match quotes::fetch_ulist_with_retry(&query, Duration::from_secs(12), cancel) {
+                    Ok(items) => {
+                        if let Ok(mut guard) = collected.lock() {
+                            guard.push(items);
+                        }
+                    }
+                    Err(err) if err == "已取消" => break,
+                    Err(err) => {
+                        failed_batches.fetch_add(1, Ordering::Relaxed);
+                        if let Ok(mut slot) = last_err.lock() {
+                            *slot = err;
+                        }
+                    }
+                }
+                let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                if !is_cancelled(cancel) {
+                    if let Ok(cb) = report_lock.lock() {
+                        cb(&format!("正在增量拉取 {date} 实时全市场 {done}/{total_batches}"));
+                    }
+                }
+            });
+        }
+    });
+    if is_cancelled(cancel) {
+        return Err("已取消".into());
+    }
+    let mut quote_map = HashMap::with_capacity(secid_pairs.len());
+    let mut metrics_map = HashMap::with_capacity(secid_pairs.len());
+    let mut max_quote_ts: Option<f64> = None;
+    if let Ok(mut batches) = collected.lock() {
+        for items in batches.drain(..) {
+            for item in items {
+                let Some(quote) = quote_from_clist(&item) else {
+                    continue;
+                };
+                let metrics = QuoteMetrics::from_eastmoney(&item);
+                if let Some(ts) = metrics.quote_ts.filter(|v| v.is_finite() && *v > 0.0) {
+                    max_quote_ts = Some(max_quote_ts.map_or(ts, |cur| cur.max(ts)));
+                }
+                metrics_map.insert(quote.code.clone(), metrics);
+                quote_map.insert(quote.code.clone(), quote);
+            }
+        }
+    }
+    let expected = secid_pairs.len();
+    let assembled = assemble(date, source, quote_map)?;
+    const MIN_FULL_MARKET_QUOTES: usize = 3_000;
+    if assembled.rows.len() < MIN_FULL_MARKET_QUOTES
+        || assembled.rows.len().saturating_mul(100) < expected.saturating_mul(70)
+    {
+        let err = last_err
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner());
+        return Err(if err.is_empty() {
+            format!(
+                "实时行情有效报价不足（有效 {} / 预期 {expected}）",
+                assembled.rows.len()
+            )
+        } else {
+            format!("实时行情不完整: {err}")
+        });
+    }
+    let effective_final = finalized_close
+        || max_quote_ts.is_some_and(|ts| {
+            is_post_close_at(date, ts, Utc::now().with_timezone(&shanghai_offset()))
+        });
+    let mut assembled = assembled;
+    if effective_final {
+        assembled.source = "eastmoney-close".into();
+    }
+    let bundle = LiveMarketBundle {
+        date: date.to_string(),
+        finalized_close: effective_final,
+        quotes: Arc::new(assembled),
+        metrics: Arc::new(metrics_map),
+    };
+    remember_live_bundle(&bundle);
+    applog::info(
+        "quotes",
+        format!(
+            "{date} 单通道实时快照 {} 只（{} 批 ulist，来源 {}）",
+            bundle.quotes.count, total_batches, bundle.quotes.source
+        ),
+    );
+    Ok(bundle)
+}
+
+pub(crate) fn discover_universe_codes_via_valuation(
+    date: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<String>, String> {
+    let mut try_dates = vec![date.to_string()];
+    if let Ok(parsed) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
+        for offset in 1..=7 {
+            let d = parsed - chrono::Duration::days(offset);
+            if !matches!(
+                chrono::Datelike::weekday(&d),
+                chrono::Weekday::Sat | chrono::Weekday::Sun
+            ) {
+                try_dates.push(d.format("%Y-%m-%d").to_string());
+                if try_dates.len() >= 4 {
+                    break;
+                }
+            }
+        }
+    }
+    let mut last_err = "未能获取全市场股票代码表".to_string();
+    for d in try_dates {
+        if is_cancelled(cancel) {
+            return Err("已取消".into());
+        }
+        match fetch_datacenter(
+            "RPT_VALUEANALYSIS_DET",
+            "SECURITY_CODE,TRADE_DATE",
+            &d,
+            VALUATION_PAGE_SIZE,
+            cancel,
+        ) {
+            Ok(rows) if rows.len() >= 3_000 => {
+                let mut codes: Vec<String> = rows
+                    .iter()
+                    .filter_map(|row| a_share_code(json_text(&row["SECURITY_CODE"])))
+                    .collect();
+                codes.sort();
+                codes.dedup();
+                if codes.len() >= 3_000 {
+                    return Ok(codes);
+                }
+            }
+            Ok(_) => {}
+            Err(err) if err == "已取消" => return Err(err),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
+}
+
+/// 单通道获取当日全市场实时快照（同时产出 `DailyQuotes` 与 `QuoteMetrics`，后续 `enrich` 零重复请求）。
+/// 优先使用本地已知代码表走 `ulist.np/get`（400 只/批，约 14 请求）；冷启动时先试估值表 2 页发现代码表再走 `ulist`。
+pub(crate) fn fetch_live_market_bundle(
+    known_codes: &[String],
+    clock: &MarketClock,
+    max_intraday_age: Duration,
+    cancel: Option<&AtomicBool>,
+    on_progress: impl Fn(&str) + Sync,
+) -> Result<LiveMarketBundle, String> {
+    if is_cancelled(cancel) {
+        return Err("已取消".into());
+    }
+    if let Some(hit) = cached_live_bundle(&clock.date, max_intraday_age) {
+        applog::info(
+            "quotes",
+            format!("复用内存实时快照 {}（{} 只，零重复请求）", hit.date, hit.quotes.count),
+        );
+        return Ok(hit);
+    }
+    let source = if clock.finalized_close {
+        "eastmoney-close"
+    } else {
+        "eastmoney-live"
+    };
+    if known_codes.len() >= MIN_UNIVERSE_CODES {
+        match fetch_live_bundle_via_ulist(
+            &clock.date,
+            source,
+            clock.finalized_close,
+            known_codes,
+            cancel,
+            &on_progress,
+        ) {
+            Ok(bundle) => return Ok(bundle),
+            Err(err) if err == "已取消" => return Err(err),
+            Err(err) => {
+                applog::warn(
+                    "quotes",
+                    format!("ulist 增量全市场通道失败，回退 clist/历史通道: {err}"),
+                );
+            }
+        }
+    } else {
+        // 冷启动：用 2 页 RPT_VALUEANALYSIS_DET 极速获取全市场 5500 代码表，再走 14 批 ulist 单通道。
+        on_progress("正在初始化全市场代码表…");
+        if let Ok(discovered) = discover_universe_codes_via_valuation(&clock.date, cancel) {
+            if let Ok(bundle) = fetch_live_bundle_via_ulist(
+                &clock.date,
+                source,
+                clock.finalized_close,
+                &discovered,
+                cancel,
+                &on_progress,
+            ) {
+                return Ok(bundle);
+            }
+        }
+    }
+    // 兜底：原 clist 通道（同样已升级为 20 字段）
+    match probe_live(&clock.date, cancel) {
+        Ok(LiveProbe::Match(first, total)) => {
+            let (mut quotes, metrics, max_ts) =
+                fetch_live_rest_with_metrics(&clock.date, first, total, cancel)?;
+            let effective_final = clock.finalized_close
+                || max_ts.is_some_and(|ts| {
+                    is_post_close_at(&clock.date, ts, Utc::now().with_timezone(&shanghai_offset()))
+                });
+            if effective_final {
+                quotes.source = "eastmoney-close".into();
+            }
+            let bundle = LiveMarketBundle {
+                date: clock.date.clone(),
+                finalized_close: effective_final,
+                quotes: Arc::new(quotes),
+                metrics: Arc::new(metrics),
+            };
+            remember_live_bundle(&bundle);
+            Ok(bundle)
+        }
+        Ok(LiveProbe::OtherDate) => Err("实时列表日期与市场探针不一致".into()),
+        Err(err) => Err(err),
     }
 }
 
@@ -115,35 +535,50 @@ fn fetch_quotes(
         return Err("已取消".into());
     }
     let date = normalize_trade_date(date)?;
-    if let Some(cached) = cached_history(&date) {
+    if let Some(cached) = cached_history(&date, with_exchange) {
         return Ok(cached);
     }
     applog::info("quotes", format!("正在获取 {date} 全市场基本行情"));
     match probe_live(&date, cancel) {
-        Ok(LiveProbe::Match(first, total)) => match fetch_live_rest(&date, first, total, cancel) {
-            Ok(quotes) => {
-                applog::info(
-                    "quotes",
-                    format!("{date} 当日行情 {} 只，来源 {}", quotes.count, quotes.source),
-                );
-                return Ok(Arc::new(quotes));
-            }
-            Err(err) if err == "已取消" => return Err(err),
-            Err(err) => {
-                applog::warn("quotes", format!("{date} 当日行情不完整，改查历史: {err}"));
-                return match fetch_historical(&date, with_exchange, cancel) {
-                    Ok((quotes, complete)) => {
-                        let arc = Arc::new(quotes);
-                        if complete {
-                            remember_history(&date, &arc);
-                        }
-                        Ok(arc)
+        Ok(LiveProbe::Match(first, total)) => {
+            match fetch_live_rest_with_metrics(&date, first, total, cancel) {
+                Ok((mut quotes, metrics, max_ts)) => {
+                    let finalized = max_ts.is_some_and(|ts| {
+                        is_post_close_at(&date, ts, Utc::now().with_timezone(&shanghai_offset()))
+                    });
+                    if finalized {
+                        quotes.source = "eastmoney-close".into();
                     }
-                    Err(hist) if hist == "已取消" => Err(hist),
-                    Err(hist) => Err(format!("{hist}；当日行情: {err}")),
-                };
+                    let arc = Arc::new(quotes);
+                    remember_live_bundle(&LiveMarketBundle {
+                        date: date.clone(),
+                        finalized_close: finalized,
+                        quotes: Arc::clone(&arc),
+                        metrics: Arc::new(metrics),
+                    });
+                    applog::info(
+                        "quotes",
+                        format!("{date} 当日行情 {} 只，来源 {}", arc.count, arc.source),
+                    );
+                    return Ok(arc);
+                }
+                Err(err) if err == "已取消" => return Err(err),
+                Err(err) => {
+                    applog::warn("quotes", format!("{date} 当日行情不完整，改查历史: {err}"));
+                    return match fetch_historical(&date, with_exchange, cancel) {
+                        Ok((quotes, complete)) => {
+                            let arc = Arc::new(quotes);
+                            if complete {
+                                remember_history(&date, with_exchange, &arc);
+                            }
+                            Ok(arc)
+                        }
+                        Err(hist) if hist == "已取消" => Err(hist),
+                        Err(hist) => Err(format!("{hist}；当日行情: {err}")),
+                    };
+                }
             }
-        },
+        }
         Ok(LiveProbe::OtherDate) => {}
         Err(err) if err == "已取消" => return Err(err),
         Err(err) => {
@@ -152,7 +587,7 @@ fn fetch_quotes(
                 Ok((quotes, complete)) => {
                     let arc = Arc::new(quotes);
                     if complete {
-                        remember_history(&date, &arc);
+                        remember_history(&date, with_exchange, &arc);
                     }
                     Ok(arc)
                 }
@@ -164,7 +599,7 @@ fn fetch_quotes(
     let (quotes, complete) = fetch_historical(&date, with_exchange, cancel)?;
     let arc = Arc::new(quotes);
     if complete {
-        remember_history(&date, &arc);
+        remember_history(&date, with_exchange, &arc);
     }
     applog::info(
         "quotes",
@@ -227,23 +662,36 @@ fn is_calendar_day(year: u16, month: u8, day: u8) -> bool {
     (1..=max_day).contains(&day)
 }
 
-fn cached_history(date: &str) -> Option<Arc<DailyQuotes>> {
-    CACHE.lock().ok()?.as_ref()?.get(date).map(Arc::clone)
+fn cached_history(date: &str, with_exchange: bool) -> Option<Arc<DailyQuotes>> {
+    let guard = CACHE.lock().ok()?;
+    let map = guard.as_ref()?;
+    if with_exchange {
+        map.get(&(date.to_string(), true)).map(Arc::clone)
+    } else {
+        map.get(&(date.to_string(), true))
+            .or_else(|| map.get(&(date.to_string(), false)))
+            .map(Arc::clone)
+    }
 }
 
-fn remember_history(date: &str, quotes: &Arc<DailyQuotes>) {
-    // 仅在全市场历史数据完整（含深交所开高低收与换手）时写入内存缓存。
-    if quotes.source != "eastmoney+szse" {
+fn remember_history(date: &str, with_exchange: bool, quotes: &Arc<DailyQuotes>) {
+    let ok = if with_exchange {
+        quotes.source == "eastmoney+szse"
+    } else {
+        matches!(quotes.source.as_str(), "eastmoney" | "eastmoney+szse")
+    };
+    if !ok {
         return;
     }
     if let Ok(mut guard) = CACHE.lock() {
         let map = guard.get_or_insert_with(HashMap::new);
-        if map.len() >= MAX_CACHE_ENTRIES && !map.contains_key(date) {
+        let key = (date.to_string(), with_exchange);
+        if map.len() >= MAX_CACHE_ENTRIES && !map.contains_key(&key) {
             if let Some(oldest) = map.keys().min().cloned() {
                 map.remove(&oldest);
             }
         }
-        map.insert(date.to_string(), Arc::clone(quotes));
+        map.insert(key, Arc::clone(quotes));
     }
 }
 
@@ -283,7 +731,7 @@ fn probe_live(date: &str, cancel: Option<&AtomicBool>) -> Result<LiveProbe, Stri
 fn fetch_clist_page_resilient(
     page: u32,
     cancel: Option<&AtomicBool>,
-) -> Result<Vec<DailyQuote>, String> {
+) -> Result<Vec<(DailyQuote, QuoteMetrics)>, String> {
     let mut last_err = format!("东方财富行情第 {page} 页为空");
     for attempt in 0u8..3 {
         if is_cancelled(cancel) {
@@ -298,9 +746,12 @@ fn fetch_clist_page_resilient(
         }
         match fetch_clist_page(page, cancel) {
             Ok((_, page_items)) if !page_items.is_empty() => {
-                let parsed: Vec<DailyQuote> = page_items
+                let parsed: Vec<(DailyQuote, QuoteMetrics)> = page_items
                     .iter()
-                    .filter_map(quote_from_clist)
+                    .filter_map(|item| {
+                        let quote = quote_from_clist(item)?;
+                        Some((quote, QuoteMetrics::from_eastmoney(item)))
+                    })
                     .collect();
                 if !parsed.is_empty() {
                     return Ok(parsed);
@@ -319,12 +770,12 @@ fn fetch_clist_page_resilient(
     Err(last_err)
 }
 
-fn fetch_live_rest(
+fn fetch_live_rest_with_metrics(
     date: &str,
     first: Vec<Value>,
     total: u64,
     cancel: Option<&AtomicBool>,
-) -> Result<DailyQuotes, String> {
+) -> Result<LiveFetchPayload, String> {
     if is_cancelled(cancel) {
         return Err("已取消".into());
     }
@@ -333,16 +784,25 @@ fn fetch_live_rest(
         return Err("东方财富股票列表页数异常".into());
     }
     let mut map = HashMap::with_capacity((total as usize).max(first.len()));
+    let mut metrics_map = HashMap::with_capacity((total as usize).max(first.len()));
+    let mut max_ts: Option<f64> = None;
     for item in &first {
         if let Some(quote) = quote_from_clist(item) {
+            let m = QuoteMetrics::from_eastmoney(item);
+            if let Some(ts) = m.quote_ts.filter(|v| v.is_finite() && *v > 0.0) {
+                max_ts = Some(max_ts.map_or(ts, |cur| cur.max(ts)));
+            }
+            metrics_map.insert(quote.code.clone(), m);
             map.insert(quote.code.clone(), quote);
         }
     }
     if pages > 1 {
         let queue = Mutex::new((2..=pages).rev().map(|page| page as u32).collect::<Vec<_>>());
-        let extra = Mutex::new(Vec::<Vec<DailyQuote>>::with_capacity(pages as usize));
+        let extra = Mutex::new(Vec::<Vec<(DailyQuote, QuoteMetrics)>>::with_capacity(
+            pages as usize,
+        ));
         let failed_pages = Mutex::new(Vec::<(u32, String)>::new());
-        let consecutive_failures = std::sync::atomic::AtomicUsize::new(0);
+        let consecutive_failures = AtomicUsize::new(0);
         // 限制并发在 4 路以内，降低限流风险；单页失败不直接熔断全队列。
         let workers = 4.min(pages as usize);
         std::thread::scope(|scope| {
@@ -388,7 +848,11 @@ fn fetch_live_rest(
         }
         if let Ok(mut guard) = extra.lock() {
             for page_quotes in guard.drain(..) {
-                for quote in page_quotes {
+                for (quote, m) in page_quotes {
+                    if let Some(ts) = m.quote_ts.filter(|v| v.is_finite() && *v > 0.0) {
+                        max_ts = Some(max_ts.map_or(ts, |cur| cur.max(ts)));
+                    }
+                    metrics_map.insert(quote.code.clone(), m);
                     map.insert(quote.code.clone(), quote);
                 }
             }
@@ -405,7 +869,11 @@ fn fetch_live_rest(
                 std::thread::sleep(Duration::from_millis(400));
                 match fetch_clist_page_resilient(page, cancel) {
                     Ok(parsed) => {
-                        for quote in parsed {
+                        for (quote, m) in parsed {
+                            if let Some(ts) = m.quote_ts.filter(|v| v.is_finite() && *v > 0.0) {
+                                max_ts = Some(max_ts.map_or(ts, |cur| cur.max(ts)));
+                            }
+                            metrics_map.insert(quote.code.clone(), m);
                             map.insert(quote.code.clone(), quote);
                         }
                     }
@@ -448,7 +916,7 @@ fn fetch_live_rest(
             assembled.rows.len()
         ));
     }
-    Ok(assembled)
+    Ok((assembled, metrics_map, max_ts))
 }
 
 fn fetch_historical(
@@ -465,6 +933,7 @@ fn fetch_historical(
                 "RPT_VALUEANALYSIS_DET",
                 "SECURITY_CODE,SECURITY_NAME_ABBR,BOARD_NAME,TRADE_DATE,CLOSE_PRICE,CHANGE_RATE,PE_TTM",
                 date,
+                VALUATION_PAGE_SIZE,
                 cancel,
             )
         });
@@ -473,6 +942,7 @@ fn fetch_historical(
                 "RPT_DMSK_TS_STOCKNEW",
                 "SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_DATE,CLOSE_PRICE,CHANGE_RATE,TURNOVERRATE,PE_DYNAMIC",
                 date,
+                FLOW_PAGE_SIZE,
                 cancel,
             )
         });
@@ -802,12 +1272,13 @@ fn fetch_datacenter(
     report: &str,
     columns: &str,
     date: &str,
+    page_size: u32,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<Value>, String> {
     if is_cancelled(cancel) {
         return Err("已取消".into());
     }
-    let mut payload = fetch_datacenter_page(report, columns, date, 1, cancel)?;
+    let mut payload = fetch_datacenter_page(report, columns, date, 1, page_size, cancel)?;
     if is_explicit_empty(&payload) {
         return Ok(Vec::new());
     }
@@ -850,7 +1321,7 @@ fn fetch_datacenter(
                 let Some(page) = page else {
                     break;
                 };
-                match fetch_datacenter_page(report, columns, date, page, cancel) {
+                match fetch_datacenter_page(report, columns, date, page, page_size, cancel) {
                     Ok(mut payload) => match take_datacenter_rows(&mut payload) {
                         Some(data) if !data.is_empty() => {
                             if let Ok(mut guard) = extra.lock() {
@@ -916,6 +1387,7 @@ fn fetch_datacenter_page(
     columns: &str,
     date: &str,
     page: u32,
+    page_size: u32,
     cancel: Option<&AtomicBool>,
 ) -> Result<Value, String> {
     let query = [
@@ -923,7 +1395,7 @@ fn fetch_datacenter_page(
         ("columns", columns.to_string()),
         ("filter", format!("(TRADE_DATE='{date}')")),
         ("pageNumber", page.to_string()),
-        ("pageSize", DATACENTER_PAGE_SIZE.to_string()),
+        ("pageSize", page_size.to_string()),
         ("sortTypes", "1".into()),
         ("sortColumns", "SECURITY_CODE".into()),
         ("source", "WEB".into()),
@@ -1473,5 +1945,28 @@ mod tests {
         assert_eq!(parsed.page_count, 5);
         assert_eq!(parsed.raw_count, 2);
         assert!(parsed.rows.is_empty());
+    }
+
+    #[test]
+    fn post_close_detection_respects_date_1505_wall_and_1500_quote_boundaries() {
+        let tz = shanghai_offset();
+        let mk = |y, m, d, h, min| tz.with_ymd_and_hms(y, m, d, h, min, 0).single().unwrap();
+
+        // 1. 节假日/次日（2027-01-01 看 2026-12-31）：必然已盘后定稿
+        let ts_close = mk(2026, 12, 31, 15, 34).timestamp() as f64;
+        assert!(is_post_close_at("2026-12-31", ts_close, mk(2027, 1, 1, 10, 0)));
+
+        // 2. 同日盘中 14:58：未定稿
+        let ts_intra = mk(2026, 12, 31, 14, 58).timestamp() as f64;
+        assert!(!is_post_close_at("2026-12-31", ts_intra, mk(2026, 12, 31, 14, 59)));
+
+        // 3. 同日 15:02（刚收盘未到 15:05 缓冲）：暂不定稿
+        assert!(!is_post_close_at("2026-12-31", mk(2026, 12, 31, 15, 0).timestamp() as f64, mk(2026, 12, 31, 15, 2)));
+
+        // 4. 同日 15:06 但行情时间戳仍停在 14:59（延迟源尚未结清）：暂不定稿
+        assert!(!is_post_close_at("2026-12-31", ts_intra, mk(2026, 12, 31, 15, 6)));
+
+        // 5. 同日 15:06 且行情时间戳 ≥ 15:00：正式盘后定稿
+        assert!(is_post_close_at("2026-12-31", mk(2026, 12, 31, 15, 0).timestamp() as f64, mk(2026, 12, 31, 15, 6)));
     }
 }

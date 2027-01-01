@@ -1,8 +1,8 @@
 //! 东方财富涨停池：按连板数构成涨停天梯。
 
-use crate::format::{format_fund_amount, json_to_optional_float, shanghai_today};
-#[cfg(test)]
-use crate::format::{format_price, format_signed_percent};
+use crate::format::{
+    format_fund_amount, format_price, format_signed_percent, json_to_optional_float, shanghai_today,
+};
 use crate::http::{self, USER_AGENT};
 use crate::types::StockRow;
 use chrono::{Datelike, Days, Weekday};
@@ -74,7 +74,6 @@ fn zttj_text(value: &Value) -> String {
     }
 }
 
-#[cfg(test)]
 pub fn row_from_pool_item(item: &Value, index: usize) -> Option<StockRow> {
     let code = item.get("c").and_then(Value::as_str)?.trim().to_string();
     if code.is_empty() {
@@ -161,6 +160,54 @@ pub(crate) fn fetch_pool(date: &str, cancel: Option<&AtomicBool>) -> Result<Vec<
         }
     }
     Ok(all)
+}
+
+/// 轻量拉取指定交易日（`YYYY-MM-DD`）东方财富涨停池并转为 `StockRow`（单次请求，免扫描全市场 5400 股）。
+pub(crate) fn fetch_pool_rows(
+    target_date: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<StockRow>, String> {
+    let stamp: String = target_date
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    if stamp.len() != 8 {
+        return Err("涨停池目标交易日格式无效".into());
+    }
+    let pool = fetch_pool(&stamp, cancel)?;
+    if pool.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rows: Vec<StockRow> = pool
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| row_from_pool_item(item, idx + 1))
+        .collect();
+    rows.sort_by(|a, b| {
+        let la = a
+            .get("连板天数")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(1);
+        let lb = b
+            .get("连板天数")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(1);
+        let fa = a.get("首次封板").map(String::as_str).unwrap_or("99:99:99");
+        let fb = b.get("首次封板").map(String::as_str).unwrap_or("99:99:99");
+        lb.cmp(&la)
+            .then_with(|| fa.cmp(fb))
+            .then_with(|| {
+                a.get("股票代码")
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .cmp(b.get("股票代码").map(String::as_str).unwrap_or(""))
+            })
+    });
+    for (idx, row) in rows.iter_mut().enumerate() {
+        row.insert("序号".into(), (idx + 1).to_string());
+    }
+    Ok(rows)
 }
 
 /// 将东方财富涨停池的封板元信息叠加到本机行情库计算出的涨停天梯上（不覆盖已算出的连板天数）。

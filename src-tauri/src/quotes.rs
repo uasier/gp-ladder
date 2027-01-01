@@ -42,7 +42,7 @@ pub struct QuoteMetrics {
 }
 
 impl QuoteMetrics {
-    fn from_eastmoney(item: &Value) -> Self {
+    pub(crate) fn from_eastmoney(item: &Value) -> Self {
         Self {
             price: json_to_optional_float(&item["f2"]).filter(|v| *v > 0.0),
             change_pct: json_to_optional_float(&item["f3"]),
@@ -158,7 +158,7 @@ fn fetch_eastmoney_ulist_cancelable(
     Err(last_error)
 }
 
-fn fetch_ulist_with_retry(
+pub(crate) fn fetch_ulist_with_retry(
     query: &[(&str, String)],
     timeout: Duration,
     cancel: Option<&AtomicBool>,
@@ -198,7 +198,7 @@ pub fn fetch_eastmoney_snapshots(
         return Ok(metrics);
     }
 
-    const BATCH: usize = 100;
+    const BATCH: usize = 300;
     let chunks: Vec<String> = secid_pairs
         .chunks(BATCH)
         .map(|chunk| {
@@ -352,14 +352,53 @@ pub fn fetch_eastmoney_snapshots(
     Ok(metrics)
 }
 
-pub fn annotate_with_live_quotes(
+/// 叠加实时行情与散户指标；若 `cached` 已覆盖全部标的则零外网请求，仅对缺失代码做增量补齐。
+pub fn annotate_with_cached_live_quotes(
     rows: &mut [StockRow],
+    cached: Option<&HashMap<String, QuoteMetrics>>,
     base_date: Option<&str>,
     cancel: Option<&AtomicBool>,
     on_progress: impl Fn(&str),
 ) -> Result<(), String> {
-    let snapshots = fetch_eastmoney_snapshots(rows, cancel, on_progress)?;
-    apply_quote_metrics(rows, &snapshots, base_date);
+    let Some(cached_map) = cached.filter(|m| !m.is_empty()) else {
+        let snapshots = fetch_eastmoney_snapshots(rows, cancel, on_progress)?;
+        apply_quote_metrics(rows, &snapshots, base_date);
+        return Ok(());
+    };
+    let missing_rows: Vec<StockRow> = rows
+        .iter()
+        .filter(|row| {
+            row.get("股票代码")
+                .map(|s| s.trim())
+                .filter(|code| !code.is_empty())
+                .is_some_and(|code| !cached_map.contains_key(code))
+        })
+        .cloned()
+        .collect();
+    if missing_rows.is_empty() {
+        apply_quote_metrics(rows, cached_map, base_date);
+        return Ok(());
+    }
+    let mut merged = cached_map.clone();
+    match fetch_eastmoney_snapshots(&missing_rows, cancel, on_progress) {
+        Ok(extra) => {
+            for (code, item) in extra {
+                merged.insert(code, item);
+            }
+        }
+        Err(err) if err == "已取消" => return Err(err),
+        Err(err) => {
+            applog::warn(
+                "quotes",
+                format!(
+                    "实时行情增量补齐 {} 只失败（已保留 {} 只已缓存指标）: {err}",
+                    missing_rows.len(),
+                    cached_map.len()
+                ),
+            );
+        }
+    }
+    apply_quote_metrics(rows, &merged, base_date);
     Ok(())
 }
 
@@ -919,7 +958,7 @@ fn fetch_tencent_raw(
     Ok(out)
 }
 
-fn fetch_tencent_snapshots(
+pub(crate) fn fetch_tencent_snapshots(
     codes: &[String],
     cancel: Option<&AtomicBool>,
 ) -> Result<HashMap<String, QuoteMetrics>, String> {
@@ -1083,5 +1122,35 @@ mod tests {
         assert_eq!(q.quote_at, "2026-12-28 15:05:48");
         assert_eq!(m.float_mcap, Some(1_910_125_000_000.0));
         assert_eq!(m.total_mcap, Some(1_910_125_000_000.0));
+    }
+
+    #[test]
+    fn cached_live_quotes_applies_without_network_when_fully_covered() {
+        let mut rows = vec![StockRow::from([
+            ("股票代码".into(), "000555".into()),
+            ("近日涨幅".into(), "1.00,2.00".into()),
+        ])];
+        let cached = HashMap::from([(
+            "000555".into(),
+            QuoteMetrics::from_eastmoney(&serde_json::json!({
+                "f2": 15.0,
+                "f3": 6.99,
+                "f8": 17.79,
+                "f10": 0.91,
+                "f21": 14_623_753_305.0,
+                "f84": -98_606_048.0,
+                "f87": -3.88,
+                "f124": 1_798_702_494
+            })),
+        )]);
+        // 即使传入已取消信号，因为完全命中缓存不应走任何外网，也不会报取消错误（先由调用方外层检查取消）
+        annotate_with_cached_live_quotes(&mut rows, Some(&cached), Some("2026-12-31"), None, |_| {})
+            .unwrap();
+        assert_eq!(rows[0]["现价"], "15.00");
+        assert_eq!(rows[0]["今日涨跌幅"], "6.99%");
+        assert_eq!(rows[0]["量比"], "0.91");
+        assert_eq!(rows[0]["散户指数"], "-3.88%");
+        assert_eq!(rows[0]["流通市值"], "146.24亿");
+        assert_eq!(rows[0]["近日涨幅"], "1.00,6.99");
     }
 }

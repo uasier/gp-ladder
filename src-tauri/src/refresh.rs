@@ -383,7 +383,7 @@ fn run_refresh(
         }
     };
 
-    let result = pipeline::run_refresh(&settings, board, &cancel, |msg| {
+    let result = pipeline::run_refresh_with_meta(&settings, board, &cancel, |msg| {
         if !cancel.load(Ordering::SeqCst) {
             emit_event("running", msg, None);
         }
@@ -396,16 +396,31 @@ fn run_refresh(
         return;
     }
     match result {
-        Ok(snap) => {
-            let progress = if board == BoardKind::Lxsz {
+        Ok(outcome) => {
+            let snap = outcome.snapshot;
+            let progress = if outcome.reused_post_close {
+                let d = outcome.market_date.as_deref().unwrap_or("最新");
+                format!("已是 {d} 最新收盘数据（{} 只 · 跳过重复拉取）", snap.count)
+            } else if board == BoardKind::Lxsz {
                 let rising = snap
                     .rows
                     .iter()
                     .filter(|r| r.get("连涨天数").is_some_and(|v| v != "0" && !v.is_empty()))
                     .count();
+                let suffix = if outcome.deferred_history_days > 0 {
+                    format!(" · 另有 {} 天老历史将盘后渐进补齐", outcome.deferred_history_days)
+                } else {
+                    String::new()
+                };
                 match &snap.updated_at {
-                    Some(ts) => format!("已更新全市场 {} 只（连涨 {} 只） · {ts}", snap.count, rising),
-                    None => format!("已更新全市场 {} 只（连涨 {} 只）", snap.count, rising),
+                    Some(ts) => format!(
+                        "已增量更新全市场 {} 只（连涨 {} 只{suffix}） · {ts}",
+                        snap.count, rising
+                    ),
+                    None => format!(
+                        "已增量更新全市场 {} 只（连涨 {} 只{suffix}）",
+                        snap.count, rising
+                    ),
                 }
             } else {
                 match &snap.updated_at {

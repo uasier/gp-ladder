@@ -1,8 +1,9 @@
 //! 补充平均涨幅/换手，并叠加当日行情。
 
 use crate::format::to_optional_float;
-use crate::quotes;
+use crate::quotes::{self, QuoteMetrics};
 use crate::types::StockRow;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub fn annotate_with_averages(rows: &mut [StockRow]) {
@@ -31,8 +32,10 @@ pub fn annotate_with_averages(rows: &mut [StockRow]) {
     }
 }
 
-pub fn enrich_output_rows(
+/// 补充均涨/均换手并叠加实时扩展指标；若单通道拉取已带回 `cached_quotes`，零重复外网请求。
+pub fn enrich_output_rows_with_cached_quotes(
     mut rows: Vec<StockRow>,
+    cached_quotes: Option<&HashMap<String, QuoteMetrics>>,
     base_date: Option<&str>,
     cancel: Option<&AtomicBool>,
     on_progress: impl Fn(&str),
@@ -45,7 +48,7 @@ pub fn enrich_output_rows(
     if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
         return Err("已取消".into());
     }
-    quotes::annotate_with_live_quotes(&mut rows, base_date, cancel, on_progress)?;
+    quotes::annotate_with_cached_live_quotes(&mut rows, cached_quotes, base_date, cancel, on_progress)?;
     Ok(rows)
 }
 

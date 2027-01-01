@@ -379,10 +379,10 @@ export function SettingsModal({
         {tab === "crawl" ? (
           <div id="settings-panel-crawl" role="tabpanel" aria-labelledby="settings-tab-crawl" className="settings-pane">
             <p className="muted tip">
-              连涨天梯和涨停连板都从本机行情库计算。刷新时补齐最近交易日，并叠加东方财富实时行情。昨日涨停仍从东方财富获取。
+              采用智能增量同步：盘中仅刷新当日实时单通道（免重复拉历史与二次请求），盘后自动收盘定稿，休市/节假日直接零重复复用；涨停榜支持轻量直拉，无需扫描全市场。
             </p>
             <label className="field">
-              <span>每次最多补齐交易日（0 为自动补齐最近约 30 个交易日）</span>
+              <span>单次历史补齐上限（0 为智能增量：冷启动补 20 日，盘中仅更当日，盘后每次渐进补齐 6 日至 90 日）</span>
               <input
                 type="number"
                 min={0}

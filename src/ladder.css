@@ -1585,12 +1585,21 @@ table.modern-table td {
   }
   .top-nav {
     gap: 6px;
+    padding: 6px 10px;
   }
   .nav-actions {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
     max-width: 100%;
-    justify-content: flex-end;
-    row-gap: 6px;
+    justify-content: flex-start;
+    gap: 5px;
+  }
+  .nav-actions::-webkit-scrollbar {
+    display: none;
+  }
+  .top-search-wrap {
+    height: 30px;
   }
   .board-tabs button {
     padding: 0 8px;
@@ -1600,11 +1609,49 @@ table.modern-table td {
     display: none;
   }
   .stage-subbar {
-    flex-wrap: wrap;
-    padding: 6px 10px;
+    flex-wrap: nowrap;
+    padding: 5px 10px;
+    gap: 6px;
+    min-height: 34px;
+  }
+  .stage-subbar-left {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    gap: 6px;
+  }
+  .stage-subbar-left::-webkit-scrollbar {
+    display: none;
+  }
+  .active-filter-pills {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+  .stage-subbar-right {
+    gap: 5px;
+  }
+  .terminal-select {
+    max-width: 108px;
+    font-size: 11px;
+    padding: 0 5px;
+  }
+  .workspace-main {
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
   }
   .stage-scroll {
+    flex: 1 0 auto;
+    overflow: visible;
     padding: 10px 10px 32px;
+    scrollbar-gutter: auto;
+  }
+  .table-wrap {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
   }
   .modern-cards-grid {
     grid-template-columns: 1fr;
@@ -1612,14 +1659,58 @@ table.modern-table td {
 }
 
 html.is-mobile .top-nav {
-  padding: 8px 10px;
+  padding: 6px 10px;
+  gap: 6px;
+}
+
+html.is-mobile .top-search-wrap {
+  height: 32px;
 }
 
 html.is-mobile .nav-actions {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   max-width: 100%;
-  justify-content: flex-end;
-  row-gap: 6px;
+  justify-content: flex-start;
+  gap: 5px;
+}
+
+html.is-mobile .nav-actions::-webkit-scrollbar {
+  display: none;
+}
+
+html.is-mobile .workspace-main {
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+html.is-mobile .stage-subbar {
+  flex-wrap: nowrap;
+}
+
+html.is-mobile .stage-subbar-left {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+html.is-mobile .stage-subbar-left::-webkit-scrollbar {
+  display: none;
+}
+
+html.is-mobile .active-filter-pills {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+html.is-mobile .table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 html.is-mobile .board-tabs button,
@@ -1627,7 +1718,7 @@ html.is-mobile .nav-tool-btn,
 html.is-mobile .nav-icon-btn,
 html.is-mobile .refresh-btn,
 html.is-mobile .sidebar-toggle-btn {
-  min-height: 36px;
+  min-height: 32px;
 }
 
 html.is-mobile .watch-star,
@@ -1647,5 +1738,8 @@ html.is-mobile .ws-rail-row {
 }
 
 html.is-mobile .stage-scroll {
+  flex: 1 0 auto;
+  overflow: visible;
+  scrollbar-gutter: auto;
   padding-bottom: calc(28px + env(safe-area-inset-bottom));
 }

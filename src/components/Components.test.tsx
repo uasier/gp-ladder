@@ -527,10 +527,17 @@ describe("Strategy board switcher & StockChipCard integration", () => {
       </>,
     )
 
-    // 分组策略切换：含「筹码轻·蓄势突破」「昨涨今红·竞价接力」「早盘强封·干净首板」「稳健小阳·主力吸筹」
+    // 分组策略切换：默认折叠详细规则不挤占移动端视口，点击「规则」按需展开
     expect(screen.getByText("筹码与趋势")).toBeTruthy()
     expect(screen.getByText("短线接力")).toBeTruthy()
     expect(screen.getByText("资金低吸")).toBeTruthy()
+    expect(screen.queryByLabelText("当前策略规则明细")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: /规则 \(5\)/ }))
+    expect(screen.getByLabelText("当前策略规则明细")).toBeTruthy()
+    expect(screen.getByText(/获利盘 ≥ 85%/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /规则 \(5\)/ }))
+    expect(screen.queryByLabelText("当前策略规则明细")).toBeNull()
+
     expect(screen.getByRole("tab", { name: /筹码轻·蓄势突破/ })).toBeTruthy()
     fireEvent.click(screen.getByRole("tab", { name: /昨涨今红·竞价接力/ }))
     expect(onSelectStrategy).toHaveBeenCalledWith("jjzt-open-red")
@@ -544,7 +551,7 @@ describe("Strategy board switcher & StockChipCard integration", () => {
     // 详情页融合的筹码结构与蓄势诊断卡
     await waitFor(() => {
       expect(screen.getByText("筹码结构与蓄势诊断")).toBeTruthy()
-      expect(screen.getByText(/获利盘/)).toBeTruthy()
+      expect(screen.getByText(/^获利盘\s+\d+\.\d+%$/)).toBeTruthy()
     })
     expect(screen.getByText("上方无套牢")).toBeTruthy()
     expect(screen.getByText("单峰锁定")).toBeTruthy()

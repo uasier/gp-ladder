@@ -1,9 +1,10 @@
 //! 本地日行情库。连涨天梯和涨停连板都从这里的收盘价计算。
 
 use crate::board::BoardKind;
-use crate::daily_quotes::{self, DailyQuote, DailyQuotes};
+use crate::daily_quotes::{self, DailyQuote, DailyQuotes, MarketClock};
 use crate::format::{format_price, format_signed_percent, shanghai_today, to_optional_float};
 use crate::market_sqlite;
+use crate::quotes::QuoteMetrics;
 use crate::snapshot;
 use crate::stock_character::StockKlineView;
 use crate::types::{Snapshot, StockRow};
@@ -15,10 +16,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration as StdDuration;
 
 const LOOKBACK_CALENDAR_DAYS: i64 = 90;
 const RETENTION_CALENDAR_DAYS: i64 = 180;
+#[cfg(test)]
 const REFRESH_RECENT: usize = 2;
+const COLD_START_MIN_DAYS: usize = 20;
+const RECENT_PRIORITY_DAYS: usize = 5;
+const PROGRESSIVE_BACKFILL_BATCH: usize = 6;
 const MAX_DAY_CACHE: usize = 132;
 const MAX_STRATEGY_TRADING_DAYS: usize = 125;
 pub(crate) const MAX_RECENT_DAILY_PCTS: usize = 15;
@@ -391,16 +397,74 @@ pub fn db_dir_near(cache_file: &Path) -> PathBuf {
         .join("market-db")
 }
 
-pub fn build_ladder(
+pub(crate) struct BuildMarketResult {
+    pub rows: Vec<StockRow>,
+    pub latest_date: String,
+    pub live_metrics: Option<Arc<HashMap<String, QuoteMetrics>>>,
+    pub deferred_history_days: usize,
+}
+
+struct PreparedMarket {
+    days: Vec<Arc<DayFile>>,
+    latest_date: String,
+    live_metrics: Option<Arc<HashMap<String, QuoteMetrics>>>,
+    deferred_history_days: usize,
+}
+
+/// 检查本地行情库是否已将 `date` 存为盘后终态收盘（无需再次全市场拉取）。
+pub(crate) fn has_finalized_day(dir: &Path, date: &str) -> bool {
+    let sources = market_sqlite::stored_day_sources(dir);
+    sources
+        .get(date)
+        .is_some_and(|src| is_final_historical_source(src))
+}
+
+/// 统计本地行情库中在 `clock_date` 之前是否仍有待补齐的缺口（用于决定盘后是否可直接跳过全市场重建）。
+pub(crate) fn pending_history_gap_count(dir: &Path, clock_date: &str, max_dates: u32) -> usize {
+    let effective_today = NaiveDate::parse_from_str(clock_date, "%Y-%m-%d")
+        .ok()
+        .map(|d| d.min(shanghai_today()))
+        .unwrap_or_else(shanghai_today);
+    let candidates = lookback_dates(effective_today);
+    let holidays = load_holidays(dir);
+    let day_sources = market_sqlite::stored_day_sources(dir);
+    let finalized_stored: HashSet<String> = day_sources
+        .iter()
+        .filter(|(_, src)| is_final_historical_source(src.as_str()))
+        .map(|(date, _)| date.clone())
+        .collect();
+    let plan = select_incremental_plan(
+        &candidates,
+        Some(clock_date),
+        true,
+        &finalized_stored,
+        &holidays,
+        day_sources.len(),
+        max_dates,
+    );
+    usize::from(plan.fetch_live) + plan.history_dates.len()
+}
+
+pub(crate) fn build_ladder_incremental(
     dir: &Path,
     max_dates: u32,
+    clock_hint: Option<MarketClock>,
     cancel: &AtomicBool,
     on_progress: impl Fn(&str) + Sync,
-) -> Result<(Vec<StockRow>, String), String> {
-    let days = prepare_days(dir, max_dates, cancel, &on_progress)?;
-    on_progress(&format!("正在根据 {} 个交易日计算全市场连涨与趋势", days.len()));
-    let latest_date = days.last().map(|d| d.date.clone()).unwrap_or_default();
-    let rows = ladder_from_days(&days);
+) -> Result<BuildMarketResult, String> {
+    let prepared = prepare_days_incremental(
+        dir,
+        max_dates,
+        clock_hint,
+        StdDuration::ZERO,
+        cancel,
+        &on_progress,
+    )?;
+    on_progress(&format!(
+        "正在根据 {} 个交易日计算全市场连涨与策略指标",
+        prepared.days.len()
+    ));
+    let rows = ladder_from_days(&prepared.days);
     if rows.is_empty() {
         return Err("本地行情里暂无可用股票数据".into());
     }
@@ -409,31 +473,179 @@ pub fn build_ladder(
         .filter(|row| row.get("连涨天数").is_some_and(|v| v != "0" && !v.is_empty()))
         .count();
     on_progress(&format!("全市场 {} 只（连涨 {} 只）", rows.len(), rising));
-    Ok((rows, latest_date))
+    Ok(BuildMarketResult {
+        rows,
+        latest_date: prepared.latest_date,
+        live_metrics: prepared.live_metrics,
+        deferred_history_days: prepared.deferred_history_days,
+    })
 }
 
-pub fn build_limit_up(
+pub(crate) fn build_limit_up_incremental(
     dir: &Path,
     max_dates: u32,
+    clock_hint: Option<MarketClock>,
     cancel: &AtomicBool,
     on_progress: impl Fn(&str) + Sync,
-) -> Result<(Vec<StockRow>, String), String> {
-    let days = prepare_days(dir, max_dates, cancel, &on_progress)?;
-    on_progress(&format!("正在根据 {} 个交易日计算涨停连板", days.len()));
-    let latest_date = days
-        .last()
-        .map(|d| d.date.clone())
-        .unwrap_or_default();
-    let rows = limit_up_from_days(&days);
+) -> Result<BuildMarketResult, String> {
+    let prepared = prepare_days_incremental(
+        dir,
+        max_dates,
+        clock_hint,
+        StdDuration::from_secs(15),
+        cancel,
+        &on_progress,
+    )?;
+    on_progress(&format!(
+        "正在根据 {} 个交易日计算涨停连板",
+        prepared.days.len()
+    ));
+    let rows = limit_up_from_days(&prepared.days);
     if rows.is_empty() {
         return Err("本地行情里暂无涨停股票".into());
     }
     on_progress(&format!("涨停 {} 只", rows.len()));
-    Ok((rows, latest_date))
+    Ok(BuildMarketResult {
+        rows,
+        latest_date: prepared.latest_date,
+        live_metrics: prepared.live_metrics,
+        deferred_history_days: prepared.deferred_history_days,
+    })
+}
+
+/// 涨停轻量化路径专用：仅通过 SQLite `(code, trade_date)` 索引读取约几十只涨停股的本地历史（< 2ms），
+/// 为东方财富涨停池直出记录补全 `近日涨幅`、连续涨跌幅、累计换手率与本机连板校准，彻底免去扫描全市场 5400 只。
+pub(crate) fn enrich_zt_rows_from_local(dir: &Path, rows: &mut [StockRow], target_date: &str) {
+    if rows.is_empty() || !dir.is_dir() || !is_iso_date(target_date) {
+        return;
+    }
+    let mut codes: Vec<String> = rows
+        .iter()
+        .filter_map(|row| row.get("股票代码").map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .collect();
+    codes.sort();
+    codes.dedup();
+    if codes.is_empty() {
+        return;
+    }
+    let code_refs: Vec<&str> = codes.iter().map(String::as_str).collect();
+    let min_date = NaiveDate::parse_from_str(target_date, "%Y-%m-%d")
+        .ok()
+        .map(|d| {
+            (d - Duration::days(LOOKBACK_CALENDAR_DAYS))
+                .format("%Y-%m-%d")
+                .to_string()
+        })
+        .unwrap_or_else(|| {
+            (shanghai_today() - Duration::days(LOOKBACK_CALENDAR_DAYS))
+                .format("%Y-%m-%d")
+                .to_string()
+        });
+    let Some((cal_from_db, hist_from_db)) =
+        market_sqlite::query_codes_history(dir, &code_refs, &min_date)
+    else {
+        return;
+    };
+    let mut calendar_set: BTreeSet<String> = cal_from_db
+        .into_iter()
+        .filter(|d| d.as_str() <= target_date)
+        .collect();
+    calendar_set.insert(target_date.to_string());
+    let calendar_owned: Vec<String> = calendar_set.into_iter().collect();
+    let calendar: Vec<&str> = calendar_owned.iter().map(String::as_str).collect();
+    let calendar_index = build_calendar_index(&calendar);
+
+    for row in rows.iter_mut() {
+        let code = row.get("股票代码").map(String::as_str).unwrap_or("").trim();
+        if code.is_empty() {
+            continue;
+        }
+        let price = row
+            .get("现价")
+            .or_else(|| row.get("收盘价(元)"))
+            .and_then(|v| to_optional_float(v))
+            .filter(|v| v.is_finite() && *v > 0.0);
+        let Some(close) = price else {
+            continue;
+        };
+        let today_pct = row
+            .get("今日涨跌幅")
+            .and_then(|v| to_optional_float(v))
+            .filter(|v| v.is_finite());
+        let today_turnover = row
+            .get("今日换手率")
+            .and_then(|v| to_optional_float(v))
+            .filter(|v| v.is_finite() && *v >= 0.0);
+        let live_bar = StoredBar {
+            code: code.to_string(),
+            name: row.get("股票简称").cloned().unwrap_or_default(),
+            industry: row.get("所属行业").cloned().unwrap_or_default(),
+            open: row.get("今开").and_then(|v| to_optional_float(v)),
+            close,
+            high: row.get("今高").and_then(|v| to_optional_float(v)),
+            low: row.get("今低").and_then(|v| to_optional_float(v)),
+            prev_close: today_pct
+                .filter(|p| *p > -99.0)
+                .map(|p| close / (1.0 + p / 100.0)),
+            volume: None,
+            change_pct: today_pct,
+            turnover: today_turnover,
+        };
+
+        let mut series: Vec<(String, StoredBar)> = hist_from_db
+            .get(code)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(d, _)| d.as_str() < target_date)
+            .collect();
+        series.push((target_date.to_string(), live_bar));
+        if !series.windows(2).all(|w| w[0].0 < w[1].0) {
+            series.sort_by(|a, b| a.0.cmp(&b.0));
+            series.dedup_by(|a, b| a.0 == b.0);
+        }
+        let bars: Vec<(&str, &StoredBar)> =
+            series.iter().map(|(d, b)| (d.as_str(), b)).collect();
+        let seq = recent_daily_pcts(&bars, &calendar, &calendar_index);
+        if !seq.is_empty() {
+            row.insert("近日涨幅".into(), seq);
+        }
+        let pool_lbc = row
+            .get("连板天数")
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(1)
+            .max(1);
+        let local_lbc = consecutive_limits(&bars, &calendar, &calendar_index);
+        let effective_lbc = pool_lbc.max(local_lbc).max(1);
+        row.insert("连板天数".into(), effective_lbc.to_string());
+        row.insert("连涨天数".into(), effective_lbc.to_string());
+        if effective_lbc > 1 && bars.len() >= effective_lbc {
+            let start = bars.len() - effective_lbc;
+            if let Some(cum_pct) = cumulative_pct_dated(&bars, start) {
+                row.insert("连续涨跌幅".into(), format_signed_percent(Some(cum_pct)));
+            }
+            if let Some(cum_turn) = sum_turnover_dated(&bars[start..]) {
+                row.insert("累计换手率".into(), format!("{cum_turn:.2}%"));
+            }
+        }
+        if row
+            .get("所属行业")
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+        {
+            if let Some(ind) = bars.iter().rev().find_map(|(_, b)| {
+                let s = b.industry.trim();
+                (!s.is_empty()).then(|| s.to_string())
+            }) {
+                row.insert("所属行业".into(), ind);
+            }
+        }
+    }
 }
 
 fn is_final_historical_source(source: &str) -> bool {
-    matches!(source, "eastmoney" | "eastmoney+szse")
+    matches!(source, "eastmoney" | "eastmoney+szse" | "eastmoney-close")
 }
 
 fn is_partial_source(source: &str) -> bool {
@@ -442,13 +654,17 @@ fn is_partial_source(source: &str) -> bool {
 
 /// 将新拉取的日行情与已落盘记录合并：
 /// 1. 禁止用残缺源（*-partial）覆盖已有完整日线；
-/// 2. 历史收盘源（eastmoney）升级旧日盘后快照（eastmoney-live）时，保留已有 prev_close；
-///    若收盘价一致（说明旧快照采自盘后），同时保留其 open/high/low/volume 避免压平离线 K 线。
+/// 2. 禁止用缺 OHLC 的历史估值源（eastmoney）降级覆盖已定稿的完整盘后日线（eastmoney-close）；
+/// 3. 历史收盘源升级旧日盘中快照（eastmoney-live）时，保留已有 prev_close；
+///    若收盘价一致，同时保留其 open/high/low/volume 避免压平离线 K 线。
 fn merge_with_existing_day(mut incoming: DayFile, existing: Option<DayFile>) -> Option<DayFile> {
     let Some(existing) = existing else {
         return Some(incoming);
     };
     if is_partial_source(&incoming.source) && !is_partial_source(&existing.source) {
+        return None;
+    }
+    if existing.source == "eastmoney-close" && incoming.source == "eastmoney" {
         return None;
     }
     if is_final_historical_source(&incoming.source) && !existing.rows.is_empty() {
@@ -483,46 +699,255 @@ fn merge_with_existing_day(mut incoming: DayFile, existing: Option<DayFile>) -> 
     Some(incoming)
 }
 
-fn prepare_days(
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SyncPlan {
+    fetch_live: bool,
+    history_dates: Vec<String>,
+    deferred_history: usize,
+}
+
+/// 智能增量同步规划：
+/// 1. 最新交易日已盘后定稿（eastmoney-close / eastmoney）时不再重复拉取；
+/// 2. 盘中（live_finalized = false）且本地已有 ≥20 日基线时，仅更新当日与最近 5 日内缺口，避免盘中阻塞拉老历史；
+/// 3. 冷启动（<20 日）先补至 20 日快速可用，后续盘后每次刷新渐进补齐 6 天直至覆盖 90 日；
+/// 4. 若用户在设置中显式填写 max_dates > 0，严格遵守其单次上限。
+fn select_incremental_plan(
+    candidates: &[String],
+    live_date: Option<&str>,
+    live_finalized: bool,
+    finalized_stored: &HashSet<String>,
+    holidays: &HashSet<String>,
+    existing_day_count: usize,
+    max_dates: u32,
+) -> SyncPlan {
+    let fetch_live = live_date.is_some_and(|ld| !finalized_stored.contains(ld));
+
+    let non_holiday_candidates: Vec<&String> = candidates
+        .iter()
+        .filter(|d| !holidays.contains(d.as_str()))
+        .collect();
+    let recent_window: HashSet<&str> = non_holiday_candidates
+        .iter()
+        .take(RECENT_PRIORITY_DAYS)
+        .map(|d| d.as_str())
+        .collect();
+
+    let missing_history: Vec<String> = non_holiday_candidates
+        .iter()
+        .filter(|d| Some(d.as_str()) != live_date && !finalized_stored.contains(d.as_str()))
+        .map(|d| (*d).clone())
+        .collect();
+
+    if missing_history.is_empty() {
+        return SyncPlan {
+            fetch_live,
+            history_dates: Vec::new(),
+            deferred_history: 0,
+        };
+    }
+
+    let take = if max_dates > 0 {
+        (max_dates as usize)
+            .saturating_sub(usize::from(fetch_live))
+            .min(missing_history.len())
+    } else {
+        let recent_missing = missing_history
+            .iter()
+            .filter(|d| recent_window.contains(d.as_str()))
+            .count();
+        if existing_day_count < COLD_START_MIN_DAYS {
+            let need_to_baseline = COLD_START_MIN_DAYS
+                .saturating_sub(existing_day_count)
+                .saturating_sub(usize::from(fetch_live));
+            need_to_baseline
+                .max(recent_missing)
+                .min(missing_history.len())
+        } else if !live_finalized && live_date.is_some() {
+            // 盘中已有 20 日基线：只补最近 5 日内缺口，老历史推迟到盘后渐进补齐
+            recent_missing.min(missing_history.len())
+        } else {
+            // 盘后/休市：优先补近期缺口，同时渐进补齐一批老历史（最多 6 天）
+            (recent_missing + PROGRESSIVE_BACKFILL_BATCH).min(missing_history.len())
+        }
+    };
+
+    let deferred_history = missing_history.len().saturating_sub(take);
+    let history_dates = missing_history.into_iter().take(take).collect();
+    SyncPlan {
+        fetch_live,
+        history_dates,
+        deferred_history,
+    }
+}
+
+fn prepare_days_incremental(
     dir: &Path,
     max_dates: u32,
+    clock_hint: Option<MarketClock>,
+    max_intraday_reuse: StdDuration,
     cancel: &AtomicBool,
     on_progress: impl Fn(&str) + Sync,
-) -> Result<Vec<Arc<DayFile>>, String> {
+) -> Result<PreparedMarket, String> {
     if cancel.load(Ordering::SeqCst) {
         return Err("已取消".into());
     }
     fs::create_dir_all(dir).map_err(|err| format!("无法创建行情库: {err}"))?;
     let today = shanghai_today();
-    let today_text = today.format("%Y-%m-%d").to_string();
-    let holiday_guard_cutoff = (today - Duration::days(2)).format("%Y-%m-%d").to_string();
-    let candidates = lookback_dates(today);
+    let clock = match clock_hint {
+        Some(c) => Some(c),
+        None => {
+            on_progress("正在探测最新市场交易日…");
+            match daily_quotes::probe_market_clock(Some(cancel)) {
+                Ok(c) => Some(c),
+                Err(err) if err == "已取消" => return Err(err),
+                Err(_) => None,
+            }
+        }
+    };
+    let effective_today = clock
+        .as_ref()
+        .and_then(|c| NaiveDate::parse_from_str(&c.date, "%Y-%m-%d").ok())
+        .map(|d| d.min(today))
+        .unwrap_or(today);
+    let holiday_guard_cutoff = (effective_today - Duration::days(2))
+        .format("%Y-%m-%d")
+        .to_string();
+    let candidates = lookback_dates(effective_today);
     let holidays = load_holidays(dir);
     let day_sources = market_sqlite::stored_day_sources(dir);
-    // 仅把真正完备的历史收盘日视作已落盘，确保盘中快照（eastmoney-live）或缺失字段的半成品（eastmoney-partial）会被自动补齐。
+    // 已定稿的盘后快照（eastmoney-close）和历史收盘（eastmoney / eastmoney+szse）均视为终态，不再重复拉取。
     let finalized_stored: HashSet<String> = day_sources
         .iter()
-        .filter(|(date, src)| {
-            date.as_str() < today_text.as_str() && is_final_historical_source(src.as_str())
-        })
+        .filter(|(_, src)| is_final_historical_source(src.as_str()))
         .map(|(date, _)| date.clone())
         .collect();
-    let plan = dates_to_sync(&candidates, &finalized_stored, &holidays, max_dates);
-    on_progress(&format!(
-        "行情库已有 {} 个交易日，本次补齐 {} 天",
-        day_sources.len(),
-        plan.len()
-    ));
 
-    let total = plan.len();
-    let mut last_error = None;
+    let live_date_str = clock.as_ref().map(|c| c.date.as_str());
+    let live_finalized = clock.as_ref().is_some_and(|c| c.finalized_close);
+    let plan = select_incremental_plan(
+        &candidates,
+        live_date_str,
+        live_finalized,
+        &finalized_stored,
+        &holidays,
+        day_sources.len(),
+        max_dates,
+    );
+
+    let total_steps = usize::from(plan.fetch_live) + plan.history_dates.len();
+    if total_steps == 0 {
+        on_progress(&format!(
+            "行情库已是 {} 最新收盘数据（共 {} 个交易日），跳过重复拉取",
+            live_date_str.unwrap_or("最新"),
+            day_sources.len()
+        ));
+    } else if plan.deferred_history > 0 {
+        on_progress(&format!(
+            "行情库已有 {} 日，本次增量更新 {} 天（其余 {} 天历史将按需渐进补齐）",
+            day_sources.len(),
+            total_steps,
+            plan.deferred_history
+        ));
+    } else {
+        on_progress(&format!(
+            "行情库已有 {} 个交易日，本次增量补齐 {} 天",
+            day_sources.len(),
+            total_steps
+        ));
+    }
+
+    let mut last_error: Option<String> = None;
+    let mut live_metrics: Option<Arc<HashMap<String, QuoteMetrics>>> = None;
     let report = Mutex::new(&on_progress);
     let emit_progress = |msg: &str| {
         if let Ok(cb) = report.lock() {
             cb(msg);
         }
     };
-    let fetch_one = |date: &str| -> Result<(), String> {
+
+    // 1. 仅当最新交易日尚未盘后定稿时，走单通道实时快照（400 只/批 ≈ 14 请求，同时带回全部实时扩展指标）
+    if plan.fetch_live {
+        if let Some(ref clk) = clock {
+            if cancel.load(Ordering::SeqCst) {
+                return Err("已取消".into());
+            }
+            let mut known_codes = market_sqlite::latest_universe_codes(dir);
+            // 每个新交易日首次拉取时顺带用 2 页极轻量代码表并集刷新一次股票池，确保新上市个股永不遗漏。
+            if !day_sources.contains_key(&clk.date) && known_codes.len() >= 3_000 {
+                if let Ok(fresh_codes) =
+                    daily_quotes::discover_universe_codes_via_valuation(&clk.date, Some(cancel))
+                {
+                    known_codes.extend(fresh_codes);
+                    known_codes.sort();
+                    known_codes.dedup();
+                }
+            }
+            match daily_quotes::fetch_live_market_bundle(
+                &known_codes,
+                clk,
+                max_intraday_reuse,
+                Some(cancel),
+                emit_progress,
+            ) {
+                Ok(bundle) => {
+                    if !bundle.quotes.rows.is_empty() {
+                        let incoming = day_from_quotes(&bundle.quotes);
+                        let existing = if day_sources.contains_key(&clk.date) {
+                            market_sqlite::load_days_batch(dir, std::slice::from_ref(&clk.date))
+                                .into_iter()
+                                .next()
+                        } else {
+                            None
+                        };
+                        if let Some(merged) = merge_with_existing_day(incoming, existing) {
+                            save_day(dir, &merged)?;
+                        }
+                    }
+                    live_metrics = Some(bundle.metrics);
+                }
+                Err(err) if err == "已取消" => return Err(err),
+                Err(err) => {
+                    emit_progress(&format!("实时单通道暂不可用，回退补齐 {}…", clk.date));
+                    match daily_quotes::fetch_daily_closes_cancelable(&clk.date, Some(cancel)) {
+                        Ok(quotes) if !quotes.rows.is_empty() => {
+                            let incoming = day_from_quotes(&quotes);
+                            let existing = if day_sources.contains_key(&clk.date) {
+                                market_sqlite::load_days_batch(dir, std::slice::from_ref(&clk.date))
+                                    .into_iter()
+                                    .next()
+                            } else {
+                                None
+                            };
+                            if let Some(merged) = merge_with_existing_day(incoming, existing) {
+                                save_day(dir, &merged)?;
+                            }
+                            if let Some(cached) = daily_quotes::cached_live_bundle(
+                                &clk.date,
+                                StdDuration::from_secs(60),
+                            ) {
+                                live_metrics = Some(cached.metrics);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) if e == "已取消" => return Err(e),
+                        Err(e) => {
+                            emit_progress(&format!("{} 行情未更新: {e}", clk.date));
+                            last_error = Some(format!("{err}；{e}"));
+                        }
+                    }
+                }
+            }
+        }
+    } else if let Some(ref clk) = clock {
+        if let Some(cached) =
+            daily_quotes::cached_live_bundle(&clk.date, StdDuration::from_secs(18 * 3600))
+        {
+            live_metrics = Some(cached.metrics);
+        }
+    }
+
+    // 2. 增量并发补齐缺失的历史交易日
+    let fetch_history_one = |date: &str| -> Result<(), String> {
         match daily_quotes::fetch_daily_closes_cancelable(date, Some(cancel)) {
             Ok(quotes) => {
                 if !quotes.rows.is_empty() {
@@ -541,7 +966,6 @@ fn prepare_days(
                 Ok(())
             }
             Err(err) if err == "已取消" => Err(err),
-            // 避免把已有日内行情的交易日，或最近 2 天内尚未清算完毕的日期永久拉黑为休市日。
             Err(err)
                 if is_closed_day(&err)
                     && date < holiday_guard_cutoff.as_str()
@@ -551,31 +975,18 @@ fn prepare_days(
                 Ok(())
             }
             Err(err) => {
-                emit_progress(&format!("{date} 行情未更新: {err}"));
+                emit_progress(&format!("{date} 历史行情未更新: {err}"));
                 Err(err)
             }
         }
     };
 
-    // 先处理第一天（通常是今天）以预热 LIVE_QUOTE_DATE，再并发补齐其余历史交易日。
-    if let Some(first) = plan.first() {
-        if cancel.load(Ordering::SeqCst) {
-            return Err("已取消".into());
-        }
-        emit_progress(&format!("正在补齐 {first} 行情 1/{total}"));
-        match fetch_one(first) {
-            Ok(()) => {}
-            Err(err) if err == "已取消" => return Err(err),
-            Err(err) => last_error = Some(err),
-        }
-    }
-
-    if plan.len() > 1 && !cancel.load(Ordering::SeqCst) {
-        let rest = &plan[1..];
+    if !plan.history_dates.is_empty() && !cancel.load(Ordering::SeqCst) {
+        let history = &plan.history_dates;
         let next_idx = AtomicUsize::new(0);
-        let done_count = AtomicUsize::new(1);
+        let done_count = AtomicUsize::new(usize::from(plan.fetch_live));
         let shared_err: Mutex<Option<String>> = Mutex::new(None);
-        let workers = rest.len().min(3);
+        let workers = history.len().min(3);
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| loop {
@@ -583,13 +994,13 @@ fn prepare_days(
                         break;
                     }
                     let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    if idx >= rest.len() {
+                    if idx >= history.len() {
                         break;
                     }
-                    let date = &rest[idx];
+                    let date = &history[idx];
                     let step = done_count.fetch_add(1, Ordering::Relaxed) + 1;
-                    emit_progress(&format!("正在补齐 {date} 行情 {step}/{total}"));
-                    match fetch_one(date) {
+                    emit_progress(&format!("正在增量补齐 {date} 历史 {step}/{total_steps}"));
+                    match fetch_history_one(date) {
                         Ok(()) => {}
                         Err(err) if err == "已取消" => break,
                         Err(err) => {
@@ -621,7 +1032,13 @@ fn prepare_days(
     if days.is_empty() {
         return Err(last_error.unwrap_or_else(|| "本地还没有可用行情".into()));
     }
-    Ok(days)
+    let latest_date = days.last().map(|d| d.date.clone()).unwrap_or_default();
+    Ok(PreparedMarket {
+        days,
+        latest_date,
+        live_metrics,
+        deferred_history_days: plan.deferred_history,
+    })
 }
 
 fn prune_old_days(dir: &Path, today: NaiveDate) {
@@ -657,6 +1074,7 @@ fn lookback_dates(today: NaiveDate) -> Vec<String> {
     dates
 }
 
+#[cfg(test)]
 fn dates_to_sync(
     candidates: &[String],
     stored: &HashSet<String>,
@@ -2651,6 +3069,157 @@ mod tests {
         assert_eq!(legacy[0]["筹码样本日"], "65");
         assert_eq!(legacy[0]["均线多头"], "2");
         assert!(!legacy[0]["筹码获利盘"].is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn incremental_sync_plan_handles_post_close_intraday_cold_start_and_explicit_cap() {
+        let candidates: Vec<String> = (1..=40)
+            .rev()
+            .map(|d| format!("2026-10-{d:02}"))
+            .collect();
+        let holidays = HashSet::from(["2026-10-39".to_string()]);
+
+        // 1. 盘后最新日已定稿且无历史缺口 -> 零拉取计划
+        let all_stored: HashSet<String> = candidates
+            .iter()
+            .filter(|d| !holidays.contains(d.as_str()))
+            .cloned()
+            .collect();
+        let empty = select_incremental_plan(
+            &candidates,
+            Some("2026-10-40"),
+            true,
+            &all_stored,
+            &holidays,
+            all_stored.len(),
+            0,
+        );
+        assert!(!empty.fetch_live);
+        assert!(empty.history_dates.is_empty());
+        assert_eq!(empty.deferred_history, 0);
+
+        // 2. 盘中且本地已有 ≥20 日基线、无近 5 日缺口 -> 仅拉当日实时，不阻塞补老历史
+        let recent_22: HashSet<String> = candidates
+            .iter()
+            .skip(1)
+            .filter(|d| !holidays.contains(d.as_str()))
+            .take(22)
+            .cloned()
+            .collect();
+        let intraday = select_incremental_plan(
+            &candidates,
+            Some("2026-10-40"),
+            false,
+            &recent_22,
+            &holidays,
+            recent_22.len(),
+            0,
+        );
+        assert!(intraday.fetch_live);
+        assert!(intraday.history_dates.is_empty());
+        assert!(intraday.deferred_history > 0);
+
+        // 3. 盘后且本地已有 ≥20 日基线、仍有老历史缺口 -> 渐进补齐 6 天，其余顺延
+        let post_close = select_incremental_plan(
+            &candidates,
+            Some("2026-10-40"),
+            true,
+            &recent_22,
+            &holidays,
+            recent_22.len(),
+            0,
+        );
+        assert!(post_close.fetch_live);
+        assert_eq!(post_close.history_dates.len(), PROGRESSIVE_BACKFILL_BATCH);
+        assert_eq!(
+            post_close.history_dates.len() + post_close.deferred_history,
+            candidates.len() - 1 - 1 - recent_22.len()
+        );
+
+        // 4. 冷启动（本地 0 日，max_dates = 0）-> 仅补至 20 日基线（含当日），不一口气拉 40 天
+        let cold = select_incremental_plan(
+            &candidates,
+            Some("2026-10-40"),
+            true,
+            &HashSet::new(),
+            &holidays,
+            0,
+            0,
+        );
+        assert!(cold.fetch_live);
+        assert_eq!(cold.history_dates.len(), COLD_START_MIN_DAYS - 1);
+        assert!(cold.deferred_history > 0);
+
+        // 5. 显式设置 max_dates = 3 -> 严格遵守单次上限（当日 + 2 天历史）
+        let capped = select_incremental_plan(
+            &candidates,
+            Some("2026-10-40"),
+            true,
+            &HashSet::new(),
+            &holidays,
+            0,
+            3,
+        );
+        assert!(capped.fetch_live);
+        assert_eq!(capped.history_dates.len(), 2);
+
+        // 6. eastmoney-close 视作终态，且不被缺 OHLC 的 eastmoney 降级覆盖
+        assert!(is_final_historical_source("eastmoney-close"));
+        let mut close_day = day("2026-11-06", vec![named("600000", "甲", 12.1, 11.0)]);
+        close_day.source = "eastmoney-close".into();
+        let mut em_day = day("2026-11-06", vec![named("600000", "甲", 12.1, 11.0)]);
+        em_day.source = "eastmoney".into();
+        assert!(merge_with_existing_day(em_day, Some(close_day)).is_none());
+    }
+
+    #[test]
+    fn enrich_zt_rows_from_local_and_latest_universe_codes_work_via_sqlite_index() {
+        let dir = std::env::temp_dir().join(format!("gp-zt-local-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        save_day(
+            &dir,
+            &day(
+                "2026-11-05",
+                vec![
+                    named("000001", "连板龙头", 11.0, 10.0),
+                    named("000002", "伴生股", 5.0, 5.0),
+                ],
+            ),
+        )
+        .unwrap();
+        save_day(
+            &dir,
+            &day(
+                "2026-11-06",
+                vec![
+                    named("000001", "连板龙头", 12.1, 11.0),
+                    named("000003", "新入股", 8.0, 7.8),
+                ],
+            ),
+        )
+        .unwrap();
+
+        let universe = market_sqlite::latest_universe_codes(&dir);
+        assert_eq!(universe, vec!["000001", "000002", "000003"]);
+
+        let mut zt_rows = vec![StockRow::from([
+            ("股票代码".into(), "000001".into()),
+            ("股票简称".into(), "连板龙头".into()),
+            ("连板天数".into(), "2".into()),
+            ("连涨天数".into(), "2".into()),
+            ("现价".into(), "13.31".into()),
+            ("今日涨跌幅".into(), "10.00%".into()),
+            ("今日换手率".into(), "4.50%".into()),
+        ])];
+        enrich_zt_rows_from_local(&dir, &mut zt_rows, "2026-11-07");
+        assert_eq!(zt_rows[0]["连板天数"], "3");
+        assert_eq!(zt_rows[0]["连涨天数"], "3");
+        assert_eq!(zt_rows[0]["近日涨幅"], "10.00,10.00,10.00");
+        assert_eq!(zt_rows[0]["连续涨跌幅"], "33.10%");
+        assert_eq!(zt_rows[0]["累计换手率"], "6.50%");
+        assert_eq!(zt_rows[0]["所属行业"], "银行");
         let _ = fs::remove_dir_all(&dir);
     }
 }
