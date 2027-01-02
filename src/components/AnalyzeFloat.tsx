@@ -3,6 +3,7 @@ import "./AnalyzeFloat.css"
 import { useCopyFeedback } from "../hooks/useCopyFeedback"
 import { useDialogFocus } from "../hooks/useDialogFocus"
 import { useIsMobile } from "../hooks/useIsMobile"
+import { useSheetSwipeClose } from "../hooks/useMobileGestures"
 import type { AnalyzeResult, BoardKind } from "../types"
 import { AnalysisArticle } from "./AnalysisArticle"
 
@@ -14,6 +15,7 @@ type Props = {
   result: AnalyzeResult | null
   title: string
   board?: BoardKind
+  trapFocus?: boolean
   onClose: () => void
   onCancel?: () => void
   onRetry: () => void
@@ -39,14 +41,29 @@ const SCENE_NAMES: Record<BoardKind, { name: string; tag: string }> = {
   jjzt: { name: "竞价弱转强模型", tag: "昨强今红" },
 }
 
-function clampPos(x: number, y: number) {
+const MIN_VISIBLE_HEIGHT = 232
+
+function clampPos(x: number, y: number, panelWidth?: number) {
+  const w = panelWidth && panelWidth > 0 ? panelWidth : Math.min(540, Math.max(280, window.innerWidth - 28))
   return {
-    x: Math.max(8, Math.min(Math.max(8, window.innerWidth - 120), x)),
-    y: Math.max(8, Math.min(Math.max(8, window.innerHeight - 80), y)),
+    x: Math.max(8, Math.min(Math.max(8, window.innerWidth - w - 8), x)),
+    y: Math.max(8, Math.min(Math.max(8, window.innerHeight - MIN_VISIBLE_HEIGHT), y)),
   }
 }
 
-export function AnalyzeFloat({ open, loading, streamText = "", error, result, title, board = "lxsz", onClose, onCancel, onRetry }: Props) {
+export function AnalyzeFloat({
+  open,
+  loading,
+  streamText = "",
+  error,
+  result,
+  title,
+  board = "lxsz",
+  trapFocus,
+  onClose,
+  onCancel,
+  onRetry,
+}: Props) {
   const isMobile = useIsMobile()
   const panel = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -55,12 +72,14 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
   const [showScrollBottom, setShowScrollBottom] = useState(false)
   const [maskCloseHint, setMaskCloseHint] = useState(false)
   const stickToBottomRef = useRef(true)
+  const lastScrollTopRef = useRef(0)
+  const programmaticScrollRef = useRef(false)
   const wasOpenRef = useRef(false)
   const posRef = useRef(pos)
   posRef.current = pos
   const drag = useRef<{ pointerId: number; startX: number; startY: number; baseX: number; baseY: number; lastX: number; lastY: number } | null>(null)
   const rafRef = useRef<number | null>(null)
-  const { copied, copy } = useCopyFeedback(2000, `${open}-${title}`)
+  const { copied, failed: copyFailed, copy } = useCopyFeedback(2000, `${open}-${title}`)
 
   const sceneInfo = SCENE_NAMES[board] || SCENE_NAMES.lxsz
 
@@ -99,21 +118,45 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
   }, [open])
 
   useEffect(() => {
-    if (!loading) {
+    if (!open) return
+    if (loading) {
+      stickToBottomRef.current = true
+      setShowScrollBottom(false)
+      if (bodyRef.current) {
+        programmaticScrollRef.current = true
+        bodyRef.current.scrollTop = 0
+        lastScrollTopRef.current = 0
+        window.requestAnimationFrame(() => {
+          programmaticScrollRef.current = false
+        })
+      }
+    } else {
       setMaskCloseHint(false)
       setShowScrollBottom(false)
       stickToBottomRef.current = true
     }
-  }, [loading])
+  }, [open, loading, title])
+
+  useEffect(() => {
+    if (!open || loading || !result) return
+    if (bodyRef.current) {
+      programmaticScrollRef.current = true
+      bodyRef.current.scrollTop = 0
+      lastScrollTopRef.current = 0
+      window.requestAnimationFrame(() => {
+        programmaticScrollRef.current = false
+      })
+    }
+  }, [open, loading, result])
 
   useEffect(() => {
     if (!open) return
     const onResize = () => {
-      setPos((cur) => clampPos(cur.x, cur.y))
+      setPos((cur) => clampPos(cur.x, cur.y, panel.current?.offsetWidth))
     }
     const finishDrag = () => {
       if (!drag.current) return
-      const final = clampPos(drag.current.lastX, drag.current.lastY)
+      const final = clampPos(drag.current.lastX, drag.current.lastY, panel.current?.offsetWidth)
       drag.current = null
       if (rafRef.current != null) {
         window.cancelAnimationFrame(rafRef.current)
@@ -137,18 +180,30 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
   }
 
   const visibleStreamText = loading ? stripStreamingScoreTail(streamText) : ""
+  const effectiveTrapFocus = trapFocus ?? isMobile
 
-  useDialogFocus(open && isMobile, panel)
+  useDialogFocus(open && effectiveTrapFocus, panel)
+  const sheetSwipe = useSheetSwipeClose({
+    enabled: open && isMobile,
+    canDismiss: !loading,
+    onDismiss: onClose,
+    onBlocked: () => setMaskCloseHint(true),
+  })
 
   useEffect(() => {
     if (!loading || !visibleStreamText) return
     const el = bodyRef.current
     if (!el) return
     if (stickToBottomRef.current) {
+      programmaticScrollRef.current = true
       el.scrollTop = el.scrollHeight
+      lastScrollTopRef.current = el.scrollTop
+      window.requestAnimationFrame(() => {
+        programmaticScrollRef.current = false
+      })
     } else {
       const dist = el.scrollHeight - el.scrollTop - el.clientHeight
-      setShowScrollBottom(dist > 48)
+      setShowScrollBottom(dist > 24)
     }
   }, [loading, visibleStreamText])
 
@@ -175,15 +230,25 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
       <div
         ref={panel}
         className="analyze-float"
-        style={isMobile ? undefined : { left: pos.x, top: pos.y }}
+        style={
+          isMobile
+            ? sheetSwipe.sheetStyle
+            : {
+                left: pos.x,
+                top: pos.y,
+                maxHeight: `min(84vh, 840px, max(220px, calc(100vh - ${pos.y}px - 12px)))`,
+              }
+        }
         role="dialog"
         aria-modal={isMobile || undefined}
         aria-label="DeepSeek 分析"
         tabIndex={-1}
       >
+        <div className="sheet-grab-bar is-flush" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
         <header
           className="analyze-float-bar"
-          style={{ touchAction: isMobile ? "auto" : "none" }}
+          style={{ touchAction: "none" }}
+          {...(isMobile ? sheetSwipe.handleTouchProps : {})}
           onPointerDown={(e) => {
             if (isMobile) return
             if (e.pointerType === "mouse" && e.button !== 0) return
@@ -203,7 +268,11 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
         onPointerMove={(e) => {
           const d = drag.current
           if (!d || d.pointerId !== e.pointerId) return
-          const next = clampPos(d.baseX + (e.clientX - d.startX), d.baseY + (e.clientY - d.startY))
+          const next = clampPos(
+            d.baseX + (e.clientX - d.startX),
+            d.baseY + (e.clientY - d.startY),
+            panel.current?.offsetWidth,
+          )
           d.lastX = next.x
           d.lastY = next.y
           if (rafRef.current == null) {
@@ -222,7 +291,7 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
           if (e.currentTarget.hasPointerCapture(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId)
           }
-          const final = clampPos(d.lastX, d.lastY)
+          const final = clampPos(d.lastX, d.lastY, panel.current?.offsetWidth)
           drag.current = null
           if (rafRef.current != null) {
             window.cancelAnimationFrame(rafRef.current)
@@ -234,7 +303,7 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
         onPointerCancel={(e) => {
           const d = drag.current
           if (!d || d.pointerId !== e.pointerId) return
-          const final = clampPos(d.lastX, d.lastY)
+          const final = clampPos(d.lastX, d.lastY, panel.current?.offsetWidth)
           drag.current = null
           if (rafRef.current != null) {
             window.cancelAnimationFrame(rafRef.current)
@@ -244,7 +313,7 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
           setPos(final)
         }}
       >
-        <div>
+        <div className="analyze-float-title">
           <div className="analyze-float-kicker" style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <span>DeepSeek · {sceneInfo.name}</span>
             <span className="badge" style={{ fontSize: 9.5, padding: "0 5px", textTransform: "none" }}>
@@ -253,7 +322,7 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
           </div>
           <strong>{title}</strong>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <div className="analyze-float-actions">
           {result?.analysis && !loading ? (
             <button
               type="button"
@@ -269,6 +338,8 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
                   </svg>
                   已复制
                 </>
+              ) : copyFailed ? (
+                "复制失败"
               ) : (
                 <>
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -350,10 +421,23 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
         className="analyze-float-body"
         onScroll={(e) => {
           const el = e.currentTarget
+          if (programmaticScrollRef.current) {
+            lastScrollTopRef.current = el.scrollTop
+            return
+          }
+          const prevTop = lastScrollTopRef.current
+          lastScrollTopRef.current = el.scrollTop
+          if (!loading) return
           const dist = el.scrollHeight - el.scrollTop - el.clientHeight
-          const atBottom = dist < 48
-          stickToBottomRef.current = atBottom
-          setShowScrollBottom(loading && !atBottom)
+          if (el.scrollTop < prevTop - 1) {
+            stickToBottomRef.current = false
+            setShowScrollBottom(dist > 12)
+          } else if (dist < 24) {
+            stickToBottomRef.current = true
+            setShowScrollBottom(false)
+          } else if (!stickToBottomRef.current) {
+            setShowScrollBottom(true)
+          }
         }}
       >
         {loading ? (
@@ -389,7 +473,14 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
             onClick={() => {
               stickToBottomRef.current = true
               setShowScrollBottom(false)
-              if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight
+              if (bodyRef.current) {
+                programmaticScrollRef.current = true
+                bodyRef.current.scrollTop = bodyRef.current.scrollHeight
+                lastScrollTopRef.current = bodyRef.current.scrollTop
+                window.requestAnimationFrame(() => {
+                  programmaticScrollRef.current = false
+                })
+              }
             }}
           >
             回到底部 ↓

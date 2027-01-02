@@ -42,9 +42,10 @@ function headingText(line: string): string | null {
 
 function stripWrap(text: string): string {
   return text
+    .replace(/\r\n/g, "\n")
+    .trim()
     .replace(/^```(?:markdown|md|text)?\s*/i, "")
     .replace(/```\s*$/g, "")
-    .replace(/\r\n/g, "\n")
     .trim()
 }
 
@@ -108,8 +109,7 @@ export function parseAnalysis(raw: string): AnalysisBlock[] {
     }
   }
 
-  const flushPending = () => {
-    flushTable()
+  const flushPendingText = () => {
     const joined = pending.trim()
     pending = ""
     if (!joined) return
@@ -134,6 +134,11 @@ export function parseAnalysis(raw: string): AnalysisBlock[] {
     blocks.push({ type: "p", text: parseInline(joined) })
   }
 
+  const flushPending = () => {
+    flushTable()
+    flushPendingText()
+  }
+
   for (const original of text.split("\n")) {
     const line = original.trim()
     if (!line) {
@@ -142,11 +147,7 @@ export function parseAnalysis(raw: string): AnalysisBlock[] {
     }
 
     if (TABLE_SEP_RE.test(line) || (line.startsWith("|") && splitTableRow(line) != null)) {
-      if (pending.trim()) {
-        const saved = pending
-        pending = ""
-        blocks.push({ type: "p", text: parseInline(saved.trim()) })
-      }
+      flushPendingText()
       tableLines.push(line)
       continue
     }

@@ -60,13 +60,13 @@ export function useAppShortcuts(state: ShortcutState) {
       if (e.key === "Escape") {
         // 如果焦点在搜索框且框内仍有文字，留给输入框自身的 Escape 处理器先清空/失焦
         if (target && target === s.keywordRef.current) return
-        // 按视觉 z-index 栈顶优先级逐层关闭，避免误关底层抽屉/浮窗
-        if (s.menuOpen) {
-          s.onCloseMenu()
+        // 严格按视觉 z-index 栈顶优先级逐层关闭：WatchlistEditor(120) -> StockPickModal(100) -> ContextMenu(91) -> 常规弹窗(80) -> AnalyzeFloat(75) -> StockDrawer(60) -> 窄屏侧栏(55)
+        if (s.watchEditorOpen) {
+          if (!s.watchSaving) s.onCloseWatchEditor()
         } else if (s.pickOpen) {
           s.onClosePick()
-        } else if (s.watchEditorOpen) {
-          if (!s.watchSaving) s.onCloseWatchEditor()
+        } else if (s.menuOpen) {
+          s.onCloseMenu()
         } else if (s.sectorHeatOpen) {
           s.onCloseSectorHeat()
         } else if (s.aiHistoryOpen) {

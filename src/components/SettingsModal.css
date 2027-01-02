@@ -11,11 +11,6 @@
   margin: 8px 0 0;
 }
 
-.resolved-hint {
-  font-size: 11.5px;
-  margin: -4px 0 12px;
-}
-
 .settings-modal {
   width: min(660px, calc(100vw - 32px));
   max-height: calc(100vh - 56px);
@@ -116,8 +111,8 @@
 }
 .settings-tabs button.active {
   color: #ffffff;
-  border-color: var(--accent);
-  background: var(--accent);
+  border-color: var(--accent-solid, var(--accent));
+  background: var(--accent-solid, var(--accent));
   box-shadow: 0 2px 8px var(--accent-bg);
   font-weight: 600;
 }
@@ -221,7 +216,7 @@
   border-color: var(--border-strong);
 }
 .prompt-scene-tab.active {
-  color: var(--accent);
+  color: var(--accent-light, var(--accent));
   border-color: var(--accent);
   background: var(--accent-bg);
   box-shadow: var(--shadow-sm);
@@ -468,7 +463,7 @@ html.is-mobile .settings-modal {
   margin-top: 0 !important;
   padding-bottom: 0 !important;
   box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.5) !important;
-  animation: mobile-sheet-slide-up 0.24s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) !important;
+  animation: mobile-sheet-slide-up 0.24s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
 html.is-mobile .settings-modal > footer {

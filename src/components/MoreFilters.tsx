@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react"
 import "./MoreFilters.css"
 import { useDialogFocus } from "../hooks/useDialogFocus"
+import { useIsMobile } from "../hooks/useIsMobile"
+import { useSheetSwipeClose } from "../hooks/useMobileGestures"
 import { DEFAULT_HIGHLIGHT, type FilterState, type HighlightRule } from "../types"
 import {
   DAILY_PCT_MAX_DAYS,
@@ -39,6 +41,7 @@ function syncDraft(prev: string, target: number | null): string {
 function RangePair({
   minVal,
   maxVal,
+  resetVersion = 0,
   minPlaceholder = "最小",
   maxPlaceholder = "最大",
   minLabel,
@@ -49,6 +52,7 @@ function RangePair({
 }: {
   minVal: number | null
   maxVal: number | null
+  resetVersion?: number
   minPlaceholder?: string
   maxPlaceholder?: string
   minLabel: string
@@ -68,8 +72,18 @@ function RangePair({
     setMaxText((prev) => syncDraft(prev, maxVal))
   }, [maxVal])
 
+  useEffect(() => {
+    if (resetVersion === 0) return
+    setMinText(fmtNum(minVal))
+    setMaxText(fmtNum(maxVal))
+    // 仅在显式重置/切换互斥下拉时强制清除可能残留的倒挂或无效草稿
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetVersion])
+
   const parsedMin = toNullableNumber(minText)
   const parsedMax = toNullableNumber(maxText)
+  const invalidMin = minText.trim() !== "" && parsedMin === null
+  const invalidMax = maxText.trim() !== "" && parsedMax === null
   const inverted = parsedMin != null && parsedMax != null && parsedMin > parsedMax
 
   function handleMinChange(raw: string) {
@@ -106,9 +120,12 @@ function RangePair({
           inputMode="decimal"
           placeholder={minPlaceholder}
           aria-label={minLabel}
-          aria-invalid={inverted || undefined}
+          aria-invalid={inverted || invalidMin || undefined}
           value={minText}
           onChange={(e) => handleMinChange(e.target.value)}
+          onBlur={() => {
+            if (invalidMin) setMinText(fmtNum(minVal))
+          }}
         />
         <span>～</span>
         <input
@@ -116,9 +133,12 @@ function RangePair({
           inputMode="decimal"
           placeholder={maxPlaceholder}
           aria-label={maxLabel}
-          aria-invalid={inverted || undefined}
+          aria-invalid={inverted || invalidMax || undefined}
           value={maxText}
           onChange={(e) => handleMaxChange(e.target.value)}
+          onBlur={() => {
+            if (invalidMax) setMaxText(fmtNum(maxVal))
+          }}
         />
       </div>
       {inverted ? (
@@ -144,9 +164,18 @@ export function MoreFilters({
   onRuleChange,
 }: Props) {
   const activeCount = countMoreFilters(filters)
+  const isMobile = useIsMobile()
   const panelRef = useRef<HTMLDivElement>(null)
   const backdropDownRef = useRef(false)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
+  const sheetSwipe = useSheetSwipeClose({
+    enabled: open && isMobile,
+    canDismiss: true,
+    onDismiss: onClose,
+  })
+  const [resetVersion, setResetVersion] = useState(0)
+  const [priceResetVersion, setPriceResetVersion] = useState(0)
+  const [retailResetVersion, setRetailResetVersion] = useState(0)
   const [dailyDaysText, setDailyDaysText] = useState(() => fmtNum(filters.dailyPctDays))
   const [ruleDraft, setRuleDraft] = useState({
     retailMax: String(rule.retailMax),
@@ -155,6 +184,14 @@ export function MoreFilters({
   })
 
   useDialogFocus(open, panelRef, closeBtnRef)
+
+  useEffect(() => {
+    if (!open) return
+    setResetVersion((v) => v + 1)
+    setDailyDaysText(fmtNum(filters.dailyPctDays))
+    // 每次重新打开时清掉可能残留的未提交草稿
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
 
   useEffect(() => {
     setDailyDaysText((prev) => syncDraft(prev, filters.dailyPctDays))
@@ -195,6 +232,7 @@ export function MoreFilters({
 
   function resetMoreFilters() {
     setDailyDaysText("")
+    setResetVersion((v) => v + 1)
     onChange({
       pctRange: "all",
       turnoverRange: "all",
@@ -240,12 +278,14 @@ export function MoreFilters({
       <div
         ref={panelRef}
         className="modal more-filters-modal"
+        style={sheetSwipe.sheetStyle}
         role="dialog"
         aria-modal="true"
         aria-labelledby="more-filters-title"
         tabIndex={-1}
       >
-        <header className="modal-header">
+        <div className="sheet-grab-bar" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
+        <header className="modal-header" {...sheetSwipe.handleTouchProps}>
           <div className="modal-title-wrap">
             <h3 id="more-filters-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <span>高级筛选</span>
@@ -279,6 +319,7 @@ export function MoreFilters({
               <RangePair
                 minVal={filters.pctTotalMin}
                 maxVal={filters.pctTotalMax}
+                resetVersion={resetVersion}
                 minLabel="累计涨跌幅最小"
                 maxLabel="累计涨跌幅最大"
                 onCommit={(min, max) => onChange({ pctTotalMin: min, pctTotalMax: max })}
@@ -289,6 +330,7 @@ export function MoreFilters({
               <RangePair
                 minVal={filters.todayPctMin}
                 maxVal={filters.todayPctMax}
+                resetVersion={resetVersion}
                 minLabel="今日涨跌幅最小"
                 maxLabel="今日涨跌幅最大"
                 onCommit={(min, max) => onChange({ todayPctMin: min, todayPctMax: max })}
@@ -310,10 +352,23 @@ export function MoreFilters({
                       setDailyDaysText(raw)
                       const v = toNullableNumber(raw)
                       if (raw.trim() !== "" && v === null) return
-                      onChange({
-                        dailyPctDays:
-                          v == null ? null : Math.max(1, Math.min(DAILY_PCT_MAX_DAYS, Math.trunc(v))),
-                      })
+                      if (v == null) {
+                        onChange({ dailyPctDays: null })
+                        return
+                      }
+                      const clamped = Math.max(1, Math.min(DAILY_PCT_MAX_DAYS, Math.trunc(v)))
+                      if (filters.dailyPctMin != null || filters.dailyPctMax != null) {
+                        onChange({ dailyPctDays: clamped })
+                      }
+                    }}
+                    onBlur={() => {
+                      const v = toNullableNumber(dailyDaysText)
+                      if (v != null) {
+                        const clamped = Math.max(1, Math.min(DAILY_PCT_MAX_DAYS, Math.trunc(v)))
+                        setDailyDaysText(String(clamped))
+                      } else if (dailyDaysText.trim() !== "") {
+                        setDailyDaysText(fmtNum(filters.dailyPctDays))
+                      }
                     }}
                   />
                   <span>天</span>
@@ -322,22 +377,29 @@ export function MoreFilters({
                   <RangePair
                     minVal={filters.dailyPctMin}
                     maxVal={filters.dailyPctMax}
+                    resetVersion={resetVersion}
                     minPlaceholder="每日最小%"
                     maxPlaceholder="每日最大%"
                     minLabel="连续每日涨幅最小"
                     maxLabel="连续每日涨幅最大"
                     invalidText="每日最小涨幅不能大于最大涨幅（暂未生效）"
-                    onCommit={(min, max) =>
-                      onChange(
-                        min == null && max == null
-                          ? { dailyPctDays: null, dailyPctMin: null, dailyPctMax: null }
-                          : {
-                              dailyPctDays: filters.dailyPctDays ?? 3,
-                              dailyPctMin: min,
-                              dailyPctMax: max,
-                            },
-                      )
-                    }
+                    onCommit={(min, max) => {
+                      if (min == null && max == null) {
+                        setDailyDaysText("")
+                        onChange({ dailyPctDays: null, dailyPctMin: null, dailyPctMax: null })
+                        return
+                      }
+                      const draftDays = toNullableNumber(dailyDaysText)
+                      const resolvedDays =
+                        draftDays != null
+                          ? Math.max(1, Math.min(DAILY_PCT_MAX_DAYS, Math.trunc(draftDays)))
+                          : (filters.dailyPctDays ?? 3)
+                      onChange({
+                        dailyPctDays: resolvedDays,
+                        dailyPctMin: min,
+                        dailyPctMax: max,
+                      })
+                    }}
                   />
                 </div>
               </div>
@@ -375,6 +437,7 @@ export function MoreFilters({
                 value={filters.priceRange}
                 onChange={(e) => {
                   const val = e.target.value
+                  if (val !== "all") setPriceResetVersion((v) => v + 1)
                   onChange(
                     val === "all"
                       ? { priceRange: val }
@@ -395,6 +458,7 @@ export function MoreFilters({
               <RangePair
                 minVal={filters.priceMin}
                 maxVal={filters.priceMax}
+                resetVersion={resetVersion + priceResetVersion}
                 minPlaceholder="最低价"
                 maxPlaceholder="最高价"
                 minLabel="自定义最低股价"
@@ -435,6 +499,7 @@ export function MoreFilters({
               <RangePair
                 minVal={filters.volumeRatioMin}
                 maxVal={filters.volumeRatioMax}
+                resetVersion={resetVersion}
                 minPlaceholder="最小量比"
                 maxPlaceholder="最大量比"
                 minLabel="最小量比"
@@ -449,6 +514,7 @@ export function MoreFilters({
               <RangePair
                 minVal={filters.turnTotalMin}
                 maxVal={filters.turnTotalMax}
+                resetVersion={resetVersion}
                 minLabel="累计换手率最小"
                 maxLabel="累计换手率最大"
                 onCommit={(min, max) => onChange({ turnTotalMin: min, turnTotalMax: max })}
@@ -462,6 +528,7 @@ export function MoreFilters({
                 value={filters.retailRange}
                 onChange={(e) => {
                   const val = e.target.value
+                  if (val !== "all") setRetailResetVersion((v) => v + 1)
                   onChange(
                     val === "all"
                       ? { retailRange: val }
@@ -483,6 +550,7 @@ export function MoreFilters({
               <RangePair
                 minVal={filters.retailMin}
                 maxVal={filters.retailMax}
+                resetVersion={resetVersion + retailResetVersion}
                 minLabel="自定义散户指数最小"
                 maxLabel="自定义散户指数最大"
                 onCommit={(min, max) =>

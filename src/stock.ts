@@ -625,14 +625,20 @@ export function hasActiveFilters(
   filters: FilterState,
   defaults: FilterState = DEFAULT_FILTERS,
 ): boolean {
+  const dailyActive = isDailyPctFilterActive(filters)
+  const defaultDailyActive = isDailyPctFilterActive(defaults)
+  const dailyChanged =
+    dailyActive !== defaultDailyActive ||
+    (dailyActive &&
+      (filters.dailyPctDays !== defaults.dailyPctDays ||
+        filters.dailyPctMin !== defaults.dailyPctMin ||
+        filters.dailyPctMax !== defaults.dailyPctMax))
   return (
     filters.excludeSt !== defaults.excludeSt ||
     filters.onlyHighlight !== defaults.onlyHighlight ||
     filters.todayPctMin !== null ||
     filters.todayPctMax !== null ||
-    filters.dailyPctDays !== defaults.dailyPctDays ||
-    filters.dailyPctMin !== defaults.dailyPctMin ||
-    filters.dailyPctMax !== defaults.dailyPctMax ||
+    dailyChanged ||
     filters.recentUptrend !== defaults.recentUptrend ||
     filters.uptrendWithPullback !== defaults.uptrendWithPullback ||
     filters.retailRange !== "all" ||
@@ -664,6 +670,17 @@ function compareNullable(a: number | null, b: number | null, dir: SortDir = "des
   return dir === "asc" ? a - b : b - a
 }
 
+function parseSealSeconds(raw: string | undefined): number | null {
+  if (!raw) return null
+  const m = raw.trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/)
+  if (!m) return null
+  const hh = Number(m[1])
+  const mm = Number(m[2])
+  const ss = m[3] ? Number(m[3]) : 0
+  if (!Number.isFinite(hh) || !Number.isFinite(mm) || !Number.isFinite(ss)) return null
+  return hh * 3600 + mm * 60 + ss
+}
+
 function compareBySort(a: StockRow, b: StockRow, sort: SortKey, dir: SortDir): number {
   switch (sort) {
     case "days":
@@ -680,6 +697,16 @@ function compareBySort(a: StockRow, b: StockRow, sort: SortKey, dir: SortDir): n
       if (ca != null && cb != null && ca !== cb) return ca - cb
       return compareNullable(getRowMetrics(a).pctTotal, getRowMetrics(b).pctTotal, dir)
     }
+    case "profitRatio":
+      return compareNullable(parseMetricNumber(a["筹码获利盘"]), parseMetricNumber(b["筹码获利盘"]), dir)
+    case "firstSeal": {
+      // 封板越早越强：默认 desc 时早封排前，切到 asc 时晚封排前；缺失值始终垫底
+      const sa = parseSealSeconds(a["首次封板"])
+      const sb = parseSealSeconds(b["首次封板"])
+      return compareNullable(sa, sb, dir === "desc" ? "asc" : "desc")
+    }
+    case "openGainPct":
+      return compareNullable(getRowMetrics(a).openGainPct, getRowMetrics(b).openGainPct, dir)
     case "trendPct": {
       const ma = getRowMetrics(a)
       const mb = getRowMetrics(b)

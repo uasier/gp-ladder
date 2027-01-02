@@ -1,0 +1,168 @@
+.an-article {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text);
+}
+
+.an-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.an-lead {
+  padding: 12px 14px;
+  border-radius: var(--radius-md, 12px);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.an-lead p {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.an-focus {
+  padding: 12px 14px;
+  border-radius: var(--radius-md, 12px);
+  background: rgba(245, 158, 11, 0.07);
+  border: 1px solid var(--gold-border);
+}
+
+.an-focus ol,
+.an-risk ul,
+.an-plan ul {
+  margin: 0;
+  padding-left: 1.25em;
+}
+
+.an-focus li,
+.an-risk li,
+.an-plan li {
+  margin: 4px 0;
+}
+
+.an-h {
+  margin: 8px 0 2px;
+  font-size: 13.5px;
+  font-weight: 750;
+  color: var(--text);
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border);
+}
+
+.an-p {
+  margin: 0;
+}
+
+.an-item {
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--border);
+}
+
+.an-item:last-of-type {
+  border-bottom: 0;
+}
+
+.an-idx,
+.an-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  margin-top: 1px;
+}
+
+.an-item-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  margin-bottom: 2px;
+  color: var(--text);
+}
+
+.an-item-text {
+  color: var(--text-sub);
+}
+
+.an-item-text strong,
+.an-lead strong,
+.an-focus strong,
+.an-plan strong,
+.an-risk strong,
+.an-p strong {
+  color: var(--text);
+  font-weight: 700;
+}
+
+html[data-theme="dark"] .an-item-text strong,
+html[data-theme="dark"] .an-lead strong,
+html[data-theme="dark"] .an-focus strong,
+html[data-theme="dark"] .an-plan strong,
+html[data-theme="dark"] .an-risk strong,
+html[data-theme="dark"] .an-p strong {
+  color: var(--gold);
+}
+
+.an-plan {
+  padding: 12px 14px;
+  border-radius: var(--radius-md, 12px);
+  background: rgba(16, 185, 129, 0.07);
+  border: 1px solid var(--down-border);
+}
+
+.an-risk {
+  padding: 12px 14px;
+  border-radius: var(--radius-md, 12px);
+  background: rgba(239, 68, 68, 0.07);
+  border: 1px solid var(--up-border);
+}
+
+.an-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.an-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.an-table th,
+.an-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+
+.an-table th {
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.an-table tbody tr:last-child td {
+  border-bottom: 0;
+}

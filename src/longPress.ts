@@ -51,14 +51,14 @@ export function useLongPress(onLongPress: (x: number, y: number) => void, ms = L
     }
     return {
       onPointerDown: (e: ReactPointerEvent) => {
+        consumed.current = false
+        clearTimer(resetTimer)
         // 仅在触摸/手写笔上启用长按菜单；桌面端有右键与「…」按钮，避免按住鼠标左键或慢点击误弹菜单。
         if (e.pointerType === "mouse") return
         if (activePointerId.current != null && activePointerId.current !== e.pointerId) {
           cancel()
           return
         }
-        consumed.current = false
-        clearTimer(resetTimer)
         activePointerId.current = e.pointerId
         start.current = { x: e.clientX, y: e.clientY }
         clearTimer(timer)
@@ -91,7 +91,10 @@ export function useLongPress(onLongPress: (x: number, y: number) => void, ms = L
         cancel()
         scheduleResetConsumed()
       },
-      onPointerLeave: cancel,
+      onPointerLeave: () => {
+        cancel()
+        scheduleResetConsumed()
+      },
       consumeClick: (e: SyntheticEvent) => {
         // 键盘 Enter/Space 触发的 click detail 为 0，不应被上次长按误吞。
         const nativeDetail = (e.nativeEvent as MouseEvent | undefined)?.detail

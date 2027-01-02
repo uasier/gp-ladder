@@ -80,6 +80,13 @@ describe("watch filters", () => {
     expect(applyWatchQuery(groupedItems, quotes, query({ onlyAlerts: true })).items.map((i) => i.code)).toEqual(["600519"])
     expect(watchCell("alert", groupedItems[0], quotes["600519"])).toMatchObject({ kind: "text" })
   })
+
+  it("filters by pnlFilter (profit vs loss) without treating missing quotes as loss", () => {
+    const resUp = applyWatchQuery(items, quotes, query({ pnlFilter: "profit" }))
+    expect(resUp.items.map((i) => i.code)).toEqual(["600519"])
+    const resDown = applyWatchQuery(items, quotes, query({ pnlFilter: "loss" }))
+    expect(resDown.items.map((i) => i.code)).toEqual(["000001"])
+  })
 })
 
 describe("watch column prefs", () => {

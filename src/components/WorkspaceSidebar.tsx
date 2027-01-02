@@ -1,5 +1,7 @@
-import { memo, useEffect, useMemo, useState } from "react"
+import { memo, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from "react"
 import "./WorkspaceSidebar.css"
+import { hasHorizontalScrollAncestor, triggerHaptic } from "../gestures"
+import { useDialogFocus } from "../hooks/useDialogFocus"
 import {
   matchesPreset,
   type FilterPreset,
@@ -109,6 +111,36 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
   const [creatingPreset, setCreatingPreset] = useState(false)
   const [presetName, setPresetName] = useState("")
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [dragX, setDragX] = useState(0)
+  const [isNarrowDrawer, setIsNarrowDrawer] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth <= 960 : false,
+  )
+  const sidebarRef = useRef<HTMLElement>(null)
+  const closeBtnRef = useRef<HTMLButtonElement>(null)
+  const dragXRef = useRef(0)
+  const swipeRef = useRef<{ x: number; y: number; at: number; locked: "pending" | "horizontal" | "ignore" } | null>(null)
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
+    const mq = window.matchMedia("(max-width: 960px)")
+    const sync = () => setIsNarrowDrawer(mq.matches)
+    sync()
+    mq.addEventListener("change", sync)
+    return () => mq.removeEventListener("change", sync)
+  }, [])
+
+  useDialogFocus(open && isNarrowDrawer, sidebarRef, closeBtnRef)
+
+  useEffect(() => {
+    if (!open) {
+      setCreatingPreset(false)
+      setPresetName("")
+      setConfirmDeleteId(null)
+      swipeRef.current = null
+      dragXRef.current = 0
+      setDragX(0)
+    }
+  }, [open])
   const [dailyDraft, setDailyDraft] = useState({
     days: filters.dailyPctDays != null ? String(filters.dailyPctDays) : "",
     min: filters.dailyPctMin != null ? String(filters.dailyPctMin) : "",
@@ -191,13 +223,94 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
     setCreatingPreset(false)
   }
 
+  function handleDrawerTouchStart(e: ReactTouchEvent) {
+    if (!isNarrowDrawer || e.touches.length !== 1) return
+    if (hasHorizontalScrollAncestor(e.target, sidebarRef.current)) return
+    const t = e.touches[0]
+    if (!t) return
+    dragXRef.current = 0
+    swipeRef.current = { x: t.clientX, y: t.clientY, at: Date.now(), locked: "pending" }
+  }
+
+  function handleDrawerTouchMove(e: ReactTouchEvent) {
+    const s = swipeRef.current
+    if (!s || s.locked === "ignore") return
+    if (e.touches.length !== 1) {
+      swipeRef.current = null
+      dragXRef.current = 0
+      setDragX(0)
+      return
+    }
+    const t = e.touches[0]
+    if (!t) return
+    const dx = t.clientX - s.x
+    const dy = t.clientY - s.y
+    if (s.locked === "pending") {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
+      if (dx >= 0 || Math.abs(dx) <= Math.abs(dy) * 1.25) {
+        s.locked = "ignore"
+        return
+      }
+      s.locked = "horizontal"
+    }
+    const next = Math.max(0, Math.min(-dx, 280))
+    dragXRef.current = next
+    setDragX(next)
+  }
+
+  function handleDrawerTouchEnd(e: ReactTouchEvent) {
+    const s = swipeRef.current
+    if (!s) return
+    const endTouch = e.changedTouches[0]
+    const rawLeft = endTouch ? Math.max(0, s.x - endTouch.clientX) : 0
+    const finalDx = s.locked === "horizontal" ? Math.max(dragXRef.current, Math.min(rawLeft, 280)) : 0
+    const elapsed = Math.max(1, Date.now() - s.at)
+    swipeRef.current = null
+    dragXRef.current = 0
+    setDragX(0)
+    if (finalDx >= 64 || (finalDx >= 32 && elapsed <= 260)) {
+      triggerHaptic(8)
+      onCloseMobile()
+    }
+  }
+
+  function handleDrawerTouchCancel() {
+    swipeRef.current = null
+    dragXRef.current = 0
+    setDragX(0)
+  }
+
+  const maskOpacity = isNarrowDrawer && dragX > 0 ? Math.max(0.08, 1 - dragX / 280) : undefined
+
   return (
     <>
-      <div className="ws-sidebar-mask" onClick={onCloseMobile} aria-hidden="true" />
-      <aside className="ws-sidebar" aria-label="筛选与控制台">
+      <div
+        className="ws-sidebar-mask"
+        style={maskOpacity != null ? { opacity: maskOpacity, transition: "none" } : undefined}
+        onClick={onCloseMobile}
+        aria-hidden="true"
+      />
+      <aside
+        ref={sidebarRef}
+        className="ws-sidebar"
+        style={
+          isNarrowDrawer && dragX > 0
+            ? { transform: `translateX(${-dragX}px)`, transition: "none" }
+            : undefined
+        }
+        role={isNarrowDrawer ? "dialog" : undefined}
+        aria-modal={isNarrowDrawer ? "true" : undefined}
+        aria-label="筛选与控制台"
+        tabIndex={isNarrowDrawer ? -1 : undefined}
+        onTouchStart={handleDrawerTouchStart}
+        onTouchMove={handleDrawerTouchMove}
+        onTouchEnd={handleDrawerTouchEnd}
+        onTouchCancel={handleDrawerTouchCancel}
+      >
         <div className="ws-mobile-head">
           <strong>筛选与控制台</strong>
           <button
+            ref={closeBtnRef}
             type="button"
             className="btn ws-mobile-close"
             onClick={onCloseMobile}
@@ -339,17 +452,33 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                       {preset.name}
                     </button>
                     {pendingDel ? (
-                      <button
-                        type="button"
-                        className="ws-preset-del is-confirm"
-                        aria-label={`确认删除模板 ${preset.name}`}
-                        onClick={() => {
-                          setConfirmDeleteId(null)
-                          onDeletePreset(preset.id)
-                        }}
-                      >
-                        确认删
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="ws-preset-del is-confirm"
+                          aria-label={`确认删除模板 ${preset.name}`}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              e.stopPropagation()
+                              setConfirmDeleteId(null)
+                            }
+                          }}
+                          onClick={() => {
+                            setConfirmDeleteId(null)
+                            onDeletePreset(preset.id)
+                          }}
+                        >
+                          确认删
+                        </button>
+                        <button
+                          type="button"
+                          className="ws-preset-del"
+                          aria-label={`取消删除模板 ${preset.name}`}
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          ✕
+                        </button>
+                      </>
                     ) : (
                       <button
                         type="button"
@@ -396,11 +525,12 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
             </button>
             <button
               type="button"
-              className={`ws-toggle-chip is-up${filters.todayPctMin === 0 ? " on" : ""}`}
-              aria-pressed={filters.todayPctMin === 0}
-              onClick={() =>
-                onChangeFilters({ todayPctMin: filters.todayPctMin === 0 ? null : 0 })
-              }
+              className={`ws-toggle-chip is-up${filters.todayPctMin === 0 && filters.todayPctMax === null ? " on" : ""}`}
+              aria-pressed={filters.todayPctMin === 0 && filters.todayPctMax === null}
+              onClick={() => {
+                const isTodayRed = filters.todayPctMin === 0 && filters.todayPctMax === null
+                onChangeFilters({ todayPctMin: isTodayRed ? null : 0, todayPctMax: null })
+              }}
             >
               今日红盘
             </button>
@@ -409,7 +539,11 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
               className={`ws-toggle-chip${filters.retailRange === "out" ? " on" : ""}`}
               aria-pressed={filters.retailRange === "out"}
               onClick={() =>
-                onChangeFilters({ retailRange: filters.retailRange === "out" ? "all" : "out" })
+                onChangeFilters({
+                  retailRange: filters.retailRange === "out" ? "all" : "out",
+                  retailMin: null,
+                  retailMax: null,
+                })
               }
             >
               散户净流出
@@ -527,9 +661,8 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
             </label>
             <div className="ws-daily-range" role="group" aria-label="每日涨幅范围">
               <input
-                type="number"
+                type="text"
                 inputMode="decimal"
-                step="0.5"
                 placeholder="最小"
                 aria-label="每日涨幅下限(%)"
                 value={dailyDraft.min}
@@ -543,11 +676,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                       dailyPctMin: Object.is(parsed, -0) ? 0 : parsed,
                     })
                   } else if (raw.trim() === "") {
-                    onChangeFilters(
-                      filters.dailyPctMax === null
-                        ? { dailyPctDays: null, dailyPctMin: null }
-                        : { dailyPctMin: null },
-                    )
+                    onChangeFilters({ dailyPctMin: null })
                   }
                 }}
                 onBlur={() => {
@@ -559,9 +688,8 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
               />
               <span className="ws-daily-sep">～</span>
               <input
-                type="number"
+                type="text"
                 inputMode="decimal"
-                step="0.5"
                 placeholder="最大"
                 aria-label="每日涨幅上限(%)"
                 value={dailyDraft.max}
@@ -575,11 +703,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                       dailyPctMax: Object.is(parsed, -0) ? 0 : parsed,
                     })
                   } else if (raw.trim() === "") {
-                    onChangeFilters(
-                      filters.dailyPctMin === null
-                        ? { dailyPctDays: null, dailyPctMax: null }
-                        : { dailyPctMax: null },
-                    )
+                    onChangeFilters({ dailyPctMax: null })
                   }
                 }}
                 onBlur={() => {
@@ -710,6 +834,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                 key={sec}
                 type="button"
                 className={autoRefreshSec === sec ? "on" : ""}
+                aria-pressed={autoRefreshSec === sec}
                 onClick={() => onChangeAutoRefreshSec(sec)}
               >
                 {shortRefreshLabel(sec)}

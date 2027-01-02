@@ -48,6 +48,24 @@ describe("rowsToCsv", () => {
     expect(csv).toContain("-1.5")
     expect(csv).not.toContain("'-6.20%")
   })
+
+  it("exports strategy and CYQ chip columns when present", () => {
+    const csv = rowsToCsv([
+      {
+        股票代码: "000555",
+        股票简称: "神州信息",
+        筹码样本日: "65",
+        筹码获利盘: "97.0%",
+        筹码集中度: "6.3%",
+        近5日均换手: "19.39%",
+      },
+    ])
+    expect(csv).toContain("筹码样本日")
+    expect(csv).toContain("筹码获利盘")
+    expect(csv).toContain("筹码集中度")
+    expect(csv).toContain("近5日均换手")
+    expect(csv).toContain("97.0%")
+  })
 })
 
 describe("timestampName", () => {

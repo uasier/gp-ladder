@@ -61,6 +61,7 @@
   flex-wrap: nowrap;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
+  scroll-padding-inline: 28px;
   padding-bottom: 1px;
 }
 
@@ -135,7 +136,7 @@
 }
 
 .strategy-tab.on .strategy-tab-idx {
-  background: var(--accent);
+  background: var(--accent-solid, var(--accent));
   color: #ffffff;
 }
 

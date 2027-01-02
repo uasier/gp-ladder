@@ -1,6 +1,6 @@
 import { readStorage, writeStorage } from "./storage"
 import {
-  DEFAULT_FILTERS,
+  CLEAR_FILTERS,
   DEFAULT_HIGHLIGHT,
   type FilterState,
   type HighlightRule,
@@ -198,11 +198,12 @@ export function loadCustomPresets(): FilterPreset[] {
   }
 }
 
-export function saveCustomPresets(presets: FilterPreset[]): void {
+export function saveCustomPresets(presets: FilterPreset[]): FilterPreset[] {
   const clean = presets
     .filter((item) => !item.builtin && item.id && item.name.trim())
     .slice(0, MAX_CUSTOM_PRESETS)
   writeStorage(FILTER_PRESETS_KEY, JSON.stringify(clean))
+  return clean
 }
 
 export function buildPresetFromState(
@@ -224,7 +225,7 @@ export function buildPresetFromState(
 export function applyPresetToFilters(
   preset: FilterPreset,
   current: FilterState,
-  boardDefaults: FilterState = DEFAULT_FILTERS,
+  boardDefaults: FilterState = CLEAR_FILTERS,
 ): FilterState {
   return {
     ...boardDefaults,

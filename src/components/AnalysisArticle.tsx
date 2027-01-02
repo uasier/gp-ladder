@@ -1,4 +1,5 @@
 import { memo, useMemo } from "react"
+import "./AnalysisArticle.css"
 import { parseAnalysis, type AnalysisBlock, type InlineSpan } from "../analysisView"
 
 function Inline({ spans }: { spans: InlineSpan[] }) {

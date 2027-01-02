@@ -42,7 +42,6 @@
 }
 
 .sector-heat-search:focus {
-  outline: none;
   border-color: var(--accent);
 }
 
@@ -63,8 +62,8 @@
 }
 
 .sector-heat-sorts button.on {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-solid, var(--accent));
+  border-color: var(--accent-solid, var(--accent));
   color: #fff;
 }
 
@@ -214,6 +213,9 @@ html.is-mobile .sector-heat-modal {
   max-width: 100%;
   max-height: 92dvh;
   border-radius: 20px 20px 0 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
   animation: mobile-sheet-slide-up 0.24s var(--ease-spring);
 }
 

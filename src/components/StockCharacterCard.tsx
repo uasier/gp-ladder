@@ -56,9 +56,11 @@ function CharacterBody({ view, onRetry }: { view: CharacterPresentation; onRetry
       </div>
       <p className="character-note">{view.note}</p>
       {view.kind === "error" ? (
-        <button type="button" className="btn holder-retry" onClick={onRetry}>
-          重试
-        </button>
+        <div className="kv-box full-col holder-retry-row">
+          <button type="button" className="btn holder-retry" onClick={onRetry}>
+            重试
+          </button>
+        </div>
       ) : null}
     </div>
   )

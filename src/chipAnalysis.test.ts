@@ -115,4 +115,27 @@ describe("analyzeStockChips", () => {
     expect(analysis!.checks.find((c) => c.id === "overhead")?.passed).toBe(true)
     expect(analysis!.checks.find((c) => c.id === "trendVol")?.passed).toBe(true)
   })
+
+  it("calibrates missing turnover with observed median / amplitude fallback and avoids +- signs in verdict", () => {
+    // 模拟高位回落后 biasMa5 / ret5 为负，同时部分 K 线缺失换手率（turnover: null）
+    const bars: KlineBar[] = []
+    for (let i = 0; i < 45; i += 1) {
+      const d = new Date(Date.UTC(2026, 6, 1 + i)).toISOString().slice(0, 10)
+      const close = i < 38 ? 20 + Math.sin(i * 0.3) * 0.4 : 20 - (i - 37) * 0.45
+      bars.push({
+        date: d,
+        open: close * 1.01,
+        high: close * 1.03,
+        low: close * 0.98,
+        close,
+        volume: 12000,
+        changePct: i < 38 ? 0.2 : -2.2,
+        turnover: i % 3 === 0 ? null : 4.2,
+      })
+    }
+    const analysis = analyzeStockChips(bars)
+    expect(analysis).not.toBeNull()
+    expect(analysis!.biasMa5!).toBeLessThan(0)
+    expect(analysis!.verdict).not.toContain("+-")
+  })
 })

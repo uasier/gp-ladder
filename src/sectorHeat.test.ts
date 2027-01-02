@@ -68,5 +68,10 @@ describe("computeSectorHeat", () => {
     const sectors = computeSectorHeat(rows, DEFAULT_HIGHLIGHT, "heat")
     expect(sectors.map((s) => s.name)).toEqual(["半导体"])
     expect(sectors[0].count).toBe(1)
+
+    // 策略透视模式（onlyRisingWhenMixed=false）应保留全部命中的回调标的（连涨天数=0）
+    const strategySectors = computeSectorHeat(rows, DEFAULT_HIGHLIGHT, "heat", false)
+    expect(strategySectors.map((s) => s.name).sort()).toEqual(["半导体", "机械"])
+    expect(strategySectors.find((s) => s.name === "机械")?.count).toBe(3)
   })
 })

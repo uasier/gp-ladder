@@ -38,6 +38,7 @@ import { useAppShortcuts } from "./hooks/useAppShortcuts"
 import { useAutoRefresh } from "./hooks/useAutoRefresh"
 import { useHistoryReplay } from "./hooks/useHistoryReplay"
 import { useIsMobile } from "./hooks/useIsMobile"
+import { usePullToRefresh, useWorkspaceSwipe } from "./hooks/useMobileGestures"
 import { useWatchlistState } from "./hooks/useWatchlistState"
 import { isMobileApp } from "./platform"
 import type { PromptEditorScene } from "./prompt"
@@ -86,6 +87,7 @@ import {
   type UpdateCheck,
   type ViewMode,
 } from "./types"
+import { watchEntryToRow } from "./watchRow"
 import type { WatchAlertFilter } from "./watchView"
 
 const AiHistoryModal = lazy(() =>
@@ -215,6 +217,10 @@ export default function App() {
     nonce: number
   } | null>(null)
   const stageScrollRef = useRef<HTMLElement>(null)
+  const workspaceBodyRef = useRef<HTMLDivElement>(null)
+  const workspaceMainRef = useRef<HTMLDivElement>(null)
+  const watchScrollRef = useRef<HTMLElement>(null)
+  const pendingInspectRef = useRef<{ board: BoardKind; code: string } | null>(null)
   const strategyIdRef = useRef(strategyId)
   strategyIdRef.current = strategyId
 
@@ -445,6 +451,8 @@ export default function App() {
         ? historySnapshot
         : EMPTY_SNAPSHOT
       : snapshot
+  const activeSnapshotBoard: BoardKind | null =
+    board !== "jjzt" && historyDate ? historySnapshotBoard : snapshotBoard
 
   const deferredKeyword = useDeferredValue(filters.keyword)
 
@@ -621,16 +629,26 @@ export default function App() {
     () => (drawerCode ? watchByCode.get(drawerCode) ?? null : null),
     [watchByCode, drawerCode],
   )
+  const activeStrategyDef = getStrategy(strategyId)
+  const strategyToggleActive =
+    isStrategyPage &&
+    ((Boolean(activeStrategyDef.supportsPullbackToggle) && strategyPullbackOnly) ||
+      (Boolean(activeStrategyDef.supportsAccelToggle) && strategyIncludeAccel))
   const filtersActive = useMemo(
-    () =>
-      hasActiveFilters(filters, defaultFiltersForBoard) ||
-      (isStrategyPage && (strategyPullbackOnly || strategyIncludeAccel)),
-    [filters, defaultFiltersForBoard, isStrategyPage, strategyPullbackOnly, strategyIncludeAccel],
+    () => hasActiveFilters(filters, defaultFiltersForBoard) || strategyToggleActive,
+    [filters, defaultFiltersForBoard, strategyToggleActive],
+  )
+  const sidebarHasClearableFilters = useMemo(
+    () => hasActiveFilters(filters, CLEAR_FILTERS) || strategyToggleActive,
+    [filters, strategyToggleActive],
   )
 
   useEffect(() => {
     if (stageScrollRef.current) {
       stageScrollRef.current.scrollTop = 0
+    }
+    if (workspaceMainRef.current) {
+      workspaceMainRef.current.scrollTop = 0
     }
     setShowBackToTop(false)
   }, [page, board, strategyId, filters.industry, filters.exactDay, filters.sort, sortDir, filters.viewMode, historyDate])
@@ -667,12 +685,54 @@ export default function App() {
       setSnapshotBoard(kind)
       setSnapshot((cur) => (cur === effective ? cur : effective))
       setSnapshotLoading(false)
+      const pending = pendingInspectRef.current
+      if (pending && pending.board === kind) {
+        pendingInspectRef.current = null
+        const hit = effective.rows.find((r) => normalizeStockCode(r["股票代码"]) === pending.code)
+        if (hit) {
+          setSelectedCode(hit["股票代码"])
+        } else {
+          setSelectedCode(null)
+          showBanner(`该标的（${pending.code}）当前不在榜单中`, "error")
+        }
+      }
       return effective
     } catch (err) {
       if (!unmountedRef.current && requestId === snapshotLoadId.current && boardRef.current === kind) {
         setSnapshotLoading(false)
+        if (pendingInspectRef.current?.board === kind) {
+          pendingInspectRef.current = null
+        }
       }
       throw err
+    }
+  }, [showBanner])
+
+  const refreshCachedSnapshot = useCallback(async (kind: BoardKind) => {
+    try {
+      const data = await getSnapshot(kind)
+      const normalized: Snapshot = {
+        rows: data.rows ?? [],
+        updatedAt: data.updatedAt ?? null,
+        count: data.count ?? data.rows?.length ?? 0,
+        maxDays: data.maxDays ?? 0,
+        quoteAt: data.quoteAt ?? null,
+        industries: data.industries ?? [],
+      }
+      const prev = snapshotCacheRef.current[kind]
+      const effective = isSameSnapshot(prev, normalized) ? prev! : normalized
+      const changed = snapshotCacheRef.current[kind] !== effective
+      snapshotCacheRef.current[kind] = effective
+      if (changed && !unmountedRef.current) {
+        setCacheVersion((v) => v + 1)
+      }
+      return effective
+    } catch {
+      delete snapshotCacheRef.current[kind]
+      if (!unmountedRef.current) {
+        setCacheVersion((v) => v + 1)
+      }
+      return null
     }
   }, [])
 
@@ -684,7 +744,7 @@ export default function App() {
       if (snapshotCacheRef.current[kind]) continue
       void getSnapshot(kind)
         .then((data) => {
-          if (unmountedRef.current) return
+          if (unmountedRef.current || snapshotCacheRef.current[kind]) return
           const normalized: Snapshot = {
             rows: data.rows ?? [],
             updatedAt: data.updatedAt ?? null,
@@ -693,12 +753,8 @@ export default function App() {
             quoteAt: data.quoteAt ?? null,
             industries: data.industries ?? [],
           }
-          const prev = snapshotCacheRef.current[kind]
-          const effective = isSameSnapshot(prev, normalized) ? prev! : normalized
-          if (snapshotCacheRef.current[kind] !== effective) {
-            snapshotCacheRef.current[kind] = effective
-            setCacheVersion((v) => v + 1)
-          }
+          snapshotCacheRef.current[kind] = normalized
+          setCacheVersion((v) => v + 1)
         })
         .catch(() => undefined)
     }
@@ -802,8 +858,8 @@ export default function App() {
             if (disposed || unmountedRef.current) return
             showBanner(event.progress || `已更新 ${data.count} 只`, "success")
           } else {
-            delete snapshotCacheRef.current[targetBoard]
-            setCacheVersion((v) => v + 1)
+            await refreshCachedSnapshot(targetBoard)
+            if (disposed || unmountedRef.current) return
             showBanner(event.progress || "后台刷新已完成", "success")
           }
         } catch (err) {
@@ -825,7 +881,7 @@ export default function App() {
       disposed = true
       unlisten.then((fn) => fn()).catch(() => undefined)
     }
-  }, [loadSnapshot, showBanner])
+  }, [loadSnapshot, refreshCachedSnapshot, showBanner])
 
   const pollUntilSettled = useCallback(async (targetBoard: BoardKind) => {
     try {
@@ -850,9 +906,14 @@ export default function App() {
           trackedSession = status.sessionId
           activeSession.current = trackedSession
         } else if (status.sessionId < trackedSession) {
+          showBanner("刷新状态已重置，请重试", "error")
           return
         }
         const resolvedBoard = status.board ?? targetBoard
+        if (status.phase === "idle") {
+          showBanner("刷新状态已重置，请重试", "error")
+          return
+        }
         if (status.progress) showBanner(status.progress, "busy")
         if (status.phase === "done") {
           if (boardRef.current === resolvedBoard) {
@@ -861,9 +922,10 @@ export default function App() {
               showBanner(status.progress || `已更新 ${data.count} 只`, "success")
             }
           } else {
-            delete snapshotCacheRef.current[resolvedBoard]
-            setCacheVersion((v) => v + 1)
-            showBanner(status.progress || "后台刷新已完成", "success")
+            await refreshCachedSnapshot(resolvedBoard)
+            if (!unmountedRef.current) {
+              showBanner(status.progress || "后台刷新已完成", "success")
+            }
           }
           return
         }
@@ -883,7 +945,7 @@ export default function App() {
     } finally {
       if (!unmountedRef.current) setRefreshing(false)
     }
-  }, [loadSnapshot, showBanner])
+  }, [loadSnapshot, refreshCachedSnapshot, showBanner])
 
   const handleRefresh = useCallback(async () => {
     if (pageRef.current === "watch") {
@@ -970,6 +1032,7 @@ export default function App() {
     pickOpen,
     setPickOpen,
     pickLoading,
+    pickStartedAt,
     pickError,
     pickResult,
     pickSource,
@@ -983,7 +1046,7 @@ export default function App() {
     importHistories,
   } = useAiWorkbench({
     board,
-    snapshotBoard,
+    snapshotBoard: activeSnapshotBoard,
     activeSnapshot,
     rowsByBoard,
     filtered,
@@ -1062,11 +1125,17 @@ export default function App() {
     [handleBoardChange, loadSnapshot, showBanner],
   )
 
+  const handleConsumeWatchAlertFilter = useCallback(() => {
+    setWatchAlertFilterReq(null)
+  }, [])
+
   const openPage = useCallback((next: AppPage) => {
+    pendingInspectRef.current = null
     setSelectedCode(null)
     setWatchSelectedCode(null)
     setMenu(null)
     setMoreFiltersOpen(false)
+    setSectorHeatOpen(false)
     setShowAllIndustries(false)
     setSortDir("desc")
     setBanner((cur) => (cur.tone === "busy" ? cur : { text: "", tone: null }))
@@ -1074,10 +1143,26 @@ export default function App() {
       if (pageRef.current !== "watch") setPage("watch")
       return
     }
+    setWatchAlertFilterReq(null)
     if (next === "jjzt") {
+      const prevSource = getStrategy(strategyIdRef.current).source
       setPage("strategy")
       setStrategyId("jjzt-open-red")
-      setStrategyFilters((cur) => ({ ...cur, sort: "strategyScore" }))
+      setStrategyFilters((cur) =>
+        prevSource !== "jjzt"
+          ? {
+              ...cur,
+              sort: "strategyScore",
+              exactDay: null,
+              minDays: 0,
+              dailyPctDays: null,
+              dailyPctMin: null,
+              dailyPctMax: null,
+              recentUptrend: false,
+              uptrendWithPullback: false,
+            }
+          : { ...cur, sort: "strategyScore" },
+      )
       switchBoardData("jjzt")
       return
     }
@@ -1121,13 +1206,7 @@ export default function App() {
 
   const handleApplyPreset = useCallback(
     (preset: FilterPreset) => {
-      const base =
-        pageRef.current === "strategy"
-          ? STRATEGY_FILTERS
-          : boardRef.current === "lxsz"
-            ? DEFAULT_FILTERS
-            : ZT_FILTERS
-      setFilters((cur) => applyPresetToFilters(preset, cur, base))
+      setFilters((cur) => applyPresetToFilters(preset, cur, CLEAR_FILTERS))
       if (preset.rule) {
         setRule({ ...DEFAULT_HIGHLIGHT, ...preset.rule })
       }
@@ -1141,8 +1220,7 @@ export default function App() {
       const preset = buildPresetFromState(name, filters, rule)
       setCustomPresets((prev) => {
         const next = [preset, ...prev.filter((item) => item.name !== preset.name)]
-        saveCustomPresets(next)
-        return next
+        return saveCustomPresets(next)
       })
       showBanner(`已保存模板「${preset.name}」`, "success")
     },
@@ -1190,7 +1268,11 @@ export default function App() {
       const currentBoard = boardRef.current
       const mobile = isMobileApp(isTauri())
       if (!mobile && (format === "csv" || format === "json")) {
-        const exportRows = filtered.length > 0 ? filtered : activeSnapshot.rows
+        if (filtered.length === 0) {
+          showBanner("当前筛选结果为空，暂无可导出数据", "error")
+          return
+        }
+        const exportRows = filtered
         const filename = timestampName(format, currentBoard)
         const text = format === "csv" ? rowsToCsv(exportRows) : rowsToJson(exportRows)
         if (isTauri()) {
@@ -1386,9 +1468,11 @@ export default function App() {
           seenIds.add(id)
           additions.push(id === preset.id ? preset : { ...preset, id })
         }
-        mergedPresets = additions.length
-        if (additions.length > 0) {
-          const next = [...additions, ...prev].slice(0, 24)
+        const capacity = Math.max(0, 24 - prev.length)
+        const toAdd = additions.slice(0, capacity)
+        mergedPresets = toAdd.length
+        if (toAdd.length > 0) {
+          const next = [...prev, ...toAdd]
           saveCustomPresets(next)
           setCustomPresets(next)
         }
@@ -1417,9 +1501,10 @@ export default function App() {
   const handleResetFilters = useCallback(() => {
     setSortDir("desc")
     if (pageRef.current === "strategy") {
+      const def = getStrategy(strategyIdRef.current)
       setStrategyFilters((cur) => ({ ...STRATEGY_FILTERS, viewMode: cur.viewMode }))
-      setStrategyPullbackOnly(false)
-      setStrategyIncludeAccel(false)
+      if (def.supportsPullbackToggle) setStrategyPullbackOnly(false)
+      if (def.supportsAccelToggle) setStrategyIncludeAccel(false)
       return
     }
     setFilters((cur) => ({
@@ -1431,13 +1516,14 @@ export default function App() {
   const handleClearAllFilters = useCallback(() => {
     setSortDir("desc")
     if (pageRef.current === "strategy") {
+      const def = getStrategy(strategyIdRef.current)
       setStrategyFilters((cur) => ({
         ...CLEAR_FILTERS,
         sort: "strategyScore",
         viewMode: cur.viewMode,
       }))
-      setStrategyPullbackOnly(false)
-      setStrategyIncludeAccel(false)
+      if (def.supportsPullbackToggle) setStrategyPullbackOnly(false)
+      if (def.supportsAccelToggle) setStrategyIncludeAccel(false)
       return
     }
     setFilters((cur) => ({
@@ -1459,10 +1545,10 @@ export default function App() {
   )
 
   const handleSearchEnter = useCallback(() => {
-    if (pageRef.current !== "watch" && filtered.length > 0) {
-      setSelectedCode(filtered[0]["股票代码"])
+    if (pageRef.current !== "watch" && orderedCodes.length > 0) {
+      setSelectedCode(orderedCodes[0])
     }
-  }, [filtered])
+  }, [orderedCodes])
 
   const handleContextStock = useCallback((item: StockRow, x: number, y: number) => {
     setMenu({ x, y, item })
@@ -1522,6 +1608,37 @@ export default function App() {
   }, [])
 
   const useInlineInspector = isWideSplit && !isMobile
+  const hasBlockingOverlay = Boolean(
+    menu ||
+      watchEditor ||
+      moreFiltersOpen ||
+      sectorHeatOpen ||
+      aiHistoryOpen ||
+      settingsOpen ||
+      pickOpen ||
+      analyzeOpen ||
+      (!useInlineInspector && drawerItem),
+  )
+  const boardPull = usePullToRefresh({
+    enabled: isMobile && page !== "watch" && !sidebarOpen && !hasBlockingOverlay,
+    containerRef: workspaceMainRef,
+    refreshing,
+    onRefresh: handleLadderRefresh,
+  })
+  const watchPull = usePullToRefresh({
+    enabled: isMobile && page === "watch" && !hasBlockingOverlay && watchlist.length > 0,
+    containerRef: watchScrollRef,
+    refreshing: quoteRefreshing,
+    onRefresh: handleRefreshWatch,
+  })
+  const workspaceSwipe = useWorkspaceSwipe({
+    enabled: isMobile && !sidebarOpen && !hasBlockingOverlay,
+    containerRef: workspaceBodyRef,
+    page,
+    canOpenSidebar: page !== "watch",
+    onOpenSidebar: () => setSidebarOpen(true),
+    onChangePage: openPage,
+  })
   const activeDailyPctDays = isDailyPctFilterActive(filters) ? filters.dailyPctDays : null
   const currentSelectedInOrder = page === "watch" ? watchSelectedCode : selectedCode
   const currentOrderIdx =
@@ -1548,7 +1665,12 @@ export default function App() {
       : undefined
 
   const inspectorNode = drawerItem ? (
-    <FeatureErrorBoundary label="标的详情" onReset={handleCloseDrawer}>
+    <FeatureErrorBoundary
+      modal={!useInlineInspector}
+      label="标的详情"
+      resetKey={drawerCode}
+      onReset={handleCloseDrawer}
+    >
       <Suspense fallback={null}>
         <StockDrawer
           item={drawerItem}
@@ -1596,7 +1718,7 @@ export default function App() {
         onKeywordChange={handleKeywordChange}
         onSearchEnter={handleSearchEnter}
         keywordRef={keywordRef}
-        pickCandidateCount={snapshotBoard === board ? filtered.length : 0}
+        pickCandidateCount={activeSnapshotBoard === board ? filtered.length : 0}
         pickLoading={pickLoading}
         onPickStocks={handlePickStable}
         onOpenSectorHeat={handleOpenSectorHeat}
@@ -1686,9 +1808,29 @@ export default function App() {
         </div>
       ) : null}
 
-      <div className="workspace-body">
+      <div ref={workspaceBodyRef} className="workspace-body">
+        {workspaceSwipe.hint ? (
+          <div
+            className={`gesture-edge-pill is-${workspaceSwipe.hint.side}${workspaceSwipe.hint.ready ? " is-ready" : ""}`}
+            aria-hidden="true"
+          >
+            {workspaceSwipe.hint.side === "left"
+              ? `← ${workspaceSwipe.hint.label}`
+              : `${workspaceSwipe.hint.label} →`}
+          </div>
+        ) : null}
         {page === "watch" ? (
-          <main className="workspace-watch-scroll">
+          <main ref={watchScrollRef} className="workspace-watch-scroll">
+            {watchPull.pullY > 0 ? (
+              <div
+                className={`ptr-indicator${watchPull.pulling ? " is-pulling" : ""}${watchPull.ready ? " is-ready" : ""}`}
+                style={{ height: watchPull.pullY, opacity: Math.min(1, watchPull.pullY / 32) }}
+                aria-hidden="true"
+              >
+                <span className="ptr-arrow">↓</span>
+                <span>{watchPull.ready ? "松手立即刷新现价" : "下拉刷新自选现价"}</span>
+              </div>
+            ) : null}
             <FeatureErrorBoundary label="自选池" onReset={() => openPage("lxsz")}>
               <Suspense fallback={<div className="empty-state-modern"><h3>正在加载自选池…</h3></div>}>
                 <WatchlistPage
@@ -1700,6 +1842,7 @@ export default function App() {
                   quoteError={quoteError}
                   selectedCode={watchSelectedCode}
                   requestedAlertFilter={watchAlertFilterReq}
+                  onConsumeAlertFilter={handleConsumeWatchAlertFilter}
                   searchRef={keywordRef}
                   onAdd={handleAddWatch}
                   onEdit={handleEditWatch}
@@ -1708,6 +1851,14 @@ export default function App() {
                   onBatchRemove={handleBatchRemoveWatch}
                   onBatchGroup={handleBatchGroupWatch}
                   onOpen={handleOpenWatch}
+                  onAnalyze={(entry) => {
+                    const row = watchEntryToRow(entry, watchQuotes[entry.code])
+                    const scene =
+                      entry.source === "zt" || entry.source === "jjzt" || entry.source === "lxsz"
+                        ? entry.source
+                        : "lxsz"
+                    void handleAnalyze(row, scene)
+                  }}
                   onRefresh={handleRefreshWatch}
                   onRetry={handleRetryWatch}
                   onOpenPage={openPage}
@@ -1735,14 +1886,14 @@ export default function App() {
               showAllIndustries={showAllIndustries}
               onToggleAllIndustries={() => setShowAllIndustries((v) => !v)}
               activeMoreCount={activeMoreCount}
-              hasActiveFilters={filtersActive}
+              hasActiveFilters={sidebarHasClearableFilters}
               autoRefreshSec={autoRefreshSec}
               autoRefreshAnytime={autoRefreshAnytime}
               autoRefreshStatus={autoRefreshState.status}
               autoRefreshDueAt={autoRefreshState.dueAt}
               showLogBar={logOpen}
               onChangeFilters={handleChangeFilters}
-              onResetFilters={handleResetFilters}
+              onResetFilters={handleClearAllFilters}
               onApplyPreset={handleApplyPreset}
               onSavePreset={handleSavePreset}
               onDeletePreset={handleDeletePreset}
@@ -1755,7 +1906,24 @@ export default function App() {
               onCloseMobile={handleCloseSidebarMobile}
             />
 
-            <div className="workspace-main">
+            <div
+              ref={workspaceMainRef}
+              className="workspace-main"
+              onScroll={(e) => {
+                const shouldShow = e.currentTarget.scrollTop > 560
+                setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow))
+              }}
+            >
+              {boardPull.pullY > 0 ? (
+                <div
+                  className={`ptr-indicator${boardPull.pulling ? " is-pulling" : ""}${boardPull.ready ? " is-ready" : ""}`}
+                  style={{ height: boardPull.pullY, opacity: Math.min(1, boardPull.pullY / 32) }}
+                  aria-hidden="true"
+                >
+                  <span className="ptr-arrow">↓</span>
+                  <span>{boardPull.ready ? "松手立即同步行情" : "下拉刷新最新行情"}</span>
+                </div>
+              ) : null}
               {isStrategyPage ? (
                 <StrategyBar
                   activeId={strategyId}
@@ -2028,6 +2196,13 @@ export default function App() {
                     }}
                   >
                     {isStrategyPage ? <option value="strategyScore">按策略契合度</option> : null}
+                    {isStrategyPage ? <option value="profitRatio">按筹码获利盘</option> : null}
+                    {board === "zt" || (isStrategyPage && strategyId === "zt-strong-first-board") ? (
+                      <option value="firstSeal">按首次封板</option>
+                    ) : null}
+                    {board === "jjzt" || (isStrategyPage && strategyId === "jjzt-open-red") ? (
+                      <option value="openGainPct">按今开涨幅</option>
+                    ) : null}
                     <option value="days">按梯队天数</option>
                     <option value="trendPct">按近期趋势涨幅</option>
                     <option value="pct">按累计涨幅</option>
@@ -2113,18 +2288,21 @@ export default function App() {
                   watchedCodes={watchedCodes}
                   onWatch={openWatchFromStock}
                 />
-                {showBackToTop ? (
-                  <button
-                    type="button"
-                    className="back-to-top-btn"
-                    onClick={() => stageScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
-                    title="回到榜单顶部"
-                    aria-label="回到顶部"
-                  >
-                    ↑ 顶部
-                  </button>
-                ) : null}
               </main>
+              {showBackToTop ? (
+                <button
+                  type="button"
+                  className="back-to-top-btn"
+                  onClick={() => {
+                    stageScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })
+                    workspaceMainRef.current?.scrollTo({ top: 0, behavior: "smooth" })
+                  }}
+                  title="回到榜单顶部"
+                  aria-label="回到顶部"
+                >
+                  ↑ 顶部
+                </button>
+              ) : null}
             </div>
           </>
         )}
@@ -2159,6 +2337,7 @@ export default function App() {
               rows={isStrategyPage ? strategyMatchedRows : activeSnapshot.rows}
               rule={rule}
               board={board}
+              isStrategy={isStrategyPage}
               activeIndustry={filters.industry}
               onSelectIndustry={handleSelectIndustry}
               onSelectStock={setSelectedCode}
@@ -2206,7 +2385,7 @@ export default function App() {
         </Suspense>
       ) : null}
       {analyzeOpen ? (
-        <FeatureErrorBoundary label="AI 短线分析" onReset={handleCloseAnalyze}>
+        <FeatureErrorBoundary modal label="AI 短线分析" onReset={handleCloseAnalyze}>
           <Suspense fallback={null}>
             <AnalyzeFloat
               open={analyzeOpen}
@@ -2216,6 +2395,7 @@ export default function App() {
               result={analyzeResult}
               title={analyzeTitle}
               board={analyzeBoard}
+              trapFocus={isMobile || (!useInlineInspector && drawerItem != null)}
               onClose={handleCloseAnalyze}
               onCancel={handleCancelAnalyze}
               onRetry={handleRetryAnalyze}
@@ -2229,6 +2409,7 @@ export default function App() {
             <StockPickModal
               open={pickOpen}
               loading={pickLoading}
+              startedAt={pickStartedAt}
               error={pickError}
               source={pickSource}
               result={pickResult}
@@ -2242,6 +2423,15 @@ export default function App() {
                 setPickOpen(false)
                 const normalized = normalizeStockCode(code) || code.trim()
                 if (historyDateRef.current) {
+                  if (boardRef.current === scene) {
+                    const hit = activeSnapshot.rows.find(
+                      (r) => normalizeStockCode(r["股票代码"]) === normalized,
+                    )
+                    if (hit) {
+                      setSelectedCode(hit["股票代码"])
+                      return
+                    }
+                  }
                   handleExitHistory()
                 }
                 const staysOnStrategy = pageRef.current === "strategy" && boardRef.current === scene
@@ -2257,7 +2447,7 @@ export default function App() {
                     setSelectedCode(hit["股票代码"])
                     return
                   }
-                  setSelectedCode(normalized)
+                  pendingInspectRef.current = { board: scene, code: normalized }
                   return
                 }
                 const hit = snapshot.rows.find((r) => normalizeStockCode(r["股票代码"]) === normalized)

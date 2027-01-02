@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useCopyFeedback } from "../hooks/useCopyFeedback"
 import { useDialogFocus } from "../hooks/useDialogFocus"
-import { normalizeStockCode } from "../stock"
+import { useIsMobile } from "../hooks/useIsMobile"
+import { useSheetSwipeClose } from "../hooks/useMobileGestures"
 import type { BoardKind, StockPickRequest, StockPickResult, StockRow } from "../types"
 import { resolveStockPickWatch, type ResolvedStockPickWatch } from "../stockPickWatch"
 import "./StockPickModal.css"
@@ -15,6 +16,7 @@ const BOARD_LABELS: Record<BoardKind, string> = {
 type Props = {
   open: boolean
   loading: boolean
+  startedAt?: number | null
   error: string | null
   source: StockPickRequest | null
   result: StockPickResult | null
@@ -28,25 +30,45 @@ type Props = {
   onAnalyzeStock?: (item: StockRow, scene: BoardKind) => void
 }
 
-export function StockPickModal({ open, loading, error, source, result, onClose, onCancel, onRetry, onSettings, isWatched, onAddWatch, onInspectStock, onAnalyzeStock }: Props) {
+export function StockPickModal({
+  open,
+  loading,
+  startedAt = null,
+  error,
+  source,
+  result,
+  onClose,
+  onCancel,
+  onRetry,
+  onSettings,
+  isWatched,
+  onAddWatch,
+  onInspectStock,
+  onAnalyzeStock,
+}: Props) {
   const panel = useRef<HTMLDivElement>(null)
   const backdropDownRef = useRef(false)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const isMobile = useIsMobile()
   const [elapsedSec, setElapsedSec] = useState(0)
-  const { copied, copy } = useCopyFeedback(1800, `${open}-${result?.createdAt ?? ""}`)
+  const { copied, failed: copyFailed, copy } = useCopyFeedback(1800, `${open}-${result?.createdAt ?? ""}`)
+  const sheetSwipe = useSheetSwipeClose({
+    enabled: open && isMobile,
+    canDismiss: true,
+    onDismiss: onClose,
+  })
 
   useEffect(() => {
     if (!open || !loading) {
       setElapsedSec(0)
       return
     }
-    const started = Date.now()
-    setElapsedSec(0)
-    const id = window.setInterval(() => {
-      setElapsedSec(Math.floor((Date.now() - started) / 1000))
-    }, 1000)
+    const base = startedAt ?? Date.now()
+    const sync = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)))
+    sync()
+    const id = window.setInterval(sync, 1000)
     return () => window.clearInterval(id)
-  }, [open, loading])
+  }, [open, loading, startedAt])
 
   useDialogFocus(open && source != null, panel, closeButton)
 
@@ -97,6 +119,7 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
       <div
         ref={panel}
         className="modal stock-pick-modal"
+        style={sheetSwipe.sheetStyle}
         role="dialog"
         aria-modal="true"
         aria-labelledby="stock-pick-title"
@@ -109,15 +132,16 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
           }
         }}
       >
-        <header className="stock-pick-header">
-          <div>
+        <div className="sheet-grab-bar" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
+        <header className="stock-pick-header" {...sheetSwipe.handleTouchProps}>
+          <div className="stock-pick-header-title">
             <span className="stock-pick-eyebrow">DeepSeek · 短线候选</span>
             <h2 id="stock-pick-title">AI 快速选股</h2>
           </div>
-          <div style={{ display: "flex", gap: 6 }}>
+          <div className="stock-pick-header-actions">
             {result && !loading ? (
               <button type="button" className="btn" onClick={handleCopyResult}>
-                {copied ? "已复制 ✓" : "复制选股结果"}
+                {copied ? "已复制 ✓" : copyFailed ? "复制失败" : "复制选股结果"}
               </button>
             ) : null}
             {loading && onCancel ? (
@@ -156,33 +180,31 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
                 {resolvedPicks.map(({ pick, resolved }, index) => {
                   const added = resolved.ok && (isWatched?.(resolved.code) ?? false)
                   const identity = resolved.ok ? `${resolved.name} ${resolved.code} ${resolved.marketLabel}` : ""
-                  const pickCodeNorm = normalizeStockCode(pick.code) || pick.code.trim()
-                  const sourceRow =
-                    source.rows.find(
-                      (row) => (normalizeStockCode(row["股票代码"]) || (row["股票代码"] || "").trim()) === pickCodeNorm,
-                    ) ?? null
+                  // 复用 resolveStockPickWatch 核验后的真实标的，防止 AI 幻觉错配代码或仅填名称时误查/失联
+                  const sourceRow = resolved.ok ? resolved.row : null
+                  const inspectCode = resolved.ok ? resolved.code : null
                   const hasAnalyzeFacts = sourceRow != null && Object.keys(sourceRow).length > 2
                   return (
                     <article className="stock-pick-card" key={`${pick.code}-${index}`}>
                       <div className="stock-pick-card-heading">
                         <span className="stock-pick-rank">{String(index + 1).padStart(2, "0")}</span>
                         <div className="stock-pick-identity">
-                          {onInspectStock ? (
+                          {onInspectStock && inspectCode ? (
                             <button
                               type="button"
                               className="stock-pick-identity-btn"
-                              onClick={() => onInspectStock(pick.code, sourceRow, scene)}
+                              onClick={() => onInspectStock(inspectCode, sourceRow, scene)}
                               title="点击查看 K 线与标的详情"
                             >
                               <h3>
-                                {pick.name} <em className="stock-pick-inspect-cue">↗</em>
+                                {resolved.ok ? resolved.name : pick.name} <em className="stock-pick-inspect-cue">↗</em>
                               </h3>
-                              <span>{pick.code}</span>
+                              <span>{inspectCode}</span>
                             </button>
                           ) : (
                             <>
                               <h3>{pick.name}</h3>
-                              <span>{pick.code}</span>
+                              <span>{pick.code || "--"}</span>
                             </>
                           )}
                         </div>
@@ -193,7 +215,7 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
                               type="button"
                               className="btn stock-pick-watch"
                               onClick={() => onAnalyzeStock(sourceRow, scene)}
-                              title={`对 ${pick.name} 发起单股深度复盘`}
+                              title={`对 ${resolved.ok ? resolved.name : pick.name} 发起单股深度复盘`}
                             >
                               深度复盘
                             </button>

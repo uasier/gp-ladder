@@ -55,18 +55,23 @@ export function computeSectorHeat(
   rows: StockRow[],
   rule: HighlightRule,
   sortBy: SectorSortKey = "heat",
+  onlyRisingWhenMixed = true,
 ): SectorHeatRow[] {
   if (rows.length === 0) return []
-  // 全市场快照同时含连涨(>0)与平/回调(0)标的时，热度聚焦于当日上涨/连涨标的，避免按行业总家数失真。
-  let hasPositive = false
-  let hasZero = false
-  for (let i = 0; i < rows.length; i += 1) {
-    const d = Number(rows[i]["连涨天数"]) || 0
-    if (d > 0) hasPositive = true
-    else hasZero = true
-    if (hasPositive && hasZero) break
+  // 全市场快照同时含连涨(>0)与平/回调(0)标的时，热度聚焦于当日上涨/连涨标的，避免按行业总家数失真；
+  // 策略命中结果集已由策略规则筛出（含温和回调买点），则保留全部命中标的。
+  let onlyRising = false
+  if (onlyRisingWhenMixed) {
+    let hasPositive = false
+    let hasZero = false
+    for (let i = 0; i < rows.length; i += 1) {
+      const d = Number(rows[i]["连涨天数"]) || 0
+      if (d > 0) hasPositive = true
+      else hasZero = true
+      if (hasPositive && hasZero) break
+    }
+    onlyRising = hasPositive && hasZero
   }
-  const onlyRising = hasPositive && hasZero
   const map = new Map<string, SectorAcc>()
 
   for (let i = 0; i < rows.length; i += 1) {

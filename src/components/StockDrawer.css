@@ -247,6 +247,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
   font-size: 10.5px;
   font-weight: 700;
@@ -279,19 +280,12 @@
 }
 
 .holder-card .holder-note,
-.holder-card .holder-retry,
 .character-card .character-note,
-.character-card .character-source,
-.character-card .holder-retry {
+.character-card .character-source {
   grid-column: 1 / -1;
   background: var(--surface-card);
   padding: 6px 9px;
   margin: 0;
-}
-
-.holder-card .holder-note,
-.character-card .character-note,
-.character-card .character-source {
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--muted);
@@ -304,9 +298,9 @@
   overflow-wrap: anywhere;
 }
 
-.holder-card .holder-retry,
-.character-card .holder-retry {
-  justify-self: start;
+.holder-card .holder-retry-row,
+.character-card .holder-retry-row {
+  align-items: flex-start;
 }
 
 .character-details {
@@ -441,6 +435,10 @@ html.is-mobile .drawer-handle-area {
   padding: 8px 0 4px;
   touch-action: none;
   cursor: grab;
+}
+
+html.is-mobile .inspector-head {
+  touch-action: none;
 }
 
 html.is-mobile .drawer-handle {

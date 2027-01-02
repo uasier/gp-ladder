@@ -72,6 +72,7 @@ export function useHistoryReplay({
         if (!unmountedRef.current && reqId === diffReqId.current) {
           setHistoryPrevDate(null)
           setHistoryPrevSnapshot(null)
+          setHistoryDiffOpen(false)
           showBanner(errorMessage(err, "加载前一日对比快照失败"), "error")
         }
       } finally {
@@ -88,17 +89,20 @@ export function useHistoryReplay({
       if (targetBoard === "jjzt") return
       const reqId = ++historyReqId.current
       diffReqId.current += 1
+      const switchingBoard = historySnapshotBoard !== targetBoard
       setHistoryLoading(true)
-      setHistoryPrevDate(null)
-      setHistoryPrevSnapshot(null)
       setHistoryDiffLoading(false)
-      if (historySnapshotBoard !== targetBoard) {
+      if (switchingBoard) {
+        setHistoryPrevDate(null)
+        setHistoryPrevSnapshot(null)
         setHistorySnapshot(null)
         setHistorySnapshotBoard(null)
       }
       try {
         const snap = await getHistorySnapshot(targetBoard, date)
         if (unmountedRef.current || reqId !== historyReqId.current || boardRef.current !== targetBoard) return
+        setHistoryPrevDate(null)
+        setHistoryPrevSnapshot(null)
         setHistoryDate(date)
         setHistorySnapshot(normalizeSnapshot(snap, date))
         setHistorySnapshotBoard(targetBoard)
@@ -129,6 +133,9 @@ export function useHistoryReplay({
   const handleExitHistory = useCallback(() => {
     historyReqId.current += 1
     diffReqId.current += 1
+    historyDateRef.current = null
+    historyLoadingRef.current = false
+    diffOpenRef.current = false
     setHistoryDate(null)
     setHistorySnapshot(null)
     setHistorySnapshotBoard(null)
@@ -182,6 +189,7 @@ export function useHistoryReplay({
         void loadHistoryDate(nextBoard, historyDateRef.current)
       } else if (historyLoadingRef.current) {
         historyReqId.current += 1
+        historyLoadingRef.current = false
         setHistoryLoading(false)
       }
     },

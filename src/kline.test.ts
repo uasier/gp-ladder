@@ -71,4 +71,13 @@ describe("kline math and geometry", () => {
     expect(geom20.candles[0].ma20).not.toBeNull()
     expect(geom20.candles[0].bar.date).toBe(bars90[70].date)
   })
+
+  it("keeps candle width narrower than step on 260-day dense span with CYQ reserve", () => {
+    const bars260 = sampleBars(260, true)
+    const geom = buildKlineGeometry(bars260, 360, 184, [], 260, 76)!
+    expect(geom.candles).toHaveLength(260)
+    const step = (geom.plotRight - geom.plotLeft) / 260
+    expect(geom.candles[0].width).toBeLessThan(step)
+    expect(geom.candles[0].width).toBeGreaterThanOrEqual(0.65)
+  })
 })

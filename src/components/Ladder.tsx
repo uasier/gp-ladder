@@ -214,9 +214,22 @@ export const Ladder = memo(function Ladder({
     [filtered, viewMode, recentUptrend, strategyId, strategyEvalOpts],
   )
 
-  // 当键盘切股或外部跳转（历史回溯/板块热度/AI选股）选中标的时，自动扩展分批上限并平滑滚入视口。
+  const containerRef = useRef<HTMLDivElement>(null)
+  const lastScrolledKeyRef = useRef<string | null>(null)
+  const pendingScrollCodeRef = useRef<string | null>(null)
+
+  // 当键盘切股或外部跳转（历史回溯/板块热度/AI选股）选中标的时，自动扩展分批上限并平滑滚入视口；
+  // 用户浏览中触发 loadMore 增量加载时绝不把滚动条强行拉回已选标的。
   useEffect(() => {
-    if (!selectedCode) return
+    if (!selectedCode) {
+      lastScrolledKeyRef.current = null
+      pendingScrollCodeRef.current = null
+      return
+    }
+    const scrollKey = `${selectedCode}|${viewMode}`
+    const shouldScroll =
+      lastScrolledKeyRef.current !== scrollKey || pendingScrollCodeRef.current === selectedCode
+    if (!shouldScroll) return
     let targetIdx = -1
     if (viewMode === "list") {
       targetIdx = filtered.findIndex((row) => row["股票代码"] === selectedCode)
@@ -233,14 +246,23 @@ export const Ladder = memo(function Ladder({
     }
     if (targetIdx < 0) return
     if (filtered.length > visibleLimit && targetIdx >= visibleLimit) {
+      pendingScrollCodeRef.current = selectedCode
       const next = Math.min(filtered.length, Math.ceil((targetIdx + 1) / batchSize) * batchSize)
       setLimitState({ list: filtered, mode: viewMode, limit: next })
+      return
     }
+    lastScrolledKeyRef.current = scrollKey
+    pendingScrollCodeRef.current = null
     let innerFrame = 0
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(selectedCode)
+        : selectedCode.replace(/["\\]/g, "\\$&")
     const frame = window.requestAnimationFrame(() => {
       innerFrame = window.requestAnimationFrame(() => {
-        document
-          .querySelector<HTMLElement>(`[data-stock-code="${selectedCode}"]`)
+        const root = containerRef.current ?? document
+        root
+          .querySelector<HTMLElement>(`[data-stock-code="${escaped}"]`)
           ?.scrollIntoView?.({ block: "nearest" })
       })
     })
@@ -379,16 +401,18 @@ export const Ladder = memo(function Ladder({
     const primarySortKey: SortKey = strategyId ? "strategyScore" : "days"
     const heroSortKey: SortKey =
       strategyId === "jjzt-open-red"
-        ? "todayPct"
-        : strategyId
-          ? "strategyScore"
-          : recentUptrend
-            ? "trendPct"
-            : board === "jjzt"
-              ? "todayPct"
-              : "pct"
+        ? "openGainPct"
+        : strategyId === "zt-strong-first-board"
+          ? "firstSeal"
+          : strategyId
+            ? "profitRatio"
+            : recentUptrend
+              ? "trendPct"
+              : board === "jjzt"
+                ? "openGainPct"
+                : "pct"
     return (
-      <div className={`table-wrap${loading ? " is-loading-dim" : ""}`}>
+      <div ref={containerRef} className={`table-wrap${loading ? " is-loading-dim" : ""}`}>
         <table className="list modern-table">
           <colgroup>
             <col className="col-w-stock" />
@@ -453,7 +477,6 @@ export const Ladder = memo(function Ladder({
                   strategyId={strategyId}
                   strategyPullbackOnly={strategyPullbackOnly}
                   strategyIncludeAccel={strategyIncludeAccel}
-                  isMobile={isMobile}
                   onSelect={onSelect}
                   onCopyCode={handleCopyCode}
                   onContextStock={onContextStock}
@@ -478,6 +501,7 @@ export const Ladder = memo(function Ladder({
 
   return (
     <div
+      ref={containerRef}
       className={`ladder-list${loading ? " is-loading-dim" : ""}`}
       onPointerDown={handleContainerPointerDown}
       onPointerMove={press.onPointerMove}
@@ -648,7 +672,6 @@ const StockTableRow = memo(function StockTableRow({
   strategyId,
   strategyPullbackOnly,
   strategyIncludeAccel,
-  isMobile,
   onSelect,
   onCopyCode,
   onContextStock,
@@ -666,7 +689,6 @@ const StockTableRow = memo(function StockTableRow({
   strategyId?: StrategyId | null
   strategyPullbackOnly?: boolean
   strategyIncludeAccel?: boolean
-  isMobile: boolean
   onSelect: (code: string) => void
   onCopyCode: (code: string) => void
   onContextStock: (item: StockRow, x: number, y: number) => void
@@ -765,30 +787,33 @@ const StockTableRow = memo(function StockTableRow({
     >
       <td>
         <div className="table-stock-cell">
-          {hl ? <span className="hl-dot" title="满足精选规则" /> : null}
-          <span className="table-stock-name" title={item["股票简称"]}>{item["股票简称"]}</span>
-          <button
-            type="button"
-            className={`code-copy-inline${copied ? " copied" : ""}`}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation()
-              onCopyCode(code)
-            }}
-            title="点击复制股票代码"
-          >
-            {copied ? "已复制" : code}
-          </button>
-          {stratEval && stratTel?.conc70 != null ? (
-            <span className="table-trend-tag" title={`${stratEval.stageLabel} · ${stratEval.summaryBadge}`}>
-              集中{stratTel.conc70.toFixed(1)}%
-            </span>
-          ) : uptrend ? (
-            <span className="table-trend-tag" title={formatUptrendSummary(uptrend)}>
-              {uptrend.days}日{uptrend.downDays > 0 ? `${uptrend.upDays}阳${uptrend.downDays}阴` : `${uptrend.upDays}连阳`}
-            </span>
-          ) : null}
-          {isMobile ? <TonghuashunButton code={code} name={item["股票简称"]} /> : null}
+          <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0, maxWidth: "100%" }}>
+            {hl ? <span className="hl-dot" title="满足精选规则" /> : null}
+            <span className="table-stock-name" title={item["股票简称"]}>{item["股票简称"]}</span>
+          </div>
+          <span className="table-stock-sub">
+            <button
+              type="button"
+              className={`code-copy-inline${copied ? " copied" : ""}`}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                onCopyCode(code)
+              }}
+              title="点击复制股票代码"
+            >
+              {copied ? "已复制" : code}
+            </button>
+            {stratEval && stratTel?.conc70 != null ? (
+              <span className="table-trend-tag" title={`${stratEval.stageLabel} · ${stratEval.summaryBadge}`}>
+                集中{stratTel.conc70.toFixed(1)}%
+              </span>
+            ) : uptrend ? (
+              <span className="table-trend-tag" title={formatUptrendSummary(uptrend)}>
+                {uptrend.days}日{uptrend.downDays > 0 ? `${uptrend.upDays}阳${uptrend.downDays}阴` : `${uptrend.upDays}连阳`}
+              </span>
+            ) : null}
+          </span>
         </div>
       </td>
       <td className="num">

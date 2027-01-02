@@ -577,14 +577,13 @@ html[data-theme="light"] .ws-seg-4 button.on {
     width: min(296px, 86vw);
     z-index: 55;
     box-shadow: var(--shadow-lg);
-    padding-top: env(safe-area-inset-top);
     overscroll-behavior: contain;
   }
   .ws-mobile-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 10px 12px;
+    padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
     border-bottom: 1px solid var(--border);
     background: var(--surface);
     position: sticky;

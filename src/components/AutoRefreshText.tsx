@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react"
+import { memo, useEffect, useRef, useState } from "react"
 import { formatCountdown } from "../tradingClock"
 
 type Props = {
@@ -14,18 +14,34 @@ export const AutoRefreshText = memo(function AutoRefreshText({
   prefix = "",
 }: Props) {
   const [now, setNow] = useState(() => Date.now())
+  const prevDueAtRef = useRef<number | null>(dueAt)
 
   useEffect(() => {
+    prevDueAtRef.current = dueAt
     if (dueAt == null) return
     setNow(Date.now())
-    const id = window.setInterval(() => {
+    const sync = () => {
       if (typeof document !== "undefined" && document.hidden) return
       setNow(Date.now())
-    }, 1000)
-    return () => window.clearInterval(id)
+    }
+    const id = window.setInterval(sync, 1000)
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) setNow(Date.now())
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility)
+    }
+    return () => {
+      window.clearInterval(id)
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility)
+      }
+    }
   }, [dueAt])
 
   if (dueAt == null) return <>{fallback}</>
-  const remainSec = Math.max(0, Math.ceil((dueAt - now) / 1000))
+  // 当 dueAt 刚从 null 变为新时间戳时，首帧直接使用当前时刻避免闪现过期拉长的倒计时
+  const effectiveNow = prevDueAtRef.current !== dueAt ? Math.max(now, Date.now()) : now
+  const remainSec = Math.max(0, Math.ceil((dueAt - effectiveNow) / 1000))
   return <>{`${prefix}${formatCountdown(remainSec)}`}</>
 })

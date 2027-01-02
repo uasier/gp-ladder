@@ -1,6 +1,14 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type TouchEvent as ReactTouchEvent } from "react"
 import "./StockDrawer.css"
 import { isTauri } from "../api"
+import {
+  dampedOffset,
+  hasHorizontalScrollAncestor,
+  isInteractiveTouchTarget,
+  shouldDismissSheet,
+  shouldTriggerHorizontalSwipe,
+  triggerHaptic,
+} from "../gestures"
 import { useAsyncStockResource } from "../hooks/useAsyncStockResource"
 import { useCopyFeedback } from "../hooks/useCopyFeedback"
 import { useDialogFocus } from "../hooks/useDialogFocus"
@@ -81,11 +89,23 @@ function StockDrawerContent({
 }: Omit<Props, "item"> & { item: StockRow }) {
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [dragY, setDragY] = useState(0)
+  const [dragX, setDragX] = useState(0)
+  const [swipeHint, setSwipeHint] = useState<{ side: "left" | "right"; label: string; ready: boolean } | null>(null)
   const isMobile = useIsMobile()
   const panelRef = useRef<HTMLElement>(null)
   const bodyScrollRef = useRef<HTMLDivElement>(null)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
-  const swipeStartRef = useRef<{ y: number; at: number } | null>(null)
+  const swipeStartRef = useRef<{
+    x: number
+    y: number
+    at: number
+    fromHeader: boolean
+    canDragDown: boolean
+    canSwipeHorizontal: boolean
+    mode: "pending" | "down" | "horizontal" | "ignore"
+    hapticFired: boolean
+  } | null>(null)
+  const dragYRef = useRef(0)
   const itemCode = item["股票代码"]
   const { copied, copy } = useCopyFeedback(1600, itemCode)
   const { phase: klinePhase, retry: retryKline } = useAsyncStockResource(
@@ -97,41 +117,143 @@ function StockDrawerContent({
 
   useEffect(() => {
     setConfirmRemove(false)
+    swipeStartRef.current = null
+    dragYRef.current = 0
     setDragY(0)
+    setDragX(0)
+    setSwipeHint(null)
     if (bodyScrollRef.current) {
       bodyScrollRef.current.scrollTop = 0
     }
-  }, [itemCode, watchEntry?.code])
+  }, [itemCode])
+
+  useEffect(() => {
+    setConfirmRemove(false)
+  }, [watchEntry?.code])
 
   // 仅在浮层抽屉模式下捕获对话框焦点；宽屏内嵌分屏模式允许自由点选左侧榜单与方向键切股
   useDialogFocus(Boolean(itemCode) && !inline, panelRef, closeBtnRef)
 
-  function handleSwipeStart(e: React.TouchEvent) {
-    if (inline || !isMobile) return
-    const touch = e.touches[0]
-    if (!touch) return
-    swipeStartRef.current = { y: touch.clientY, at: Date.now() }
-  }
-
-  function handleSwipeMove(e: React.TouchEvent) {
-    if (!swipeStartRef.current) return
-    const touch = e.touches[0]
-    if (!touch) return
-    const dy = touch.clientY - swipeStartRef.current.y
-    if (dy > 0) setDragY(Math.min(dy, 320))
-  }
-
-  function handleSwipeEnd() {
-    if (!swipeStartRef.current) return
-    const elapsed = Math.max(1, Date.now() - swipeStartRef.current.at)
-    const fastSwipe = dragY > 45 && elapsed < 260
+  function resetSwipe() {
     swipeStartRef.current = null
-    if (dragY > 85 || fastSwipe) {
-      setDragY(0)
-      onClose()
+    dragYRef.current = 0
+    setDragY(0)
+    setDragX(0)
+    setSwipeHint(null)
+  }
+
+  function handleSwipeStart(e: ReactTouchEvent) {
+    if (inline || !isMobile) return
+    if (e.touches.length !== 1) {
+      resetSwipe()
       return
     }
-    setDragY(0)
+    const targetEl = e.target as HTMLElement | null
+    const fromHeader = Boolean(targetEl?.closest(".drawer-handle-area, .inspector-head"))
+    if (fromHeader && isInteractiveTouchTarget(e.target)) return
+    const touch = e.touches[0]
+    if (!touch) return
+    const canDragDown = fromHeader || (bodyScrollRef.current?.scrollTop ?? 0) <= 1
+    const canSwipeHorizontal =
+      (Boolean(onPrev) || Boolean(onNext)) &&
+      !hasHorizontalScrollAncestor(e.target, panelRef.current)
+    if (!canDragDown && !canSwipeHorizontal) return
+    dragYRef.current = 0
+    swipeStartRef.current = {
+      x: touch.clientX,
+      y: touch.clientY,
+      at: Date.now(),
+      fromHeader,
+      canDragDown,
+      canSwipeHorizontal,
+      mode: "pending",
+      hapticFired: false,
+    }
+  }
+
+  function handleSwipeMove(e: ReactTouchEvent) {
+    const s = swipeStartRef.current
+    if (!s || s.mode === "ignore") return
+    if (e.touches.length !== 1) {
+      resetSwipe()
+      return
+    }
+    const touch = e.touches[0]
+    if (!touch) return
+    const dx = touch.clientX - s.x
+    const dy = touch.clientY - s.y
+    if (s.mode === "pending") {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
+      const stillAtTop = s.fromHeader || (bodyScrollRef.current?.scrollTop ?? 0) <= 1
+      if (s.canDragDown && stillAtTop && dy > 0 && dy >= Math.abs(dx) * 1.15) {
+        s.mode = "down"
+      } else if (s.canSwipeHorizontal && Math.abs(dx) > Math.abs(dy) * 1.35) {
+        s.mode = "horizontal"
+      } else {
+        s.mode = "ignore"
+        return
+      }
+    }
+    if (s.mode === "down") {
+      const clamped = dy > 0 ? Math.min(dy, 320) : 0
+      dragYRef.current = clamped
+      setDragY(clamped)
+      return
+    }
+    const hasTarget = dx > 0 ? Boolean(onPrev) : Boolean(onNext)
+    const peek = (dx > 0 ? 1 : -1) * dampedOffset(Math.abs(dx), hasTarget ? 48 : 16)
+    setDragX(peek)
+    if (hasTarget && Math.abs(dx) >= 24) {
+      const ready = Math.abs(dx) >= 64
+      if (ready && !s.hapticFired) {
+        s.hapticFired = true
+        triggerHaptic(8)
+      } else if (!ready) {
+        s.hapticFired = false
+      }
+      setSwipeHint({
+        side: dx > 0 ? "left" : "right",
+        label: dx > 0 ? "上一只" : "下一只",
+        ready,
+      })
+    } else {
+      setSwipeHint(null)
+    }
+  }
+
+  function handleSwipeCancel() {
+    resetSwipe()
+  }
+
+  function handleSwipeEnd(e: ReactTouchEvent) {
+    const start = swipeStartRef.current
+    if (!start) return
+    const endTouch = e.changedTouches[0]
+    const dx = endTouch ? endTouch.clientX - start.x : 0
+    const dy = endTouch ? endTouch.clientY - start.y : 0
+    const elapsed = Math.max(1, Date.now() - start.at)
+    const mode = start.mode
+    const hapticFired = start.hapticFired
+    const finalDy =
+      mode === "down" ? Math.max(dragYRef.current, Math.max(0, Math.min(dy, 320))) : 0
+    resetSwipe()
+    if (mode === "down") {
+      if (shouldDismissSheet(finalDy, elapsed, 85, 45, 260)) {
+        triggerHaptic(8)
+        onClose()
+      }
+      return
+    }
+    if (mode === "horizontal") {
+      const dir = shouldTriggerHorizontalSwipe(dx, dy, elapsed, 64, 40, 260, 1.35)
+      if (dir === "right" && onPrev) {
+        if (!hapticFired) triggerHaptic(8)
+        onPrev()
+      } else if (dir === "left" && onNext) {
+        if (!hapticFired) triggerHaptic(8)
+        onNext()
+      }
+    }
   }
   const hasStreak = Boolean(item["连板天数"] || item["连涨天数"])
   const streakDays = Number(item["连板天数"] || item["连涨天数"]) || 0
@@ -190,12 +312,23 @@ function StockDrawerContent({
   return (
     <>
       {!inline ? <div className="mask open" onClick={onClose} /> : null}
+      {!inline && swipeHint ? (
+        <div
+          className={`gesture-edge-pill is-${swipeHint.side}${swipeHint.ready ? " is-ready" : ""}`}
+          aria-hidden="true"
+        >
+          {swipeHint.side === "left" ? `← ${swipeHint.label}` : `${swipeHint.label} →`}
+        </div>
+      ) : null}
       <aside
         ref={panelRef}
         className={inline ? "inspector-pane" : "drawer open modern-drawer"}
         style={
-          !inline && isMobile && dragY > 0
-            ? { transform: `translateY(${dragY}px)`, transition: "none" }
+          !inline && isMobile && (dragY > 0 || dragX !== 0)
+            ? {
+                transform: dragY > 0 ? `translateY(${dragY}px)` : `translateX(${dragX}px)`,
+                transition: "none",
+              }
             : undefined
         }
         data-stock-drawer="true"
@@ -203,27 +336,19 @@ function StockDrawerContent({
         aria-modal={inline ? undefined : "true"}
         aria-label={`${item["股票简称"] || code} 标的详情`}
         tabIndex={-1}
+        onTouchStart={handleSwipeStart}
+        onTouchMove={handleSwipeMove}
+        onTouchEnd={handleSwipeEnd}
+        onTouchCancel={handleSwipeCancel}
       >
         {!inline ? (
-          <div
-            className="drawer-handle-area"
-            onTouchStart={handleSwipeStart}
-            onTouchMove={handleSwipeMove}
-            onTouchEnd={handleSwipeEnd}
-            onTouchCancel={handleSwipeEnd}
-          >
+          <div className="drawer-handle-area">
             <div className="drawer-handle" />
           </div>
         ) : null}
 
         {/* 顶部标头 */}
-        <div
-          className="inspector-head"
-          onTouchStart={handleSwipeStart}
-          onTouchMove={handleSwipeMove}
-          onTouchEnd={handleSwipeEnd}
-          onTouchCancel={handleSwipeEnd}
-        >
+        <div className="inspector-head">
           <div className="inspector-title-col">
             <div className="inspector-name-line">
               <h2>{item["股票简称"]}</h2>

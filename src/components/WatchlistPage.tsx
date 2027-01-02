@@ -2,6 +2,7 @@ import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState
 import "./WatchlistPage.css"
 import type { RefObject } from "react"
 import type { BoardKind } from "../types"
+import { useCopyFeedback } from "../hooks/useCopyFeedback"
 import { pctClass } from "../stock"
 import { TonghuashunButton } from "./TonghuashunButton"
 import {
@@ -25,6 +26,7 @@ import {
   watchMarketOptions,
   type WatchAlertFilter,
   type WatchColumnId,
+  type WatchPnlFilter,
   type WatchPrefs,
   type WatchQuery,
   type WatchRangeKey,
@@ -34,6 +36,7 @@ import {
   WATCH_GROUP_PRESETS,
   changeSinceAdded,
   countWatchAlerts,
+  displayedIndustry,
   formatAlertSummary,
   formatAmount,
   formatSignedPct,
@@ -43,6 +46,7 @@ import {
   sourceLabel,
   watchAlertLabel,
   watchAlertStatus,
+  watchMarketLabel,
   watchSortValue,
   type BatchWatchAddResult,
   type WatchEntry,
@@ -65,6 +69,7 @@ type Props = {
   quoteError: string | null
   selectedCode?: string | null
   requestedAlertFilter?: { filter: WatchAlertFilter; nonce: number } | null
+  onConsumeAlertFilter?: () => void
   searchRef?: RefObject<HTMLInputElement | null>
   onAdd: () => void
   onEdit: (entry: WatchEntry) => void
@@ -73,6 +78,7 @@ type Props = {
   onBatchRemove?: (codes: string[]) => Promise<void>
   onBatchGroup?: (codes: string[], group: string) => Promise<void>
   onOpen: (entry: WatchEntry) => void
+  onAnalyze?: (entry: WatchEntry) => void
   onRefresh: () => void
   onRetry: () => void
   onOpenPage: (page: BoardKind) => void
@@ -83,14 +89,14 @@ const SORTS: Array<[string, string]> = [
   ["addedDate:desc", "自选日期 · 新到旧"],
   ["addedDate:asc", "自选日期 · 旧到新"],
   ["alert:desc", "价格提醒 · 优先触发"],
-  ["addedPrice:desc", "自选价格 · 高到低"],
-  ["addedPrice:asc", "自选价格 · 低到高"],
-  ["price:desc", "现价 · 高到低"],
-  ["price:asc", "现价 · 低到高"],
   ["change:desc", "自选以来 · 涨幅高"],
   ["change:asc", "自选以来 · 跌幅深"],
   ["todayPct:desc", "今日涨跌 · 高到低"],
   ["todayPct:asc", "今日涨跌 · 低到高"],
+  ["price:desc", "现价 · 高到低"],
+  ["price:asc", "现价 · 低到高"],
+  ["addedPrice:desc", "自选价格 · 高到低"],
+  ["addedPrice:asc", "自选价格 · 低到高"],
   ["riseDays:desc", "连涨天数 · 多到少"],
   ["riseDays:asc", "连涨天数 · 少到多"],
   ["group:asc", "分组"],
@@ -124,6 +130,12 @@ function storePrefs(prefs: WatchPrefs) {
   }
 }
 
+function hasActiveTextSelection(): boolean {
+  if (typeof window === "undefined") return false
+  const sel = window.getSelection?.()
+  return Boolean(sel && !sel.isCollapsed && sel.toString().trim().length > 0)
+}
+
 export function WatchlistPage({
   items,
   quotes,
@@ -133,6 +145,7 @@ export function WatchlistPage({
   quoteError,
   selectedCode = null,
   requestedAlertFilter = null,
+  onConsumeAlertFilter,
   searchRef,
   onAdd,
   onEdit,
@@ -141,6 +154,7 @@ export function WatchlistPage({
   onBatchRemove,
   onBatchGroup,
   onOpen,
+  onAnalyze,
   onRefresh,
   onRetry,
   onOpenPage,
@@ -205,15 +219,70 @@ export function WatchlistPage({
   const markets = useMemo(() => watchMarketOptions(items), [items])
   const industries = useMemo(() => watchIndustryOptions(items, quotes), [items, quotes])
   const groups = useMemo(() => watchGroupOptions(items), [items])
-  const hasUngrouped = useMemo(
-    () => groups.length > 0 && items.some((item) => !(item.group || "").trim()),
-    [groups.length, items],
-  )
+  const { groupCounts, ungroupedCount } = useMemo(() => {
+    const counts = new Map<string, number>()
+    let ungrouped = 0
+    for (const item of items) {
+      const g = (item.group || "").trim()
+      if (g) counts.set(g, (counts.get(g) ?? 0) + 1)
+      else ungrouped += 1
+    }
+    return { groupCounts: counts, ungroupedCount: ungrouped }
+  }, [items])
+  const hasUngrouped = groups.length > 0 && ungroupedCount > 0
 
   const alerts = useMemo(() => countWatchAlerts(items, quotes), [items, quotes])
-
   const activeAlertFilter: WatchAlertFilter =
     query.alertFilter || (query.onlyAlerts ? "all" : "")
+  const activePnlFilter: WatchPnlFilter = query.pnlFilter || ""
+
+  const {
+    above,
+    below,
+    avgReturn,
+    winRate,
+    avgToday,
+    todayUp,
+    todayDown,
+    alertConfiguredCount,
+  } = useMemo(() => {
+    let upCount = 0
+    let downCount = 0
+    let retSum = 0
+    let retCount = 0
+    let todaySum = 0
+    let todayCount = 0
+    let tUp = 0
+    let tDown = 0
+    let configured = 0
+    for (const item of items) {
+      if (item.targetPrice != null || item.stopPrice != null) configured += 1
+      const q = quotes[item.code]
+      const delta = changeSinceAdded(item.addedPrice, q?.price)
+      if (delta != null) {
+        retSum += delta
+        retCount += 1
+        if (delta > 0) upCount += 1
+        else if (delta < 0) downCount += 1
+      }
+      if (q?.changePct != null && Number.isFinite(q.changePct)) {
+        todaySum += q.changePct
+        todayCount += 1
+        if (q.changePct > 0) tUp += 1
+        else if (q.changePct < 0) tDown += 1
+      }
+    }
+    return {
+      above: upCount,
+      below: downCount,
+      avgReturn: retCount > 0 ? retSum / retCount : null,
+      winRate: retCount > 0 ? Math.round((upCount / retCount) * 100) : null,
+      avgToday: todayCount > 0 ? todaySum / todayCount : null,
+      todayUp: tUp,
+      todayDown: tDown,
+      alertConfiguredCount: configured,
+    }
+  }, [items, quotes])
 
   useEffect(() => {
     if (!requestedAlertFilter?.nonce) return
@@ -222,7 +291,15 @@ export function WatchlistPage({
       alertFilter: requestedAlertFilter.filter,
       onlyAlerts: requestedAlertFilter.filter === "all",
     }))
-  }, [requestedAlertFilter])
+    onConsumeAlertFilter?.()
+  }, [requestedAlertFilter, onConsumeAlertFilter])
+
+  useEffect(() => {
+    if (!selectedCode || typeof document === "undefined") return
+    document
+      .querySelector<HTMLElement>(`.watch-page [data-stock-code="${selectedCode}"]`)
+      ?.scrollIntoView?.({ block: "nearest" })
+  }, [selectedCode])
 
   useEffect(() => {
     if (!onVisibleCodesChange) return
@@ -258,38 +335,17 @@ export function WatchlistPage({
         next.onlyAlerts = false
         changed = true
       }
+      if (
+        (prev.pnlFilter === "profit" && above === 0) ||
+        (prev.pnlFilter === "loss" && below === 0)
+      ) {
+        next.pnlFilter = ""
+        changed = true
+      }
       return changed ? next : prev
     })
-  }, [groups, hasUngrouped, industries, markets, alerts.total, alerts.target, alerts.stop])
-  const { above, below, avgReturn, winRate, avgToday } = useMemo(() => {
-    let upCount = 0
-    let downCount = 0
-    let retSum = 0
-    let retCount = 0
-    let todaySum = 0
-    let todayCount = 0
-    for (const item of items) {
-      const q = quotes[item.code]
-      const delta = changeSinceAdded(item.addedPrice, q?.price)
-      if (delta != null) {
-        retSum += delta
-        retCount += 1
-        if (delta > 0) upCount += 1
-        else if (delta < 0) downCount += 1
-      }
-      if (q?.changePct != null && Number.isFinite(q.changePct)) {
-        todaySum += q.changePct
-        todayCount += 1
-      }
-    }
-    return {
-      above: upCount,
-      below: downCount,
-      avgReturn: retCount > 0 ? retSum / retCount : null,
-      winRate: retCount > 0 ? Math.round((upCount / retCount) * 100) : null,
-      avgToday: todayCount > 0 ? todaySum / todayCount : null,
-    }
-  }, [items, quotes])
+  }, [groups, hasUngrouped, industries, markets, alerts.total, alerts.target, alerts.stop, above, below])
+
   const effectiveExportScope = exportScope === "filtered" && visible.length === 0 ? "all" : exportScope
   const exportCount = effectiveExportScope === "all" ? items.length : visible.length
   const activeRangeCount = useMemo(
@@ -305,18 +361,42 @@ export function WatchlistPage({
           query.industry ||
           query.group ||
           activeAlertFilter ||
+          activePnlFilter ||
           activeRangeCount > 0,
       ),
-    [query.keyword, query.market, query.industry, query.group, activeAlertFilter, activeRangeCount],
+    [query.keyword, query.market, query.industry, query.group, activeAlertFilter, activePnlFilter, activeRangeCount],
   )
   const visibleCodeSet = useMemo(() => new Set(visible.map((item) => item.code)), [visible])
   const visibleSelectedCodes = useMemo(
     () => [...selectedCodes].filter((code) => visibleCodeSet.has(code)),
     [selectedCodes, visibleCodeSet],
   )
+  const visibleSelectedKey = visibleSelectedCodes.join(",")
+
+  useEffect(() => {
+    setBatchConfirmRemove(false)
+  }, [visibleSelectedKey])
+
+  useEffect(() => {
+    setPendingCode((cur) =>
+      cur && (!existingCodes.has(cur) || !visibleCodeSet.has(cur)) ? null : cur,
+    )
+  }, [existingCodes, visibleCodeSet])
   const hiddenSelectedCount = selectedCodes.size - visibleSelectedCodes.length
   const allVisibleSelected =
     visible.length > 0 && visible.every((item) => selectedCodes.has(item.code))
+  const sortValue = watchSortValue(sortKey, sortDir)
+  const sortOptions = SORTS.some(([value]) => value === sortValue)
+    ? SORTS
+    : [[sortValue, `${columnLabel(sortKey)} · ${sortDir === "asc" ? "升序" : "降序"}`], ...SORTS] as Array<[string, string]>
+
+  const commitPrefs = useCallback((updater: (prev: WatchPrefs) => WatchPrefs) => {
+    setPrefs((prev) => {
+      const next = updater(prev)
+      storePrefs(next)
+      return next
+    })
+  }, [])
 
   function toggleAlertFilter(target: Exclude<WatchAlertFilter, "">) {
     setQuery((prev) => {
@@ -324,6 +404,13 @@ export function WatchlistPage({
       const next: WatchAlertFilter = cur === target ? "" : target
       return { ...prev, alertFilter: next, onlyAlerts: next === "all" }
     })
+  }
+
+  function togglePnlFilter(target: Exclude<WatchPnlFilter, "">) {
+    setQuery((prev) => ({
+      ...prev,
+      pnlFilter: prev.pnlFilter === target ? "" : target,
+    }))
   }
 
   function togglePanel(which: "filters" | "columns" | "export") {
@@ -343,18 +430,6 @@ export function WatchlistPage({
       setColumnsOpen(false)
     }
   }
-  const sortValue = watchSortValue(sortKey, sortDir)
-  const sortOptions = SORTS.some(([value]) => value === sortValue)
-    ? SORTS
-    : [[sortValue, `${columnLabel(sortKey)} · ${sortDir === "asc" ? "升序" : "降序"}`], ...SORTS] as Array<[string, string]>
-
-  const commitPrefs = useCallback((updater: (prev: WatchPrefs) => WatchPrefs) => {
-    setPrefs((prev) => {
-      const next = updater(prev)
-      storePrefs(next)
-      return next
-    })
-  }, [])
 
   function toggleSort(key: WatchSortKey) {
     if (sortKey === key) {
@@ -447,23 +522,29 @@ export function WatchlistPage({
     }
   }
 
-  const confirmRemove = useCallback(async (code: string) => {
-    setRemoving(true)
-    try {
-      await onRemove(code)
-      if (mountedRef.current) setPendingCode(null)
-    } catch {
-      /* 上层已提示失败，保留确认状态以便重试。 */
-    } finally {
-      if (mountedRef.current) setRemoving(false)
-    }
-  }, [onRemove])
+  const confirmRemove = useCallback(
+    async (code: string) => {
+      setRemoving(true)
+      try {
+        await onRemove(code)
+        if (mountedRef.current) setPendingCode(null)
+      } catch {
+        /* 上层已提示失败，保留确认状态以便重试。 */
+      } finally {
+        if (mountedRef.current) setRemoving(false)
+      }
+    },
+    [onRemove],
+  )
 
   const handleAskRemove = useCallback((code: string) => setPendingCode(code), [])
   const handleCancelRemove = useCallback(() => setPendingCode(null), [])
-  const handleConfirmRemove = useCallback((code: string) => {
-    void confirmRemove(code)
-  }, [confirmRemove])
+  const handleConfirmRemove = useCallback(
+    (code: string) => {
+      void confirmRemove(code)
+    },
+    [confirmRemove],
+  )
 
   async function runExport() {
     const rows = effectiveExportScope === "all" ? sortedAll : visible
@@ -485,22 +566,58 @@ export function WatchlistPage({
   }
 
   if (!loaded) {
-    return <div className="empty-state-modern"><h3>正在读取自选池…</h3></div>
+    return (
+      <div className="empty-state-modern" role="status" aria-live="polite">
+        <div className="empty-icon-wrap">
+          <span className="refresh-banner-spinner" aria-hidden="true" />
+        </div>
+        <h3>正在读取自选池…</h3>
+      </div>
+    )
   }
 
   return (
     <section className={`watch-page is-${prefs.view}`} aria-label="自选池">
+      {/* 精炼顶栏：标题 + 核心操作 */}
       <header className="watch-head">
-        <div>
-          <h2>自选池</h2>
-          <p>记录加入日期、当时价格和原因。现价单独刷新，不会覆盖自选价格。仅作个人记录，不构成投资建议。</p>
+        <div className="watch-head-title">
+          <div className="watch-head-title-row">
+            <h2>自选池</h2>
+            {items.length > 0 ? (
+              <span className="watch-head-count font-mono">{items.length} 只</span>
+            ) : null}
+          </div>
+          <p>现价单独刷新，不覆盖自选成本价与记录 · 仅供个人复盘参考</p>
         </div>
         <div className="watch-head-actions">
           <div className="view-mode-toggle" role="group" aria-label="自选视图">
-            <button type="button" className={prefs.view === "cards" ? "on" : ""} onClick={() => commitPrefs((prev) => ({ ...prev, view: "cards" }))}>卡片</button>
-            <button type="button" className={prefs.view === "list" ? "on" : ""} onClick={() => commitPrefs((prev) => ({ ...prev, view: "list" }))}>列表</button>
+            <button
+              type="button"
+              className={prefs.view === "cards" ? "on" : ""}
+              aria-pressed={prefs.view === "cards"}
+              onClick={() => commitPrefs((prev) => ({ ...prev, view: "cards" }))}
+            >
+              卡片
+            </button>
+            <button
+              type="button"
+              className={prefs.view === "list" ? "on" : ""}
+              aria-pressed={prefs.view === "list"}
+              onClick={() => commitPrefs((prev) => ({ ...prev, view: "list" }))}
+            >
+              列表
+            </button>
           </div>
-          <button type="button" className="btn" onClick={onRefresh} disabled={refreshing || items.length === 0}>
+          <button
+            type="button"
+            className={`btn watch-refresh-btn${refreshing ? " is-loading" : ""}`}
+            onClick={onRefresh}
+            disabled={refreshing || items.length === 0}
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
             {refreshing ? "刷新中…" : "刷新行情"}
           </button>
           {onBatchAdd ? (
@@ -508,200 +625,392 @@ export function WatchlistPage({
               批量导入
             </button>
           ) : null}
-          <button type="button" className="btn primary" onClick={onAdd}>添加自选</button>
+          <button type="button" className="btn primary" onClick={onAdd}>
+            + 添加自选
+          </button>
         </div>
       </header>
 
-      <div className="watch-summary">
-        <span><strong>{items.length}</strong> 只自选</span>
-        <span className="up">高于成本 {above}</span>
-        <span className="down">低于成本 {below}</span>
-        {avgReturn != null ? (
-          <span className={`font-mono ${avgReturn > 0 ? "up" : avgReturn < 0 ? "down" : ""}`}>
-            均盈 {avgReturn > 0 ? "+" : ""}{avgReturn.toFixed(2)}%
-          </span>
-        ) : null}
-        {winRate != null ? <span className="font-mono">胜率 {winRate}%</span> : null}
-        {avgToday != null ? (
-          <span className={`font-mono ${avgToday > 0 ? "up" : avgToday < 0 ? "down" : ""}`}>
-            今日均涨 {avgToday > 0 ? "+" : ""}{avgToday.toFixed(2)}%
-          </span>
-        ) : null}
-        {alerts.target > 0 ? (
-          <button
-            type="button"
-            className={`watch-alert-summary is-target${activeAlertFilter === "hit-target" ? " on" : ""}`}
-            aria-pressed={activeAlertFilter === "hit-target"}
-            onClick={() => toggleAlertFilter("hit-target")}
-            title="点击仅看已达到目标价的自选"
-          >
-            达目标 {alerts.target}
-          </button>
-        ) : null}
-        {alerts.stop > 0 ? (
-          <button
-            type="button"
-            className={`watch-alert-summary is-stop${activeAlertFilter === "hit-stop" ? " on" : ""}`}
-            aria-pressed={activeAlertFilter === "hit-stop"}
-            onClick={() => toggleAlertFilter("hit-stop")}
-            title="点击仅看已触及止损价的自选"
-          >
-            触止损 {alerts.stop}
-          </button>
-        ) : null}
-        {quoteError ? <span className="warn">{quoteError}</span> : null}
-      </div>
+      {/* 4 格交互式组合 KPI 看板 */}
+      {items.length > 0 ? (
+        <div className="watch-kpi-grid" role="region" aria-label="自选组合概览">
+          <div className="watch-kpi-tile">
+            <span className="watch-kpi-label">盈亏分布</span>
+            <div className="watch-kpi-chips">
+              <button
+                type="button"
+                className={`watch-kpi-pill is-up${activePnlFilter === "profit" ? " on" : ""}`}
+                aria-pressed={activePnlFilter === "profit"}
+                disabled={above === 0}
+                onClick={() => togglePnlFilter("profit")}
+                title="点击仅看高于自选成本的标的"
+              >
+                高于成本 <em className="font-mono">{above}</em>
+              </button>
+              <button
+                type="button"
+                className={`watch-kpi-pill is-down${activePnlFilter === "loss" ? " on" : ""}`}
+                aria-pressed={activePnlFilter === "loss"}
+                disabled={below === 0}
+                onClick={() => togglePnlFilter("loss")}
+                title="点击仅看低于自选成本的标的"
+              >
+                低于成本 <em className="font-mono">{below}</em>
+              </button>
+            </div>
+          </div>
 
-      {items.length > 0 && (groups.length > 0 || alerts.total > 0) ? (
-        <div className="watch-group-bar" role="region" aria-label="自选分组与提醒筛选">
-          <button
-            type="button"
-            className={`watch-group-pill${!query.group && !activeAlertFilter ? " on" : ""}`}
-            onClick={() => setQuery((prev) => ({ ...prev, group: "", alertFilter: "", onlyAlerts: false }))}
-          >
-            全部 ({items.length})
+          <div className="watch-kpi-tile">
+            <span className="watch-kpi-label">自选以来均盈</span>
+            <div className="watch-kpi-val-row">
+              <strong className={`watch-kpi-hero font-mono ${pctClass(avgReturn)}`}>
+                {formatSignedPct(avgReturn)}
+              </strong>
+              {winRate != null ? (
+                <span className="watch-kpi-sub font-mono">胜率 {winRate}%</span>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="watch-kpi-tile">
+            <span className="watch-kpi-label">今日组合表现</span>
+            <div className="watch-kpi-val-row">
+              <strong className={`watch-kpi-hero font-mono ${pctClass(avgToday)}`}>
+                {formatSignedPct(avgToday)}
+              </strong>
+              {todayUp > 0 || todayDown > 0 ? (
+                <span className="watch-kpi-sub font-mono">
+                  <em className="up">红 {todayUp}</em> / <em className="down">绿 {todayDown}</em>
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="watch-kpi-tile">
+            <span className="watch-kpi-label">价格提醒监控</span>
+            {alerts.target > 0 || alerts.stop > 0 ? (
+              <div className="watch-kpi-chips">
+                {alerts.target > 0 ? (
+                  <button
+                    type="button"
+                    className={`watch-alert-summary is-target${activeAlertFilter === "hit-target" ? " on" : ""}`}
+                    aria-pressed={activeAlertFilter === "hit-target"}
+                    onClick={() => toggleAlertFilter("hit-target")}
+                    title="点击仅看已达到目标价的自选"
+                  >
+                    达目标 {alerts.target}
+                  </button>
+                ) : null}
+                {alerts.stop > 0 ? (
+                  <button
+                    type="button"
+                    className={`watch-alert-summary is-stop${activeAlertFilter === "hit-stop" ? " on" : ""}`}
+                    aria-pressed={activeAlertFilter === "hit-stop"}
+                    onClick={() => toggleAlertFilter("hit-stop")}
+                    title="点击仅看已触及止损价的自选"
+                  >
+                    触止损 {alerts.stop}
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              <div className="watch-kpi-val-row">
+                <span className="watch-kpi-muted">
+                  {alertConfiguredCount > 0
+                    ? `监控中 ${alertConfiguredCount} 只 · 暂未触发`
+                    : "在编辑页设置目标/止损价"}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {quoteError ? (
+        <div className="watch-quote-warn" role="status">
+          <span>现价刷新提示：{quoteError}</span>
+          <button type="button" className="btn" onClick={onRefresh} disabled={refreshing}>
+            重试刷新
           </button>
-          {groups.map((name) => (
-            <button
-              key={name}
-              type="button"
-              className={`watch-group-pill${query.group === name ? " on" : ""}`}
-              onClick={() =>
-                setQuery((prev) => ({ ...prev, group: prev.group === name ? "" : name }))
-              }
-            >
-              {name}
-            </button>
-          ))}
-          {hasUngrouped ? (
-            <button
-              type="button"
-              className={`watch-group-pill${query.group === "__ungrouped__" ? " on" : ""}`}
-              onClick={() =>
-                setQuery((prev) => ({
-                  ...prev,
-                  group: prev.group === "__ungrouped__" ? "" : "__ungrouped__",
-                }))
-              }
-            >
-              未分组
-            </button>
-          ) : null}
-          {alerts.total > 0 ? (
-            <button
-              type="button"
-              className={`watch-group-pill is-alert${activeAlertFilter === "all" ? " on" : ""}`}
-              aria-pressed={activeAlertFilter === "all"}
-              onClick={() => toggleAlertFilter("all")}
-            >
-              仅看触发提醒 ({alerts.total})
-            </button>
-          ) : null}
         </div>
       ) : null}
 
       {error ? (
-        <div className="watch-inline-error">
+        <div className="watch-inline-error" role="alert">
           <span>自选池读取失败：{error}</span>
           <button type="button" className="btn" onClick={onRetry}>重试</button>
         </div>
       ) : null}
 
-      {items.length === 0 && !error ? (
-        <div className="empty-state-modern">
-          <div className="empty-icon-wrap">
-            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-            </svg>
+      {items.length === 0 ? (
+        !error ? (
+          <div className="empty-state-modern watch-empty">
+            <div className="empty-icon-wrap">
+              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+              </svg>
+            </div>
+            <h3>还没有自选股票</h3>
+            <p>从连涨、涨停或策略池一键收藏，也可手动录入成本价、目标价与止损价持续追踪。</p>
+            <div className="watch-empty-actions">
+              <button type="button" className="btn primary" onClick={onAdd}>+ 手动添加</button>
+              {onBatchAdd ? (
+                <button type="button" className="btn" onClick={() => setBatchModalOpen(true)}>批量导入代码</button>
+              ) : null}
+              <button type="button" className="btn" onClick={() => onOpenPage("lxsz")}>去连涨天梯挑选</button>
+            </div>
           </div>
-          <h3>还没有自选股票</h3>
-          <p>从连涨、涨停或昨日涨停里加入，也可以手动填写代码、价格和原因。</p>
-          <div className="watch-empty-actions">
-            <button type="button" className="btn primary" onClick={onAdd}>手动添加</button>
-            {onBatchAdd ? (
-              <button type="button" className="btn" onClick={() => setBatchModalOpen(true)}>批量导入代码</button>
-            ) : null}
-            <button type="button" className="btn" onClick={() => onOpenPage("lxsz")}>去连涨天梯挑选</button>
-          </div>
-        </div>
+        ) : null
       ) : (
         <>
+          {/* 分组 & 提醒横向胶囊栏 */}
+          {items.length > 0 && (groups.length > 0 || alerts.total > 0) ? (
+            <div className="watch-group-bar" role="region" aria-label="自选分组与提醒筛选">
+              <button
+                type="button"
+                className={`watch-group-pill${!query.group && !activeAlertFilter ? " on" : ""}`}
+                aria-pressed={!query.group && !activeAlertFilter}
+                onClick={() => setQuery((prev) => ({ ...prev, group: "", alertFilter: "", onlyAlerts: false }))}
+              >
+                全部 <em className="font-mono">{items.length}</em>
+              </button>
+              {groups.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  className={`watch-group-pill${query.group === name ? " on" : ""}`}
+                  aria-pressed={query.group === name}
+                  onClick={() =>
+                    setQuery((prev) => ({ ...prev, group: prev.group === name ? "" : name }))
+                  }
+                >
+                  {name} <em className="font-mono">{groupCounts.get(name) ?? 0}</em>
+                </button>
+              ))}
+              {hasUngrouped ? (
+                <button
+                  type="button"
+                  className={`watch-group-pill${query.group === "__ungrouped__" ? " on" : ""}`}
+                  aria-pressed={query.group === "__ungrouped__"}
+                  onClick={() =>
+                    setQuery((prev) => ({
+                      ...prev,
+                      group: prev.group === "__ungrouped__" ? "" : "__ungrouped__",
+                    }))
+                  }
+                >
+                  未分组 <em className="font-mono">{ungroupedCount}</em>
+                </button>
+              ) : null}
+              {alerts.total > 0 ? (
+                <button
+                  type="button"
+                  className={`watch-group-pill is-alert${activeAlertFilter === "all" ? " on" : ""}`}
+                  aria-pressed={activeAlertFilter === "all"}
+                  onClick={() => toggleAlertFilter("all")}
+                >
+                  仅看触发提醒 <em className="font-mono">{alerts.total}</em>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* 精炼终端工具条 */}
           <div className="watch-toolbar">
-            <label className="watch-search">
+            <div className="watch-search">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
               <input
                 ref={searchRef}
                 type="search"
                 value={query.keyword}
-                placeholder="搜索代码、名称、行业或原因"
+                placeholder="搜代码、简称、行业或原因…"
                 aria-label="搜索自选"
                 onChange={(event) => setQuery((prev) => ({ ...prev, keyword: event.target.value }))}
-              />
-            </label>
-            <label className="watch-sort">
-              <span>市场</span>
-              <select aria-label="市场筛选" value={query.market} onChange={(event) => setQuery((prev) => ({ ...prev, market: event.target.value }))}>
-                <option value="">全部市场</option>
-                {markets.map((market) => <option key={market} value={market}>{market}</option>)}
-              </select>
-            </label>
-            <label className="watch-sort">
-              <span>行业</span>
-              <select aria-label="行业筛选" value={query.industry} onChange={(event) => setQuery((prev) => ({ ...prev, industry: event.target.value }))}>
-                <option value="">全部行业</option>
-                {industries.map((industry) => <option key={industry} value={industry}>{industry}</option>)}
-              </select>
-            </label>
-            <label className="watch-sort">
-              <span>排序</span>
-              <select
-                value={sortValue}
-                aria-label="自选排序"
-                onChange={(event) => {
-                  const next = parseWatchSort(event.target.value)
-                  setSortKey(next.key)
-                  setSortDir(next.dir)
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                  if (event.key === "Escape") {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    if (query.keyword) {
+                      setQuery((prev) => ({ ...prev, keyword: "" }))
+                    } else {
+                      event.currentTarget.blur()
+                    }
+                  } else if (event.key === "Enter" && visible.length > 0) {
+                    event.preventDefault()
+                    event.currentTarget.blur()
+                    onOpen(visible[0])
+                  }
                 }}
+              />
+              {query.keyword ? (
+                <button
+                  type="button"
+                  className="watch-search-clear"
+                  aria-label="清空搜索"
+                  onClick={() => setQuery((prev) => ({ ...prev, keyword: "" }))}
+                >
+                  ✕
+                </button>
+              ) : null}
+            </div>
+
+            <div className="watch-toolbar-controls">
+              <label className="watch-sort">
+                <span>市场</span>
+                <select
+                  aria-label="市场筛选"
+                  value={query.market}
+                  onChange={(event) => setQuery((prev) => ({ ...prev, market: event.target.value }))}
+                >
+                  <option value="">全部</option>
+                  {markets.map((market) => (
+                    <option key={market} value={market}>{market}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="watch-sort">
+                <span>行业</span>
+                <select
+                  aria-label="行业筛选"
+                  value={query.industry}
+                  onChange={(event) => setQuery((prev) => ({ ...prev, industry: event.target.value }))}
+                >
+                  <option value="">全部</option>
+                  {industries.map((industry) => (
+                    <option key={industry} value={industry}>{industry}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="watch-sort watch-sort-wide">
+                <span>排序</span>
+                <select
+                  value={sortValue}
+                  aria-label="自选排序"
+                  onChange={(event) => {
+                    const next = parseWatchSort(event.target.value)
+                    setSortKey(next.key)
+                    setSortDir(next.dir)
+                  }}
+                >
+                  {sortOptions.map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+              </label>
+
+              <button
+                type="button"
+                className={`btn watch-tool-btn${filtersOpen || activeRangeCount > 0 ? " is-on" : ""}`}
+                aria-expanded={filtersOpen}
+                onClick={() => togglePanel("filters")}
               >
-                {sortOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-            </label>
-            <button
-              type="button"
-              className={`btn${filtersOpen ? " primary" : ""}`}
-              aria-expanded={filtersOpen}
-              onClick={() => togglePanel("filters")}
-            >
-              区间筛选{activeRangeCount > 0 ? ` (${activeRangeCount})` : ""}
-            </button>
-            <button
-              type="button"
-              className={`btn${columnsOpen ? " primary" : ""}`}
-              aria-expanded={columnsOpen}
-              onClick={() => togglePanel("columns")}
-            >
-              展示字段
-            </button>
-            <button
-              type="button"
-              className={`btn${exportOpen ? " primary" : ""}`}
-              aria-expanded={exportOpen}
-              disabled={items.length === 0}
-              title={items.length === 0 ? "没有可导出的自选" : "导出 Excel"}
-              onClick={() => togglePanel("export")}
-            >
-              导出 Excel
-            </button>
-            {hasWatchFilter ? (
-              <button type="button" className="btn" onClick={resetQuery}>重置筛选</button>
-            ) : null}
-            <span className="watch-count">筛选后 {visible.length} / {items.length}</span>
+                区间筛选{activeRangeCount > 0 ? ` (${activeRangeCount})` : ""}
+              </button>
+              <button
+                type="button"
+                className={`btn watch-tool-btn${columnsOpen ? " is-on" : ""}`}
+                aria-expanded={columnsOpen}
+                onClick={() => togglePanel("columns")}
+              >
+                展示字段
+              </button>
+              <button
+                type="button"
+                className={`btn watch-tool-btn${exportOpen ? " is-on" : ""}`}
+                aria-expanded={exportOpen}
+                disabled={items.length === 0}
+                title={items.length === 0 ? "没有可导出的自选" : "导出 Excel"}
+                onClick={() => togglePanel("export")}
+              >
+                导出 Excel
+              </button>
+            </div>
+
+            <span className="watch-count font-mono">
+              <b>{visible.length}</b> / {items.length}
+            </span>
           </div>
+
+          {/* 生效筛选条件胶囊条 */}
+          {hasWatchFilter ? (
+            <div className="watch-active-pills" aria-label="当前生效筛选">
+              {activePnlFilter ? (
+                <button
+                  type="button"
+                  className="active-pill"
+                  onClick={() => setQuery((prev) => ({ ...prev, pnlFilter: "" }))}
+                >
+                  {activePnlFilter === "profit" ? "高于成本" : "低于成本"} ✕
+                </button>
+              ) : null}
+              {activeAlertFilter ? (
+                <button
+                  type="button"
+                  className="active-pill is-gold"
+                  onClick={() => setQuery((prev) => ({ ...prev, alertFilter: "", onlyAlerts: false }))}
+                >
+                  {activeAlertFilter === "hit-target"
+                    ? "仅看达目标"
+                    : activeAlertFilter === "hit-stop"
+                      ? "仅看触止损"
+                      : "仅看触发提醒"}{" "}
+                  ✕
+                </button>
+              ) : null}
+              {query.group ? (
+                <button
+                  type="button"
+                  className="active-pill"
+                  onClick={() => setQuery((prev) => ({ ...prev, group: "" }))}
+                >
+                  分组：{query.group === "__ungrouped__" ? "未分组" : query.group} ✕
+                </button>
+              ) : null}
+              {query.market ? (
+                <button
+                  type="button"
+                  className="active-pill"
+                  onClick={() => setQuery((prev) => ({ ...prev, market: "" }))}
+                >
+                  {query.market} ✕
+                </button>
+              ) : null}
+              {query.industry ? (
+                <button
+                  type="button"
+                  className="active-pill"
+                  onClick={() => setQuery((prev) => ({ ...prev, industry: "" }))}
+                >
+                  {query.industry} ✕
+                </button>
+              ) : null}
+              {activeRangeCount > 0 ? (
+                <button
+                  type="button"
+                  className="active-pill"
+                  onClick={() => setQuery((prev) => ({ ...prev, ranges: {} }))}
+                >
+                  数值区间 ({activeRangeCount}) ✕
+                </button>
+              ) : null}
+              <button type="button" className="reset-link-btn" onClick={resetQuery}>
+                重置筛选
+              </button>
+            </div>
+          ) : null}
 
           {filtersOpen ? (
             <div className="watch-panel" aria-label="区间筛选">
               <div className="watch-panel-head">
                 <strong>数值区间</strong>
-                <button type="button" className="btn" onClick={resetQuery}>重置筛选</button>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button type="button" className="btn" onClick={resetQuery}>重置筛选</button>
+                  <button type="button" className="btn" onClick={() => setFiltersOpen(false)}>收起</button>
+                </div>
               </div>
               <p>空着表示不限制。缺失行情不会当成 0；0 仍会按 0 参与比较。无效数字或上下限颠倒时，该条件不生效。</p>
               <div className="watch-range-grid">
@@ -757,7 +1066,22 @@ export function WatchlistPage({
             <div className="watch-panel" aria-label="展示字段">
               <div className="watch-panel-head">
                 <strong>列表与导出字段</strong>
-                <button type="button" className="btn" onClick={() => commitPrefs((prev) => ({ ...prev, order: defaultWatchPrefs().order, hidden: defaultWatchPrefs().hidden }))}>恢复默认</button>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      commitPrefs((prev) => ({
+                        ...prev,
+                        order: defaultWatchPrefs().order,
+                        hidden: defaultWatchPrefs().hidden,
+                      }))
+                    }
+                  >
+                    恢复默认
+                  </button>
+                  <button type="button" className="btn" onClick={() => setColumnsOpen(false)}>收起</button>
+                </div>
               </div>
               <p>代码和简称始终显示。这里的顺序同时用于列表和 Excel。</p>
               <ul className="watch-column-list">
@@ -806,27 +1130,58 @@ export function WatchlistPage({
             <div className="watch-panel" aria-label="导出 Excel">
               <div className="watch-panel-head">
                 <strong>导出 .xlsx</strong>
-                <span>文件名类似 {EXPORT_FILENAME_SAMPLE}</span>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <span className="muted" style={{ fontSize: 12 }}>文件名类似 {EXPORT_FILENAME_SAMPLE}</span>
+                  <button type="button" className="btn" onClick={() => setExportOpen(false)}>收起</button>
+                </div>
               </div>
               <p>在本机生成工作簿，不上传自选。股票代码按文本保存以保留前导零；缺失留空，0 会保留。导出顺序与当前排序一致，列与当前展示字段一致。</p>
               <div className="watch-export-scopes" role="radiogroup" aria-label="导出范围">
                 <label>
-                  <input type="radio" name="watch-export-scope" checked={effectiveExportScope === "all"} onChange={() => { setExportNote(null); setExportScope("all") }} />
+                  <input
+                    type="radio"
+                    name="watch-export-scope"
+                    checked={effectiveExportScope === "all"}
+                    onChange={() => {
+                      setExportNote(null)
+                      setExportScope("all")
+                    }}
+                  />
                   全部自选（{sortedAll.length}）
                 </label>
                 <label>
-                  <input type="radio" name="watch-export-scope" checked={effectiveExportScope === "filtered"} disabled={visible.length === 0} onChange={() => { setExportNote(null); setExportScope("filtered") }} />
+                  <input
+                    type="radio"
+                    name="watch-export-scope"
+                    checked={effectiveExportScope === "filtered"}
+                    disabled={visible.length === 0}
+                    onChange={() => {
+                      setExportNote(null)
+                      setExportScope("filtered")
+                    }}
+                  />
                   当前筛选结果（{visible.length}）
                 </label>
               </div>
               <p>本次列：{columns.map(exportHeader).join("、")}</p>
               <div className="watch-editor-actions">
-                <button type="button" className="btn primary" disabled={exporting || exportCount === 0} onClick={() => void runExport()}>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={exporting || exportCount === 0}
+                  onClick={() => void runExport()}
+                >
                   {exporting ? "正在导出…" : exportCount === 0 ? "没有可导出的行" : `导出 ${exportCount} 行`}
                 </button>
-                {exportNote?.tone === "error" ? <button type="button" className="btn" onClick={() => void runExport()} disabled={exporting}>重试</button> : null}
+                {exportNote?.tone === "error" ? (
+                  <button type="button" className="btn" onClick={() => void runExport()} disabled={exporting}>
+                    重试
+                  </button>
+                ) : null}
               </div>
-              {exportNote ? <p className={exportNote.tone === "error" ? "watch-form-error" : "watch-export-ok"}>{exportNote.text}</p> : null}
+              {exportNote ? (
+                <p className={exportNote.tone === "error" ? "watch-form-error" : "watch-export-ok"}>{exportNote.text}</p>
+              ) : null}
             </div>
           ) : null}
 
@@ -982,6 +1337,7 @@ export function WatchlistPage({
                       pending={pendingCode === item.code}
                       removing={removing}
                       onOpen={onOpen}
+                      onAnalyze={onAnalyze}
                       onEdit={onEdit}
                       onAskRemove={handleAskRemove}
                       onCancelRemove={handleCancelRemove}
@@ -1005,6 +1361,7 @@ export function WatchlistPage({
                   pending={pendingCode === item.code}
                   removing={removing}
                   onOpen={onOpen}
+                  onAnalyze={onAnalyze}
                   onEdit={onEdit}
                   onAskRemove={handleAskRemove}
                   onCancelRemove={handleCancelRemove}
@@ -1044,6 +1401,87 @@ function formatTableNumber(id: WatchColumnId, cell: ReturnType<typeof watchCell>
   return formatWatchCell(cell)
 }
 
+type TargetGauge = {
+  stopPrice: number | null
+  targetPrice: number | null
+  costPct: number
+  curPct: number | null
+  stopPct: number | null
+  targetPct: number | null
+  distTarget: number | null
+  distStop: number | null
+  fillLeft: number
+  fillWidth: number
+  fillTone: "up" | "down"
+}
+
+function buildTargetGauge(entry: WatchEntry, quote?: WatchQuote): TargetGauge | null {
+  const stop = entry.stopPrice != null && Number.isFinite(entry.stopPrice) ? entry.stopPrice : null
+  const target = entry.targetPrice != null && Number.isFinite(entry.targetPrice) ? entry.targetPrice : null
+  if (stop == null && target == null) return null
+
+  const cost = entry.addedPrice
+  const cur =
+    quote?.price != null && Number.isFinite(quote.price) && quote.price > 0 ? quote.price : null
+  const points = [cost]
+  if (stop != null) points.push(stop)
+  if (target != null) points.push(target)
+  if (cur != null) points.push(cur)
+
+  let lo = Math.min(...points)
+  let hi = Math.max(...points)
+  const rawSpan = Math.max(hi - lo, cost * 0.06, 0.01)
+  lo -= rawSpan * 0.08
+  hi += rawSpan * 0.08
+  const span = hi - lo
+
+  const posOf = (v: number) => Math.max(2, Math.min(98, ((v - lo) / span) * 100))
+  const costPct = posOf(cost)
+  const curPct = cur != null ? posOf(cur) : null
+  const stopPct = stop != null ? posOf(stop) : null
+  const targetPct = target != null ? posOf(target) : null
+
+  const ref = cur ?? cost
+  const distTarget = target != null && ref > 0 ? ((target - ref) / ref) * 100 : null
+  const distStop = stop != null && ref > 0 ? ((stop - ref) / ref) * 100 : null
+
+  const fillLeft = curPct != null ? Math.min(costPct, curPct) : costPct
+  const fillWidth = curPct != null ? Math.abs(curPct - costPct) : 0
+  const fillTone: "up" | "down" = cur != null && cur >= cost ? "up" : "down"
+
+  return {
+    stopPrice: stop,
+    targetPrice: target,
+    costPct,
+    curPct,
+    stopPct,
+    targetPct,
+    distTarget,
+    distStop,
+    fillLeft,
+    fillWidth,
+    fillTone,
+  }
+}
+
+function InlineCodeCopy({ code }: { code: string }) {
+  const { copied, failed, copy } = useCopyFeedback(1400, code)
+
+  return (
+    <button
+      type="button"
+      className={`watch-code-copy font-mono${copied ? " copied" : ""}`}
+      title="点击复制股票代码"
+      onClick={(e) => {
+        e.stopPropagation()
+        void copy(code)
+      }}
+    >
+      {copied ? "已复制 ✓" : failed ? "复制失败" : code}
+    </button>
+  )
+}
+
 const WatchTableRow = memo(function WatchTableRow({
   item,
   quote,
@@ -1055,6 +1493,7 @@ const WatchTableRow = memo(function WatchTableRow({
   pending,
   removing,
   onOpen,
+  onAnalyze,
   onEdit,
   onAskRemove,
   onCancelRemove,
@@ -1068,13 +1507,20 @@ const WatchTableRow = memo(function WatchTableRow({
   onOpen: (entry: WatchEntry) => void
 }) {
   const alertStatus = watchAlertStatus(item, quote)
+  const alertClass =
+    alertStatus === "hit-target"
+      ? "is-hit-target"
+      : alertStatus === "hit-stop"
+        ? "is-hit-stop"
+        : ""
   return (
     <tr
-      className={`${pending ? "is-pending" : ""} ${selected ? "is-selected" : ""} ${active ? "is-active" : ""}`.trim()}
+      data-stock-code={item.code}
+      className={`${pending ? "is-pending" : ""} ${selected ? "is-selected" : ""} ${active ? "is-active" : ""} ${alertClass}`.trim()}
       onClick={(e) => {
         const target = e.target as HTMLElement | null
         if (target?.closest("button, a, input, label, select")) return
-        if (window.getSelection?.()?.toString().trim()) return
+        if (hasActiveTextSelection()) return
         onOpen(item)
       }}
     >
@@ -1095,10 +1541,12 @@ const WatchTableRow = memo(function WatchTableRow({
         const tone = id === "todayPct" || id === "sinceAdded" ? pctClass(cell.kind === "number" ? cell.value : null) : ""
         return (
           <td key={id} className={`${numeric ? "num" : ""} ${tone}`.trim()}>
-            {id === "name" || id === "code" ? (
+            {id === "name" ? (
               <button type="button" className="watch-name" onClick={() => onOpen(item)}>
-                {id === "name" ? <strong>{item.name}</strong> : <span>{item.code}</span>}
+                <strong>{item.name}</strong>
               </button>
+            ) : id === "code" ? (
+              <InlineCodeCopy code={item.code} />
             ) : id === "group" ? (
               item.group?.trim() ? <span className="watch-group-tag">{item.group.trim()}</span> : "--"
             ) : id === "alert" ? (
@@ -1120,6 +1568,7 @@ const WatchTableRow = memo(function WatchTableRow({
           item={item}
           pending={pending}
           removing={removing}
+          onAnalyze={onAnalyze}
           onEdit={onEdit}
           onAskRemove={onAskRemove}
           onCancelRemove={onCancelRemove}
@@ -1150,7 +1599,13 @@ const WatchCard = memo(function WatchCard({
   active,
   onToggleSelect,
   onOpen,
-  ...actions
+  onAnalyze,
+  pending,
+  removing,
+  onEdit,
+  onAskRemove,
+  onCancelRemove,
+  onConfirmRemove,
 }: RowProps & {
   selectable: boolean
   selected: boolean
@@ -1160,58 +1615,240 @@ const WatchCard = memo(function WatchCard({
 }) {
   const change = changeSinceAdded(item.addedPrice, quote?.price)
   const alertStatus = watchAlertStatus(item, quote)
-  const alertSummary = formatAlertSummary(item, quote)
+  const gauge = useMemo(() => buildTargetGauge(item, quote), [item, quote])
+  const industry = displayedIndustry(item, quote)
+  const market = watchMarketLabel(item.code)
+  const todayTone = pctClass(quote?.changePct)
+  const pnlTone = pctClass(change)
+  const alertToneClass =
+    alertStatus === "hit-target"
+      ? "is-hit-target"
+      : alertStatus === "hit-stop"
+        ? "is-hit-stop"
+        : ""
+  const hasTelemetry =
+    quote != null &&
+    ((quote.riseDays ?? 0) > 0 ||
+      (quote.limitDays ?? 0) > 0 ||
+      quote.turnover != null ||
+      quote.volumeRatio != null ||
+      quote.amount != null)
+
   return (
     <article
-      className={`watch-card ${actions.pending ? "is-pending" : ""} ${selected ? "is-selected" : ""} ${active ? "is-active" : ""}`.trim()}
+      data-stock-code={item.code}
+      className={`watch-card ${pending ? "is-pending" : ""} ${selected ? "is-selected" : ""} ${active ? "is-active" : ""} ${alertToneClass}`.trim()}
+      onClick={(e) => {
+        const target = e.target as HTMLElement | null
+        if (target?.closest("button, a, input, label, select")) return
+        if (hasActiveTextSelection()) return
+        onOpen(item)
+      }}
     >
-      <div className="watch-card-top">
-        {selectable ? (
-          <input
-            type="checkbox"
-            className="watch-card-check"
-            aria-label={`选择 ${item.name} ${item.code}`}
-            checked={selected}
-            onChange={() => onToggleSelect(item.code)}
-          />
-        ) : null}
-        <button type="button" className="watch-card-main" onClick={() => onOpen(item)}>
-          <div className="watch-card-title">
+      {/* 1. 顶部身份行：勾选 + 简称 + 代码一键复制 + 行业 + 分组/提醒标签 */}
+      <div className="watch-card-head">
+        <div className="watch-card-ident">
+          {selectable ? (
+            <input
+              type="checkbox"
+              className="watch-card-check"
+              aria-label={`选择 ${item.name} ${item.code}`}
+              checked={selected}
+              onClick={(e) => e.stopPropagation()}
+              onChange={() => onToggleSelect(item.code)}
+            />
+          ) : null}
+          <button
+            type="button"
+            className="watch-card-name-btn"
+            onClick={() => onOpen(item)}
+            title={`查看 ${item.name} ${item.code} K线与筹码详情`}
+          >
             <strong>{item.name}</strong>
-            <span>{item.code}</span>
-            <em>{sourceLabel(item.source)}</em>
-            {item.group?.trim() ? <span className="watch-group-tag">{item.group.trim()}</span> : null}
-            {alertStatus ? (
-              <span className={`watch-alert-badge is-${alertStatus === "hit-target" ? "target" : "stop"}`}>
-                {watchAlertLabel(alertStatus)}
+          </button>
+          <InlineCodeCopy code={item.code} />
+          {industry || market ? (
+            <span className="watch-card-meta-tag" title={`${market}${industry ? ` · ${industry}` : ""}`}>
+              {industry || market}
+            </span>
+          ) : null}
+        </div>
+        <div className="watch-card-badges">
+          {item.group?.trim() ? (
+            <span className="watch-group-tag">{item.group.trim()}</span>
+          ) : null}
+          {alertStatus ? (
+            <span className={`watch-alert-badge is-${alertStatus === "hit-target" ? "target" : "stop"}`}>
+              {watchAlertLabel(alertStatus)}
+            </span>
+          ) : null}
+        </div>
+      </div>
+
+      {/* 2. 核心盈亏 & 现价带 */}
+      <div className="watch-card-hero">
+        <div className="watch-card-pnl">
+          <span className="watch-card-micro-label">自选以来</span>
+          <strong className={`watch-card-pnl-val font-mono ${pnlTone}`}>
+            {formatSignedPct(change)}
+          </strong>
+          <span
+            className="watch-card-cost-line font-mono"
+            title={`自选日期 ${item.addedDate} · 来源：${sourceLabel(item.source)}`}
+          >
+            成本 {formatWatchPrice(item.addedPrice)} · {item.addedDate.slice(5)}
+          </span>
+        </div>
+
+        <div className="watch-card-quote">
+          <span className="watch-card-micro-label">现价 / 今日</span>
+          <strong className="watch-card-price font-mono">
+            {formatWatchPrice(quote?.price)}
+          </strong>
+          <span className={`watch-today-pill font-mono ${todayTone}`}>
+            {formatSignedPct(quote?.changePct)}
+          </span>
+        </div>
+      </div>
+
+      {/* 3. 目标价 / 止损价区间可视化进度条（仅当配置了提醒价时显示） */}
+      {gauge ? (
+        <div className="watch-card-gauge" aria-label="目标与止损价位置">
+          <div className="watch-gauge-labels font-mono">
+            {gauge.stopPrice != null ? (
+              <span className={alertStatus === "hit-stop" ? "down is-bold" : "muted"}>
+                止 {formatWatchPrice(gauge.stopPrice)}
+                {gauge.distStop != null
+                  ? ` (${gauge.distStop > 0 ? "+" : ""}${gauge.distStop.toFixed(1)}%)`
+                  : ""}
+              </span>
+            ) : (
+              <span className="muted">成本 {formatWatchPrice(item.addedPrice)}</span>
+            )}
+            {gauge.targetPrice != null ? (
+              <span className={alertStatus === "hit-target" ? "up is-bold" : "muted"}>
+                目 {formatWatchPrice(gauge.targetPrice)}
+                {gauge.distTarget != null
+                  ? ` (${gauge.distTarget > 0 ? "+" : ""}${gauge.distTarget.toFixed(1)}%)`
+                  : ""}
               </span>
             ) : null}
           </div>
-          <p>{item.reason}</p>
-        </button>
-      </div>
-      <dl>
-        <div><dt>自选日期</dt><dd>{item.addedDate}</dd></div>
-        <div><dt>自选价格</dt><dd>{formatWatchPrice(item.addedPrice)}</dd></div>
-        <div><dt>现价</dt><dd>{formatWatchPrice(quote?.price)}</dd></div>
-        <div><dt>自选以来</dt><dd className={pctClass(change)}>{formatSignedPct(change)}</dd></div>
-        <div><dt>今日</dt><dd className={pctClass(quote?.changePct)}>{formatSignedPct(quote?.changePct)}</dd></div>
-        {alertSummary ? (
-          <div>
-            <dt>价格提醒</dt>
-            <dd className={alertStatus === "hit-target" ? "up" : alertStatus === "hit-stop" ? "down" : ""}>
-              {alertSummary}
-            </dd>
+          <div className="watch-gauge-track" aria-hidden="true">
+            {gauge.fillWidth > 0 ? (
+              <div
+                className={`watch-gauge-fill is-${gauge.fillTone}`}
+                style={{ left: `${gauge.fillLeft}%`, width: `${gauge.fillWidth}%` }}
+              />
+            ) : null}
+            {gauge.stopPct != null ? (
+              <span className="watch-gauge-tick is-stop" style={{ left: `${gauge.stopPct}%` }} />
+            ) : null}
+            <span className="watch-gauge-tick is-cost" style={{ left: `${gauge.costPct}%` }} />
+            {gauge.targetPct != null ? (
+              <span className="watch-gauge-tick is-target" style={{ left: `${gauge.targetPct}%` }} />
+            ) : null}
+            {gauge.curPct != null ? (
+              <span
+                className={`watch-gauge-dot is-${
+                  alertStatus === "hit-target"
+                    ? "up"
+                    : alertStatus === "hit-stop"
+                      ? "down"
+                      : gauge.fillTone
+                }`}
+                style={{ left: `${gauge.curPct}%` }}
+              />
+            ) : null}
           </div>
-        ) : null}
-        <div><dt>连涨</dt><dd>{quote?.riseDays == null ? "--" : `${quote.riseDays}天`}</dd></div>
-        <div><dt>连板</dt><dd>{quote?.limitDays == null ? "--" : `${quote.limitDays}板`}</dd></div>
-        <div><dt>换手</dt><dd>{quote?.turnover == null ? "--" : `${quote.turnover.toFixed(2)}%`}</dd></div>
-        <div><dt>量比</dt><dd>{quote?.volumeRatio == null ? "--" : quote.volumeRatio.toFixed(2)}</dd></div>
-        <div><dt>成交额</dt><dd>{quote?.amount == null ? "--" : (formatAmount(quote.amount) || "0.00万")}</dd></div>
-        <div><dt>行业</dt><dd>{quote?.industry || item.industry || "--"}</dd></div>
-      </dl>
-      <RowActions {...actions} item={item} />
+        </div>
+      ) : null}
+
+      {/* 4. 自选原因便签 */}
+      <p className="watch-card-reason" title={item.reason}>
+        {item.reason}
+      </p>
+
+      {/* 5. 紧凑量价遥测条（仅展示有意义的信号，消除空白 -- 噪声） */}
+      <div className="watch-card-telemetry font-mono">
+        {hasTelemetry ? (
+          <>
+            {(quote?.limitDays ?? 0) > 0 ? (
+              <span className="watch-telem-tag is-hot">{quote!.limitDays}连板</span>
+            ) : (quote?.riseDays ?? 0) > 0 ? (
+              <span className="watch-telem-tag is-rise">{quote!.riseDays}连涨</span>
+            ) : null}
+            {quote?.turnover != null ? <span>换 {quote.turnover.toFixed(1)}%</span> : null}
+            {quote?.volumeRatio != null ? <span>量比 {quote.volumeRatio.toFixed(2)}</span> : null}
+            {quote?.amount != null ? <span>额 {formatAmount(quote.amount) || "0.00万"}</span> : null}
+          </>
+        ) : (
+          <span className="muted">
+            {quote ? "行情已同步 · 暂无额外量价指标" : "点击刷新行情同步实时现价与量比"}
+          </span>
+        )}
+        <span className="watch-card-source">{sourceLabel(item.source)}</span>
+      </div>
+
+      {/* 6. 极简底部操作条 */}
+      <div className="watch-card-foot">
+        <div className="watch-card-foot-left">
+          {onAnalyze ? (
+            <button
+              type="button"
+              className="btn watch-card-btn is-ai"
+              onClick={() => onAnalyze(item)}
+              title={`对 ${item.name} 发起 DeepSeek 短线复盘`}
+            >
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
+              </svg>
+              AI
+            </button>
+          ) : null}
+          <TonghuashunButton code={item.code} name={item.name} className="btn watch-card-btn" />
+          <button
+            type="button"
+            className="btn watch-card-btn"
+            aria-label={`编辑 ${item.name} ${item.code}`}
+            onClick={() => onEdit(item)}
+          >
+            编辑
+          </button>
+        </div>
+        <div className="watch-card-foot-right">
+          {pending ? (
+            <>
+              <button
+                type="button"
+                className="btn danger watch-card-btn"
+                aria-label={`确认移除 ${item.name} ${item.code}`}
+                onClick={() => onConfirmRemove(item.code)}
+                disabled={removing}
+              >
+                {removing ? "移除中…" : "确认移除"}
+              </button>
+              <button
+                type="button"
+                className="btn watch-card-btn"
+                onClick={onCancelRemove}
+                disabled={removing}
+              >
+                取消
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="btn watch-card-btn watch-remove-ghost"
+              aria-label={`移除 ${item.name} ${item.code}`}
+              onClick={() => onAskRemove(item.code)}
+            >
+              移除
+            </button>
+          )}
+        </div>
+      </div>
     </article>
   )
 })
@@ -1221,26 +1858,69 @@ type RowProps = {
   quote?: WatchQuote
   pending: boolean
   removing: boolean
+  onAnalyze?: (entry: WatchEntry) => void
   onEdit: (entry: WatchEntry) => void
   onAskRemove: (code: string) => void
   onCancelRemove: () => void
   onConfirmRemove: (code: string) => void
 }
 
-function RowActions({ item, pending, removing, onEdit, onAskRemove, onCancelRemove, onConfirmRemove }: Omit<RowProps, "quote">) {
+function RowActions({
+  item,
+  pending,
+  removing,
+  onAnalyze,
+  onEdit,
+  onAskRemove,
+  onCancelRemove,
+  onConfirmRemove,
+}: Omit<RowProps, "quote">) {
   return (
     <div className="watch-actions">
-      <TonghuashunButton code={item.code} name={item.name} className="btn" />
-      <button type="button" className="btn" aria-label={`编辑 ${item.name} ${item.code}`} onClick={() => onEdit(item)}>编辑</button>
+      {onAnalyze ? (
+        <button
+          type="button"
+          className="btn watch-card-btn is-ai"
+          aria-label={`AI 分析 ${item.name} ${item.code}`}
+          title="DeepSeek AI 短线复盘"
+          onClick={() => onAnalyze(item)}
+        >
+          AI
+        </button>
+      ) : null}
+      <TonghuashunButton code={item.code} name={item.name} className="btn watch-card-btn" />
+      <button
+        type="button"
+        className="btn watch-card-btn"
+        aria-label={`编辑 ${item.name} ${item.code}`}
+        onClick={() => onEdit(item)}
+      >
+        编辑
+      </button>
       {pending ? (
         <>
-          <button type="button" className="btn danger" aria-label={`确认移除 ${item.name} ${item.code}`} onClick={() => onConfirmRemove(item.code)} disabled={removing}>
+          <button
+            type="button"
+            className="btn danger watch-card-btn"
+            aria-label={`确认移除 ${item.name} ${item.code}`}
+            onClick={() => onConfirmRemove(item.code)}
+            disabled={removing}
+          >
             {removing ? "移除中…" : "确认移除"}
           </button>
-          <button type="button" className="btn" onClick={onCancelRemove} disabled={removing}>取消</button>
+          <button type="button" className="btn watch-card-btn" onClick={onCancelRemove} disabled={removing}>
+            取消
+          </button>
         </>
       ) : (
-        <button type="button" className="btn danger" aria-label={`移除 ${item.name} ${item.code}`} onClick={() => onAskRemove(item.code)}>移除</button>
+        <button
+          type="button"
+          className="btn watch-card-btn watch-remove-ghost"
+          aria-label={`移除 ${item.name} ${item.code}`}
+          onClick={() => onAskRemove(item.code)}
+        >
+          移除
+        </button>
       )}
     </div>
   )

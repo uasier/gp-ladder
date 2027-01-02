@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react"
 import "./WatchlistEditor.css"
 import { useDialogFocus } from "../hooks/useDialogFocus"
+import { useIsMobile } from "../hooks/useIsMobile"
+import { useSheetSwipeClose } from "../hooks/useMobileGestures"
 import { pctClass } from "../stock"
 import {
   WATCH_GROUP_MAX,
   WATCH_GROUP_PRESETS,
+  WATCH_PRICE_MIN,
   WATCH_REASON_MAX,
   WATCH_REASON_PRESETS,
   applyReasonPreset,
@@ -101,11 +104,15 @@ export function WatchlistEditor({
         .then((quote) => {
           if (cancelled) return
           if (!quote) {
-            setLookupHint("未获取到现价，请手动填写自选价格")
+            setLookupHint(
+              draftRef.current.addedPrice.trim() ? "" : "未获取到现价，请手动填写自选价格",
+            )
             return
           }
           const latest = draftRef.current
-          const shouldFillPrice = latest.code === draft.code && !latest.addedPrice.trim() && quote.price != null
+          const validPrice =
+            quote.price != null && Number.isFinite(quote.price) && quote.price >= WATCH_PRICE_MIN
+          const shouldFillPrice = latest.code === draft.code && !latest.addedPrice.trim() && validPrice
           setDraft((current) => {
             if (current.code !== draft.code) return current
             const next = { ...current }
@@ -118,16 +125,18 @@ export function WatchlistEditor({
               next.industry = quote.industry
               filled.industry = true
             }
-            if (!current.addedPrice.trim() && quote.price != null) {
-              next.addedPrice = quote.price.toFixed(2)
+            if (!current.addedPrice.trim() && validPrice) {
+              next.addedPrice = quote.price!.toFixed(2)
               filled.addedPrice = true
             }
             autoFilledRef.current = filled
             return next
           })
           setLookupHint(
-            quote.price == null
-              ? "未获取到现价，请手动填写自选价格"
+            !validPrice
+              ? latest.addedPrice.trim()
+                ? ""
+                : "未获取到现价，请手动填写自选价格"
               : shouldFillPrice
                 ? "已填入当前现价，可按需要修改"
                 : "",
@@ -148,6 +157,13 @@ export function WatchlistEditor({
       window.clearTimeout(timer)
     }
   }, [open, mode, draft.code, onLookup])
+
+  const isMobile = useIsMobile()
+  const sheetSwipe = useSheetSwipeClose({
+    enabled: open && isMobile,
+    canDismiss: !saving,
+    onDismiss: onClose,
+  })
 
   if (!open) return null
   const message = localError || error
@@ -210,16 +226,19 @@ export function WatchlistEditor({
       <form
         ref={panelRef}
         className="modal watch-editor"
+        style={sheetSwipe.sheetStyle}
         role="dialog"
         aria-modal="true"
         aria-labelledby="watch-editor-title"
         tabIndex={-1}
+        noValidate
         onSubmit={(event) => {
           event.preventDefault()
           submit()
         }}
       >
-        <header>
+        <div className="sheet-grab-bar" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
+        <header {...sheetSwipe.handleTouchProps}>
           <div>
             <h2 id="watch-editor-title">{mode === "edit" ? "编辑自选" : "加入自选"}</h2>
             <p className="tip">记录加入时的日期、价格和原因。之后刷新现价不会改写这些记录。</p>
@@ -241,6 +260,7 @@ export function WatchlistEditor({
               onChange={(event) => {
                 const nextCode = event.target.value.replace(/\D/g, "").slice(0, 6)
                 const auto = autoFilledRef.current
+                setLookupHint("")
                 updateDraft((current) => {
                   const next = { ...current, code: nextCode }
                   if (auto.code && auto.code !== nextCode) {
@@ -248,7 +268,6 @@ export function WatchlistEditor({
                     if (auto.industry) next.industry = ""
                     if (auto.addedPrice) next.addedPrice = ""
                     autoFilledRef.current = { code: "", name: false, industry: false, addedPrice: false }
-                    setLookupHint("")
                   }
                   return next
                 })
@@ -331,6 +350,7 @@ export function WatchlistEditor({
               key={preset}
               type="button"
               className={draft.group.trim() === preset ? "on" : ""}
+              aria-pressed={draft.group.trim() === preset}
               onClick={() =>
                 updateDraft((current) => ({
                   ...current,
@@ -354,7 +374,7 @@ export function WatchlistEditor({
               ref={targetRef}
               value={draft.targetPrice}
               inputMode="decimal"
-              placeholder="可选，高于现价触发提醒"
+              placeholder="可选，现价 ≥ 目标价时触发"
               onChange={(event) => updateDraft((current) => ({ ...current, targetPrice: event.target.value }))}
             />
           </label>
@@ -369,7 +389,7 @@ export function WatchlistEditor({
               ref={stopRef}
               value={draft.stopPrice}
               inputMode="decimal"
-              placeholder="可选，低于现价触发提醒"
+              placeholder="可选，现价 ≤ 止损价时触发"
               onChange={(event) => updateDraft((current) => ({ ...current, stopPrice: event.target.value }))}
             />
           </label>

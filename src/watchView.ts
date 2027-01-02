@@ -1,4 +1,5 @@
 import {
+  changeSinceAdded,
   displayedIndustry,
   formatAlertSummary,
   sourceLabel,
@@ -104,6 +105,7 @@ export type WatchRangeKey = "addedPrice" | "price" | "todayPct" | "sinceAdded" |
 export type WatchRange = { min: string; max: string }
 
 export type WatchAlertFilter = "" | "all" | "hit-target" | "hit-stop"
+export type WatchPnlFilter = "" | "profit" | "loss"
 
 export type WatchQuery = {
   keyword: string
@@ -112,6 +114,7 @@ export type WatchQuery = {
   group?: string
   onlyAlerts?: boolean
   alertFilter?: WatchAlertFilter
+  pnlFilter?: WatchPnlFilter
   ranges: Partial<Record<WatchRangeKey, WatchRange>>
 }
 
@@ -122,6 +125,7 @@ export const EMPTY_WATCH_QUERY: WatchQuery = {
   group: "",
   onlyAlerts: false,
   alertFilter: "",
+  pnlFilter: "",
   ranges: {},
 }
 
@@ -346,7 +350,8 @@ export function applyWatchQuery(
   const { market, industry } = query
   const group = (query.group ?? "").trim()
   const effectiveAlertFilter: WatchAlertFilter = query.alertFilter || (query.onlyAlerts ? "all" : "")
-  if (!keyword && !market && !industry && !group && !effectiveAlertFilter && activeRanges.length === 0) {
+  const pnlFilter: WatchPnlFilter = query.pnlFilter || ""
+  if (!keyword && !market && !industry && !group && !effectiveAlertFilter && !pnlFilter && activeRanges.length === 0) {
     return { items: [...items], errors }
   }
 
@@ -365,6 +370,12 @@ export function applyWatchQuery(
       if (effectiveAlertFilter === "all" && st == null) continue
       if (effectiveAlertFilter === "hit-target" && st !== "hit-target") continue
       if (effectiveAlertFilter === "hit-stop" && st !== "hit-stop") continue
+    }
+    if (pnlFilter) {
+      const delta = changeSinceAdded(item.addedPrice, quote?.price)
+      if (delta == null) continue
+      if (pnlFilter === "profit" && delta <= 0) continue
+      if (pnlFilter === "loss" && delta >= 0) continue
     }
     const marketLabel = market || keyword ? watchMarketLabel(item.code) : ""
     if (market && marketLabel !== market) continue

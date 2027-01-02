@@ -77,4 +77,22 @@ describe("filterPresets", () => {
     localStorage.setItem(FILTER_PRESETS_KEY, "{bad json")
     expect(loadCustomPresets()).toEqual([])
   })
+
+  it("uses CLEAR_FILTERS baseline for partial presets and returns truncated max-24 array on save", () => {
+    const partial = { id: "legacy-1", name: "老模板", filters: { minDays: 2 } }
+    const applied = applyPresetToFilters(partial, { ...DEFAULT_FILTERS, keyword: "算力" })
+    expect(applied.minDays).toBe(2)
+    expect(applied.onlyHighlight).toBe(false)
+    expect(applied.dailyPctDays).toBeNull()
+    expect(applied.keyword).toBe("算力")
+
+    const many = Array.from({ length: 30 }, (_, i) => ({
+      id: `p-${i}`,
+      name: `方案${i}`,
+      filters: { minDays: 1 },
+    }))
+    const saved = saveCustomPresets(many)
+    expect(saved).toHaveLength(24)
+    expect(loadCustomPresets()).toHaveLength(24)
+  })
 })

@@ -30,7 +30,7 @@ import type { WatchEntry } from "../watchlist"
 
 type Params = {
   board: BoardKind
-  snapshotBoard: BoardKind
+  snapshotBoard: BoardKind | null
   activeSnapshot: Snapshot
   rowsByBoard?: Partial<Record<BoardKind, StockRow[]>>
   filtered: StockRow[]
@@ -39,7 +39,11 @@ type Params = {
   pageRef: React.MutableRefObject<AppPage>
   boardRef: React.MutableRefObject<BoardKind>
   unmountedRef: React.MutableRefObject<boolean>
-  showBanner: (text: string, tone: "busy" | "success" | "error", reason?: "missing-deepseek-key") => void
+  showBanner: (
+    text: string,
+    tone: "busy" | "success" | "error",
+    meta?: "missing-deepseek-key" | { label: string; onClick: () => void },
+  ) => void
   safeLog: (level: "info" | "warn" | "error", source: string, message: string) => void
   onCloseMenu: () => void
   onOpenDeepseekSettingsFor: (scene: PromptEditorScene) => void
@@ -80,9 +84,12 @@ export function useAiWorkbench({
 
   const [pickOpen, setPickOpen] = useState(false)
   const [pickLoading, setPickLoading] = useState(false)
+  const [pickStartedAt, setPickStartedAt] = useState<number | null>(null)
   const [pickError, setPickError] = useState<string | null>(null)
   const [pickResult, setPickResult] = useState<StockPickResult | null>(null)
   const [pickSource, setPickSource] = useState<StockPickRequest | null>(null)
+  const pickOpenRef = useRef(pickOpen)
+  pickOpenRef.current = pickOpen
   const pickBusy = useRef(false)
   const pickReqId = useRef(0)
   const pickAbortRef = useRef<AbortController | null>(null)
@@ -153,6 +160,7 @@ export function useAiWorkbench({
     pickAbortRef.current = null
     pickBusy.current = false
     setPickLoading(false)
+    setPickStartedAt(null)
     setPickError("已取消本次 AI 选股")
   }, [])
 
@@ -215,8 +223,8 @@ export function useAiWorkbench({
             }
       }),
       scene: rec.result.scene,
-      quoteAt: rec.result.createdAt || rec.createdAt || null,
-      updatedAt: rec.createdAt,
+      quoteAt: rec.result.quoteAt || rec.result.updatedAt || rec.result.createdAt || rec.createdAt || null,
+      updatedAt: rec.result.updatedAt || rec.createdAt,
     })
     setPickResult(rec.result)
     setPickOpen(true)
@@ -346,6 +354,7 @@ export function useAiWorkbench({
       setPickSource(source)
       setPickOpen(true)
       setPickLoading(true)
+      setPickStartedAt(Date.now())
       setPickError(null)
       setPickResult(null)
       try {
@@ -354,16 +363,31 @@ export function useAiWorkbench({
         setPickResult(result)
         setPickHistory(appendPickHistory(result))
         safeLog("info", "ui", `AI 选股完成 ${result.candidateCount} 只候选 → ${result.picks.length} 只`)
+        if (!pickOpenRef.current) {
+          showBanner(`AI 选股已完成（精选 ${result.picks.length} 只）`, "success", {
+            label: "查看结果",
+            onClick: () => setPickOpen(true),
+          })
+        }
       } catch (error) {
         if (unmountedRef.current || reqId !== pickReqId.current) return
         const message = errorMessage(error, "AI 选股失败")
         setPickError(message)
         safeLog("error", "ui", `AI 选股失败: ${message}`)
+        if (!pickOpenRef.current) {
+          showBanner(`AI 选股失败：${message}`, "error", {
+            label: "查看详情",
+            onClick: () => setPickOpen(true),
+          })
+        }
       } finally {
         if (reqId === pickReqId.current) {
           pickBusy.current = false
           pickAbortRef.current = null
-          if (!unmountedRef.current) setPickLoading(false)
+          if (!unmountedRef.current) {
+            setPickLoading(false)
+            setPickStartedAt(null)
+          }
         }
       }
     },
@@ -437,6 +461,7 @@ export function useAiWorkbench({
     pickOpen,
     setPickOpen,
     pickLoading,
+    pickStartedAt,
     pickError,
     pickResult,
     pickSource,

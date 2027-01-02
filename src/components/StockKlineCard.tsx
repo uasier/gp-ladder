@@ -1,6 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import "./StockKlineCard.css"
 import { analyzeStockChips } from "../chipAnalysis"
+import { stepPinchSpan, touchDistance, triggerHaptic } from "../gestures"
 import { useAsyncStockResource, type AsyncResourcePhase } from "../hooks/useAsyncStockResource"
 import { buildKlineGeometry, clearStockKline, loadStockKline } from "../kline"
 import { pctClass } from "../stock"
@@ -74,7 +75,12 @@ function StockKlineCardView({
   const [showCyq, setShowCyq] = useState<boolean>(readStoredCyq)
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const [pinnedIdx, setPinnedIdx] = useState<number | null>(null)
+  const svgWrapRef = useRef<HTMLDivElement>(null)
+  const spanRef = useRef(span)
+  spanRef.current = span
+  const lastTapAtRef = useRef(0)
   const touchRef = useRef<{
+    pointerId: number
     x: number
     y: number
     mode: "pending" | "scrub" | "scroll"
@@ -84,18 +90,57 @@ function StockKlineCardView({
   useEffect(() => {
     setHoverIdx(null)
     setPinnedIdx(null)
+    touchRef.current = null
   }, [code])
 
-  function changeSpan(days: KlineSpan) {
+  const changeSpan = useCallback((days: KlineSpan) => {
     setSpan(days)
     setHoverIdx(null)
     setPinnedIdx(null)
+    touchRef.current = null
     try {
       localStorage.setItem(KLINE_SPAN_KEY, String(days))
     } catch {
       // ignore
     }
-  }
+  }, [])
+
+  // 双指捏合缩放周期（20 / 45 / 90 / 260 日）：独立于单指十字线擦动，且阻止整页缩放。
+  useEffect(() => {
+    const el = svgWrapRef.current
+    if (!el || phase.kind !== "ok") return
+    let pinchDist = 0
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        touchRef.current = null
+        pinchDist = touchDistance(e.touches[0], e.touches[1])
+      }
+    }
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || pinchDist <= 0) return
+      if (e.cancelable) e.preventDefault()
+      const curDist = touchDistance(e.touches[0], e.touches[1])
+      const next = stepPinchSpan(KLINE_SPANS, spanRef.current, curDist / pinchDist)
+      if (next != null) {
+        pinchDist = curDist
+        triggerHaptic(8)
+        changeSpan(next)
+      }
+    }
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) pinchDist = 0
+    }
+    el.addEventListener("touchstart", onTouchStart, { passive: true })
+    el.addEventListener("touchmove", onTouchMove, { passive: false })
+    el.addEventListener("touchend", onTouchEnd, { passive: true })
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true })
+    return () => {
+      el.removeEventListener("touchstart", onTouchStart)
+      el.removeEventListener("touchmove", onTouchMove)
+      el.removeEventListener("touchend", onTouchEnd)
+      el.removeEventListener("touchcancel", onTouchEnd)
+    }
+  }, [phase.kind, changeSpan])
 
   function toggleCyq() {
     setShowCyq((v) => {
@@ -121,6 +166,25 @@ function StockKlineCardView({
     return analyzeStockChips(phase.data.bars, null, 72)
   }, [phase, showCyq])
 
+  const hasVisibleCyq = useMemo(() => {
+    if (!chipOverlay || phase.kind !== "ok" || phase.data.bars.length === 0) return false
+    const start = phase.data.bars.length > span ? phase.data.bars.length - span : 0
+    const bars = start > 0 ? phase.data.bars.slice(start) : phase.data.bars
+    let lo = Infinity
+    let hi = -Infinity
+    for (const b of bars) {
+      if (b.low < lo) lo = b.low
+      if (b.high > hi) hi = b.high
+    }
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return false
+    const range = Math.max(hi - lo, hi * 0.02, 0.01)
+    const padMin = lo - range * 0.06
+    const padMax = hi + range * 0.06
+    const bins = chipOverlay.cyqBins
+    const halfStep = bins.length >= 2 ? Math.abs(bins[1].price - bins[0].price) / 2 : 0
+    return bins.some((b) => b.ratio > 0 && b.price + halfStep >= padMin && b.price - halfStep <= padMax)
+  }, [chipOverlay, phase, span])
+
   const geom = useMemo(() => {
     if (phase.kind !== "ok" || phase.data.bars.length === 0) return null
     const refs = watchEntry
@@ -130,9 +194,9 @@ function StockKlineCardView({
           { label: "止损", price: watchEntry.stopPrice, tone: "stop" as const },
         ]
       : []
-    const reserve = chipOverlay ? 76 : 0
+    const reserve = hasVisibleCyq ? 76 : 0
     return buildKlineGeometry(phase.data.bars, 360, 184, refs, span, reserve)
-  }, [phase, span, watchEntry, chipOverlay])
+  }, [phase, span, watchEntry, hasVisibleCyq])
 
   const cyqRenderBars = useMemo(() => {
     if (!geom || !chipOverlay || geom.cyqWidth <= 0) return null
@@ -140,23 +204,31 @@ function StockKlineCardView({
     const priceH = Math.max(1, geom.priceBottom - geom.priceTop)
     if (priceRange <= 0) return null
     const yOf = (price: number) => geom.priceTop + ((geom.paddedMax - price) / priceRange) * priceH
-    const visible = chipOverlay.cyqBins.filter(
-      (b) => b.price >= geom.paddedMin && b.price <= geom.paddedMax,
+    const bins = chipOverlay.cyqBins
+    const binStep = bins.length >= 2 ? Math.abs(bins[1].price - bins[0].price) : 0
+    const halfStep = binStep / 2
+    const visible = bins.filter(
+      (b) => b.price + halfStep >= geom.paddedMin && b.price - halfStep <= geom.paddedMax,
     )
     const maxRatio = visible.reduce((best, b) => Math.max(best, b.ratio), 0)
     if (maxRatio <= 0 || visible.length === 0) return null
-    const barH = Math.max(1.2, (priceH / visible.length) * 0.88)
+    const stepPx = binStep > 0 ? (binStep / priceRange) * priceH : priceH / Math.max(1, visible.length)
+    const barH = Math.max(1.2, Math.min(8, stepPx * 0.88))
     const rects = visible
       .map((b) => {
         const w = (b.ratio / maxRatio) * geom.cyqWidth
+        const rawTop = yOf(b.price) - barH / 2
+        const top = Math.max(geom.priceTop, Math.min(geom.priceBottom - 0.8, rawTop))
+        const bottom = Math.min(geom.priceBottom, rawTop + barH)
         return {
-          y: yOf(b.price) - barH / 2,
+          y: top,
           w,
-          h: barH,
+          h: bottom - top,
           profit: b.price <= chipOverlay.close,
         }
       })
-      .filter((r) => r.w >= 0.4)
+      .filter((r) => r.w >= 0.4 && r.h >= 0.6)
+    if (rects.length === 0) return null
     const avgCostY =
       chipOverlay.avgCost >= geom.paddedMin && chipOverlay.avgCost <= geom.paddedMax
         ? yOf(chipOverlay.avgCost)
@@ -168,7 +240,11 @@ function StockKlineCardView({
     return { rects, avgCostY, curY }
   }, [geom, chipOverlay])
 
-  const focusIdx = hoverIdx ?? pinnedIdx
+  const rawFocusIdx = hoverIdx ?? pinnedIdx
+  const focusIdx =
+    rawFocusIdx != null && geom && rawFocusIdx >= 0 && rawFocusIdx < geom.candles.length
+      ? rawFocusIdx
+      : null
   const activeCandle = useMemo(() => {
     if (!geom || geom.candles.length === 0) return null
     if (focusIdx != null && geom.candles[focusIdx]) return geom.candles[focusIdx]
@@ -310,9 +386,11 @@ function StockKlineCardView({
             </div>
 
             <div
+              ref={svgWrapRef}
               className="kline-svg-wrap"
+              data-gesture-ignore="horizontal"
               tabIndex={0}
-              aria-label="交互式 K 线图，可使用左右方向键逐日查看"
+              aria-label="交互式 K 线图，支持左右方向键、单指横滑查看或双指捏合缩放周期"
               onKeyDown={(e) => {
                 if (!geom || geom.candles.length === 0) return
                 if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
@@ -333,7 +411,7 @@ function StockKlineCardView({
               onPointerMove={(e) => {
                 if (e.pointerType === "touch") {
                   const t = touchRef.current
-                  if (!t || t.mode === "scroll") return
+                  if (!t || t.pointerId !== e.pointerId || t.mode === "scroll") return
                   const dx = Math.abs(e.clientX - t.x)
                   const dy = Math.abs(e.clientY - t.y)
                   if (t.mode === "pending") {
@@ -353,7 +431,9 @@ function StockKlineCardView({
               }}
               onPointerDown={(e) => {
                 if (e.pointerType === "touch") {
+                  if (touchRef.current) return
                   touchRef.current = {
+                    pointerId: e.pointerId,
                     x: e.clientX,
                     y: e.clientY,
                     mode: "pending",
@@ -363,32 +443,42 @@ function StockKlineCardView({
                 }
                 const idx = indexFromClientX(e.clientX, e.currentTarget.getBoundingClientRect())
                 if (idx != null) {
-                  setPinnedIdx((cur) => {
-                    if (cur === idx) {
-                      setHoverIdx(null)
-                      return null
-                    }
-                    return idx
-                  })
+                  if (pinnedIdx === idx) {
+                    setPinnedIdx(null)
+                    setHoverIdx(null)
+                  } else {
+                    setPinnedIdx(idx)
+                  }
                 }
               }}
               onPointerUp={(e) => {
                 if (e.pointerType === "touch") {
                   const t = touchRef.current
-                  if (t && t.mode === "pending") {
-                    const idx = indexFromClientX(e.clientX, e.currentTarget.getBoundingClientRect())
-                    if (idx != null) {
-                      setPinnedIdx(t.wasPinnedAt === idx ? null : idx)
+                  if (t && t.pointerId === e.pointerId) {
+                    if (t.mode === "pending") {
+                      const now = Date.now()
+                      const isDoubleTap = now - lastTapAtRef.current < 300
+                      lastTapAtRef.current = now
+                      if (isDoubleTap && t.wasPinnedAt != null) {
+                        setPinnedIdx(null)
+                      } else {
+                        const idx = indexFromClientX(e.clientX, e.currentTarget.getBoundingClientRect())
+                        if (idx != null) {
+                          setPinnedIdx(t.wasPinnedAt === idx ? null : idx)
+                        }
+                      }
                     }
+                    touchRef.current = null
                   }
-                  touchRef.current = null
                   if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
                     e.currentTarget.releasePointerCapture(e.pointerId)
                   }
                 }
               }}
-              onPointerCancel={() => {
-                touchRef.current = null
+              onPointerCancel={(e) => {
+                if (!touchRef.current || touchRef.current.pointerId === e.pointerId) {
+                  touchRef.current = null
+                }
               }}
               onPointerLeave={() => {
                 touchRef.current = null
@@ -454,7 +544,7 @@ function StockKlineCardView({
                         x2={c.x}
                         y2={c.wickBottom}
                         stroke={color}
-                        strokeWidth="1.1"
+                        strokeWidth={c.width < 1.5 ? 0.7 : 1.1}
                       />
                       <rect
                         x={c.x - half}
@@ -594,7 +684,7 @@ function StockKlineCardView({
                         width={badgeW}
                         height="13"
                         rx="2"
-                        fill="var(--accent)"
+                        fill="var(--accent-solid, var(--accent))"
                       />
                       <text
                         x={badgeX + badgeW / 2}

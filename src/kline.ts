@@ -149,7 +149,7 @@ export function buildKlineGeometry(
 
   const yOf = (price: number) => priceTop + ((paddedMax - price) / priceRange) * priceH
   const step = plotW / bars.length
-  const candleWidth = Math.max(2, Math.min(9, step * 0.68))
+  const candleWidth = Math.max(0.65, Math.min(9, step * 0.72))
 
   const candles: CandleGeom[] = []
   const ma5Pts: string[] = []

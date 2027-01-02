@@ -237,6 +237,7 @@ export const Toolbar = memo(function Toolbar({
           <button
             type="button"
             className={`nav-tool-btn${historyDate ? " is-active" : ""}`}
+            aria-pressed={Boolean(historyDate)}
             disabled={historyLoading && !historyDate}
             onClick={onToggleHistory}
             title={

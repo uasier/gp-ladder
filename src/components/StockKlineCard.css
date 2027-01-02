@@ -68,6 +68,7 @@ html[data-theme="light"] .kline-card-box {
   font-family: var(--font-mono);
   padding: 1px 6px;
   border-radius: 3px;
+  white-space: nowrap;
   cursor: pointer;
 }
 

@@ -75,4 +75,22 @@ describe("parseAnalysis", () => {
     expect(items[0]).toMatchObject({ type: "item", index: "1", title: "节奏" })
     expect(items[1]).toMatchObject({ type: "item", title: "筹码结构" })
   })
+
+  it("trims leading whitespace before code fences and keeps mode after tables inside sections", () => {
+    const blocks = parseAnalysis(`   \`\`\`markdown
+## 操作计划
+- 观察回踩 5 日线
+
+| 价位 | 动作 |
+| --- | --- |
+| 10.50 | 低吸 |
+
+- 跌破 9.80 止损
+\`\`\`  `)
+    expect(blocks.some((b) => b.type === "table")).toBe(true)
+    const plans = blocks.filter((b) => b.type === "plan")
+    expect(plans).toHaveLength(2)
+    expect(plans[0].type === "plan" ? plans[0].items.length : 0).toBe(1)
+    expect(plans[1].type === "plan" ? plans[1].items.length : 0).toBe(1)
+  })
 })

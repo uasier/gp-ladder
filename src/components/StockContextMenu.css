@@ -107,7 +107,7 @@ html.is-mobile .ctx-menu {
   border-radius: var(--radius-lg, 16px) !important;
   padding: 8px !important;
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.6) !important;
-  animation: mobile-menu-pop 0.2s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) !important;
+  animation: mobile-menu-pop 0.2s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
 @keyframes mobile-menu-pop {

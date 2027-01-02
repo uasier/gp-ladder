@@ -39,12 +39,18 @@ export function StockContextMenu({
   }))
 
   useLayoutEffect(() => {
-    const el = menuRef.current
-    if (!el) return
-    const rect = el.getBoundingClientRect()
-    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))
-    const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))
-    setPos({ left, top })
+    const syncPos = () => {
+      const el = menuRef.current
+      if (!el) return
+      const width = el.offsetWidth || el.getBoundingClientRect().width
+      const height = el.offsetHeight || el.getBoundingClientRect().height
+      const left = Math.max(8, Math.min(x, window.innerWidth - width - 8))
+      const top = Math.max(8, Math.min(y, window.innerHeight - height - 8))
+      setPos({ left, top })
+    }
+    syncPos()
+    window.addEventListener("resize", syncPos)
+    return () => window.removeEventListener("resize", syncPos)
   }, [x, y])
 
   useEffect(() => {
@@ -59,8 +65,8 @@ export function StockContextMenu({
   }, [])
 
   function handleMaskDismiss() {
-    // 移动端长按 480ms 弹出菜单后，浏览器可能滞后 20–150ms 补发原生 contextmenu/click，避免误关菜单
-    if (Date.now() - mountedAtRef.current < MASK_DISMISS_GRACE_MS) return
+    // 移动端长按 480ms 弹出菜单后，浏览器可能滞后 20–150ms 补发原生 contextmenu/click，避免误关菜单；桌面端立即响应关闭
+    if (isMobile && Date.now() - mountedAtRef.current < MASK_DISMISS_GRACE_MS) return
     onClose()
   }
 
@@ -77,7 +83,7 @@ export function StockContextMenu({
     } else if (e.key === "ArrowUp") {
       e.preventDefault()
       e.stopPropagation()
-      items[(idx - 1 + items.length) % items.length]?.focus()
+      items[idx <= 0 ? items.length - 1 : idx - 1]?.focus()
     } else if (e.key === "Home") {
       e.preventDefault()
       e.stopPropagation()

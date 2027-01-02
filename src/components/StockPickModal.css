@@ -12,7 +12,23 @@
 }
 .stock-pick-header {
   flex-shrink: 0;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.stock-pick-header-title {
+  min-width: 0;
+  flex: 1 1 160px;
+}
+.stock-pick-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.stock-pick-header-actions .btn {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .stock-pick-eyebrow {
   display: block;
@@ -150,7 +166,7 @@
   white-space: nowrap;
 }
 .stock-pick-watch.is-added {
-  color: var(--accent);
+  color: var(--accent-light, var(--accent));
   border-color: var(--accent);
   background: var(--accent-bg);
 }
@@ -255,4 +271,5 @@ html.is-mobile .modal.stock-pick-modal {
   border-right: 0;
   border-bottom: 0;
   padding-bottom: calc(14px + env(safe-area-inset-bottom));
+  animation: mobile-sheet-slide-up 0.24s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
 }

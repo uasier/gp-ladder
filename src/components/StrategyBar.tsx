@@ -47,10 +47,12 @@ export const StrategyBar = memo(function StrategyBar({
   const [canScrollRight, setCanScrollRight] = useState(false)
   const railRef = useRef<HTMLDivElement | null>(null)
   const activeTabRef = useRef<HTMLButtonElement | null>(null)
+  const tabRefs = useRef<Partial<Record<StrategyId, HTMLButtonElement | null>>>({})
   const active = getStrategy(activeId)
   const activeSourceCount = sourceTotals[active.source] ?? 0
-  const needsSourceSync = !loading && activeSourceCount === 0
+  const needsSourceSync = !historyDate && !loading && activeSourceCount === 0
   const needsChipRefresh =
+    !historyDate &&
     !loading &&
     !needsSourceSync &&
     active.requiresChipMetrics &&
@@ -84,6 +86,11 @@ export const StrategyBar = memo(function StrategyBar({
   }, [syncScrollState])
 
   useEffect(() => {
+    const frame = window.requestAnimationFrame(syncScrollState)
+    return () => window.cancelAnimationFrame(frame)
+  }, [counts, sourceTotals, historyDate, syncScrollState])
+
+  useEffect(() => {
     activeTabRef.current?.scrollIntoView?.({
       behavior: "smooth",
       block: "nearest",
@@ -92,6 +99,20 @@ export const StrategyBar = memo(function StrategyBar({
     const t = window.setTimeout(syncScrollState, 180)
     return () => window.clearTimeout(t)
   }, [activeId, syncScrollState])
+
+  useEffect(() => {
+    const el = railRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault()
+        el.scrollLeft += e.deltaY
+      }
+    }
+    el.addEventListener("wheel", onWheel, { passive: false })
+    return () => el.removeEventListener("wheel", onWheel)
+  }, [])
 
   const nudgeRail = (delta: number) => {
     railRef.current?.scrollBy?.({ left: delta, behavior: "smooth" })
@@ -118,24 +139,16 @@ export const StrategyBar = memo(function StrategyBar({
           role="tablist"
           aria-label="量化筛选策略切换"
           onScroll={syncScrollState}
-          onWheel={(e) => {
-            const el = railRef.current
-            if (!el || el.scrollWidth <= el.clientWidth) return
-            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-              e.preventDefault()
-              el.scrollLeft += e.deltaY
-            }
-          }}
         >
           {STRATEGY_GROUPS.map((group, groupIdx) => {
             const items = STRATEGIES.filter((s) => s.group === group.id)
             if (items.length === 0) return null
             return (
-              <div key={group.id} className="strategy-rail-group">
+              <div key={group.id} className="strategy-rail-group" role="none">
                 {groupIdx > 0 ? <span className="strategy-rail-sep" aria-hidden="true" /> : null}
-                <span className="strategy-group-label">{group.label}</span>
+                <span className="strategy-group-label" aria-hidden="true">{group.label}</span>
                 {items.map((strategy) => {
-                  const globalIdx = STRATEGIES.findIndex((s) => s.id === strategy.id) + 1
+                  const globalIdx = STRATEGIES.findIndex((s) => s.id === strategy.id)
                   const on = strategy.id === activeId
                   const srcLoaded = (sourceTotals[strategy.source] ?? 0) > 0
                   const count = counts[strategy.id] ?? 0
@@ -143,15 +156,32 @@ export const StrategyBar = memo(function StrategyBar({
                   return (
                     <button
                       key={strategy.id}
-                      ref={on ? activeTabRef : undefined}
+                      ref={(node) => {
+                        tabRefs.current[strategy.id] = node
+                        if (on) activeTabRef.current = node
+                      }}
                       type="button"
                       role="tab"
                       aria-selected={on}
+                      tabIndex={on ? 0 : -1}
                       className={`strategy-tab${on ? " on" : ""}`}
                       onClick={() => onSelect(strategy.id)}
+                      onKeyDown={(e) => {
+                        let nextIdx = -1
+                        if (e.key === "ArrowRight") nextIdx = (globalIdx + 1) % STRATEGIES.length
+                        else if (e.key === "ArrowLeft") nextIdx = (globalIdx - 1 + STRATEGIES.length) % STRATEGIES.length
+                        else if (e.key === "Home") nextIdx = 0
+                        else if (e.key === "End") nextIdx = STRATEGIES.length - 1
+                        if (nextIdx >= 0) {
+                          e.preventDefault()
+                          const nextId = STRATEGIES[nextIdx].id
+                          onSelect(nextId)
+                          tabRefs.current[nextId]?.focus()
+                        }
+                      }}
                       title={`${strategy.name}：${strategy.tagline}（数据源：${strategy.sourceLabel}）`}
                     >
-                      <span className="strategy-tab-idx font-mono">S{globalIdx}</span>
+                      <span className="strategy-tab-idx font-mono">S{globalIdx + 1}</span>
                       <span className="strategy-tab-name">{strategy.name}</span>
                       <span className="strategy-tab-short">{strategy.shortName}</span>
                       <span className="strategy-tab-count font-mono">

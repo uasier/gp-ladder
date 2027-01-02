@@ -552,5 +552,29 @@ describe("recent 3-5 day sustained uptrend discovery", () => {
 
     expect(hasActiveFilters({ ...DEFAULT_FILTERS, recentUptrend: true })).toBe(true)
   })
+
+  it("supports profitRatio, firstSeal, and openGainPct sort keys and ignores orphan dailyPctDays in hasActiveFilters", () => {
+    const rows: StockRow[] = [
+      { 股票代码: "000001", 筹码获利盘: "82.5%", 首次封板: "10:15:00", 今开涨幅: "+1.20%" },
+      { 股票代码: "000002", 筹码获利盘: "96.0%", 首次封板: "09:30:05", 今开涨幅: "+4.80%" },
+      { 股票代码: "000003", 筹码获利盘: "", 首次封板: "", 今开涨幅: "" },
+    ]
+    expect(filterAndSort(rows, { ...ZT_FILTERS, sort: "profitRatio" }, DEFAULT_HIGHLIGHT).map((r) => r["股票代码"])).toEqual([
+      "000002",
+      "000001",
+      "000003",
+    ])
+    // 封板越早越强：desc 时早封排前，缺失值始终垫底
+    expect(filterAndSort(rows, { ...ZT_FILTERS, sort: "firstSeal" }, DEFAULT_HIGHLIGHT).map((r) => r["股票代码"])).toEqual([
+      "000002",
+      "000001",
+      "000003",
+    ])
+    expect(
+      filterAndSort(rows, { ...ZT_FILTERS, sort: "openGainPct" }, DEFAULT_HIGHLIGHT).map((r) => r["股票代码"]),
+    ).toEqual(["000002", "000001", "000003"])
+    // 仅填写天数但上下限皆空时不应被视作生效筛选
+    expect(hasActiveFilters({ ...ZT_FILTERS, dailyPctDays: 3, dailyPctMin: null, dailyPctMax: null }, ZT_FILTERS)).toBe(false)
+  })
 })
 

@@ -85,6 +85,7 @@ export function useWatchlistState({
   const pendingQuoteRefreshRef = useRef<{ all: boolean; codes: Set<string> } | null>(null)
   const lastWatchQuoteRefreshAtRef = useRef(0)
   const lastTargetedQuoteRefreshAtRef = useRef(0)
+  const lastAlertAttemptRef = useRef<Map<string, number>>(new Map())
   const prevWatchPageRef = useRef(false)
   const prevWatchCountRef = useRef(0)
   const notifiedAlertsRef = useRef<Set<string>>(new Set())
@@ -206,7 +207,7 @@ export function useWatchlistState({
           if (pending) {
             pendingQuoteRefreshRef.current = null
             if (watchlistRef.current.length > 0) {
-              if (pending.all && pageRef.current === "watch") {
+              if (pending.all) {
                 void refreshWatchQuotes(false)
               } else if (pending.codes.size > 0) {
                 const valid = new Set(watchlistRef.current.map((item) => item.code))
@@ -238,14 +239,20 @@ export function useWatchlistState({
     prevWatchCountRef.current = watchlist.length
     if (!watchLoaded || watchlist.length === 0) return
     if (!onWatch) {
+      const now = Date.now()
       const missingAlerted = watchlist
-        .filter((item) => (item.targetPrice != null || item.stopPrice != null) && !watchQuotesRef.current[item.code])
+        .filter((item) => {
+          if (item.targetPrice == null && item.stopPrice == null) return false
+          if (watchQuotesRef.current[item.code]) return false
+          const lastAttempt = lastAlertAttemptRef.current.get(item.code) ?? 0
+          return now - lastAttempt >= WATCH_QUOTE_COOLDOWN_MS
+        })
         .map((item) => item.code)
       if (missingAlerted.length > 0) {
-        const elapsed = Date.now() - Math.max(lastWatchQuoteRefreshAtRef.current, lastTargetedQuoteRefreshAtRef.current)
-        if (elapsed >= WATCH_QUOTE_COOLDOWN_MS) {
-          void refreshWatchQuotes(false, missingAlerted)
+        for (const code of missingAlerted) {
+          lastAlertAttemptRef.current.set(code, now)
         }
+        void refreshWatchQuotes(false, missingAlerted)
       }
       return
     }
@@ -288,36 +295,44 @@ export function useWatchlistState({
   const openWatchFromStock = useCallback(
     (item: StockRow) => {
       const code = normalizeStockCode(item["股票代码"])
-      void import("../watchlist").then(({ draftFromStock, entryToDraft, isWatchCode }) => {
-        if (unmountedRef.current) return
-        if (!isWatchCode(code)) {
-          showBanner("暂不支持该股票代码", "error")
-          return
-        }
-        const existing = watchlistRef.current.find((row) => row.code === code)
-        openWatchEditor(
-          existing
-            ? { mode: "edit", draft: entryToDraft(existing) }
-            : { mode: "add", draft: draftFromStock(item, boardRef.current) },
-        )
-      })
+      void import("../watchlist")
+        .then(({ draftFromStock, entryToDraft, isWatchCode }) => {
+          if (unmountedRef.current) return
+          if (!isWatchCode(code)) {
+            showBanner("暂不支持该股票代码", "error")
+            return
+          }
+          const existing = watchlistRef.current.find((row) => row.code === code)
+          openWatchEditor(
+            existing
+              ? { mode: "edit", draft: entryToDraft(existing) }
+              : { mode: "add", draft: draftFromStock(item, boardRef.current) },
+          )
+        })
+        .catch((err) => {
+          if (!unmountedRef.current) showBanner(errorMessage(err, "加载自选模块失败"), "error")
+        })
     },
     [boardRef, openWatchEditor, showBanner, unmountedRef],
   )
 
   const openWatchFromPick = useCallback(
     (resolved: ResolvedStockPickWatch) => {
-      void import("../watchlist").then(({ entryToDraft }) => {
-        if (unmountedRef.current) return
-        const existing = watchlistRef.current.find((row) => row.code === resolved.code)
-        openWatchEditor(
-          existing
-            ? { mode: "edit", draft: entryToDraft(existing) }
-            : { mode: "add", draft: resolved.draft },
-        )
-      })
+      void import("../watchlist")
+        .then(({ entryToDraft }) => {
+          if (unmountedRef.current) return
+          const existing = watchlistRef.current.find((row) => row.code === resolved.code)
+          openWatchEditor(
+            existing
+              ? { mode: "edit", draft: entryToDraft(existing) }
+              : { mode: "add", draft: resolved.draft },
+          )
+        })
+        .catch((err) => {
+          if (!unmountedRef.current) showBanner(errorMessage(err, "加载自选模块失败"), "error")
+        })
     },
-    [openWatchEditor, unmountedRef],
+    [openWatchEditor, showBanner, unmountedRef],
   )
 
   const saveWatch = useCallback(
@@ -355,6 +370,7 @@ export function useWatchlistState({
     async (code: string) => {
       const normalized = normalizeStockCode(code) || code
       const removedEntry = watchlistRef.current.find((item) => item.code === normalized) ?? null
+      const savedQuote = watchQuotesRef.current[normalized]
       try {
         const view = await removeWatchlist(normalized)
         if (unmountedRef.current) return
@@ -375,7 +391,14 @@ export function useWatchlistState({
                   void addWatchlist(entryToRestoreInput(removedEntry))
                     .then((restored) => {
                       if (unmountedRef.current) return
+                      watchlistRef.current = restored.items
+                      prevWatchCountRef.current = restored.items.length
                       setWatchlist(restored.items)
+                      if (savedQuote) {
+                        setWatchQuotes((cur) => ({ ...cur, [normalized]: savedQuote }))
+                      } else {
+                        void refreshWatchQuotes(false, [normalized])
+                      }
                       showBanner(`已恢复自选 ${removedEntry.name}`, "success")
                     })
                     .catch((err) => {
@@ -390,14 +413,15 @@ export function useWatchlistState({
         throw error
       }
     },
-    [showBanner, unmountedRef],
+    [refreshWatchQuotes, showBanner, unmountedRef],
   )
 
   const handleBatchAddWatch = useCallback(
     async (items: WatchInput[]) => {
       const res = await batchAddWatchlist(items)
       if (!unmountedRef.current) {
-        // 先推进计数避免 grew effect 与下方定向拉取触发两次并发刷新
+        // 先同步 watchlistRef 与计数，避免 grew effect 重复拉取或快返回时 validCodes 丢弃新代码
+        watchlistRef.current = res.view.items
         prevWatchCountRef.current = res.view.items.length
         setWatchlist(res.view.items)
         showBanner(`已批量导入 ${res.added} 只自选`, "success")
@@ -413,6 +437,11 @@ export function useWatchlistState({
     async (codes: string[]) => {
       const codeSet = new Set(codes)
       const removedEntries = watchlistRef.current.filter((item) => codeSet.has(item.code))
+      const savedQuotes: Record<string, WatchQuote> = {}
+      for (const entry of removedEntries) {
+        const q = watchQuotesRef.current[entry.code]
+        if (q) savedQuotes[entry.code] = q
+      }
       try {
         const view = await batchRemoveWatchlist(codes)
         if (unmountedRef.current) return
@@ -430,16 +459,51 @@ export function useWatchlistState({
             ? {
                 label: "撤销",
                 onClick: () => {
-                  void batchAddWatchlist(removedEntries.map(entryToRestoreInput))
-                    .then((res) => {
-                      if (unmountedRef.current) return
-                      prevWatchCountRef.current = res.view.items.length
-                      setWatchlist(res.view.items)
-                      showBanner(`已恢复 ${res.added} 只自选`, "success")
-                    })
-                    .catch((err) => {
-                      if (!unmountedRef.current) showBanner(errorMessage(err, "撤销恢复失败"), "error")
-                    })
+                  const inputs = removedEntries.map(entryToRestoreInput)
+                  void (async () => {
+                    let addedTotal = 0
+                    let latestItems: WatchEntry[] | null = null
+                    let failed = false
+                    try {
+                      for (let i = 0; i < inputs.length; i += WATCH_QUOTE_BATCH_MAX) {
+                        const res = await batchAddWatchlist(inputs.slice(i, i + WATCH_QUOTE_BATCH_MAX))
+                        addedTotal += res.added
+                        latestItems = res.view.items
+                      }
+                    } catch (err) {
+                      failed = true
+                      if (!unmountedRef.current) {
+                        const detail = errorMessage(err, "撤销恢复失败")
+                        showBanner(
+                          addedTotal > 0 ? `${detail}（已恢复 ${addedTotal} 只）` : detail,
+                          "error",
+                        )
+                      }
+                    } finally {
+                      if (!unmountedRef.current && latestItems) {
+                        watchlistRef.current = latestItems
+                        prevWatchCountRef.current = latestItems.length
+                        setWatchlist(latestItems)
+                        const valid = new Set(latestItems.map((it) => it.code))
+                        const restoredQuotes: Record<string, WatchQuote> = {}
+                        for (const [qCode, q] of Object.entries(savedQuotes)) {
+                          if (valid.has(qCode)) restoredQuotes[qCode] = q
+                        }
+                        if (Object.keys(restoredQuotes).length > 0) {
+                          setWatchQuotes((cur) => ({ ...cur, ...restoredQuotes }))
+                        }
+                        const missingQuoteCodes = removedEntries
+                          .filter((entry) => valid.has(entry.code) && !restoredQuotes[entry.code])
+                          .map((entry) => entry.code)
+                        if (missingQuoteCodes.length > 0) {
+                          void refreshWatchQuotes(false, missingQuoteCodes)
+                        }
+                      }
+                    }
+                    if (!failed && !unmountedRef.current && latestItems) {
+                      showBanner(`已恢复 ${addedTotal} 只自选`, "success")
+                    }
+                  })()
                 },
               }
             : undefined,
@@ -449,7 +513,7 @@ export function useWatchlistState({
         throw error
       }
     },
-    [showBanner, unmountedRef],
+    [refreshWatchQuotes, showBanner, unmountedRef],
   )
 
   const handleBatchGroupWatch = useCallback(
@@ -471,18 +535,26 @@ export function useWatchlistState({
   )
 
   const handleAddWatch = useCallback(() => {
-    void import("../watchlist").then(({ blankDraft }) => {
-      if (!unmountedRef.current) openWatchEditor({ mode: "add", draft: blankDraft() })
-    })
-  }, [openWatchEditor, unmountedRef])
+    void import("../watchlist")
+      .then(({ blankDraft }) => {
+        if (!unmountedRef.current) openWatchEditor({ mode: "add", draft: blankDraft() })
+      })
+      .catch((err) => {
+        if (!unmountedRef.current) showBanner(errorMessage(err, "加载自选模块失败"), "error")
+      })
+  }, [openWatchEditor, showBanner, unmountedRef])
 
   const handleEditWatch = useCallback(
     (entry: WatchEntry) => {
-      void import("../watchlist").then(({ entryToDraft }) => {
-        if (!unmountedRef.current) openWatchEditor({ mode: "edit", draft: entryToDraft(entry) })
-      })
+      void import("../watchlist")
+        .then(({ entryToDraft }) => {
+          if (!unmountedRef.current) openWatchEditor({ mode: "edit", draft: entryToDraft(entry) })
+        })
+        .catch((err) => {
+          if (!unmountedRef.current) showBanner(errorMessage(err, "加载自选模块失败"), "error")
+        })
     },
-    [openWatchEditor, unmountedRef],
+    [openWatchEditor, showBanner, unmountedRef],
   )
 
   const handleOpenWatch = useCallback((entry: WatchEntry) => {
@@ -499,6 +571,8 @@ export function useWatchlistState({
 
   const replaceWatchlistFromBackup = useCallback(
     (items: WatchEntry[], hasAdditions: boolean) => {
+      watchlistRef.current = items
+      prevWatchCountRef.current = items.length
       setWatchlist(items)
       setWatchLoaded(true)
       if (hasAdditions) void refreshWatchQuotes(false)

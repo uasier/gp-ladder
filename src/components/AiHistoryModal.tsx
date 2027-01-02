@@ -9,6 +9,8 @@ import {
 } from "../aiHistory"
 import { copyText } from "../clipboard"
 import { useDialogFocus } from "../hooks/useDialogFocus"
+import { useIsMobile } from "../hooks/useIsMobile"
+import { useSheetSwipeClose } from "../hooks/useMobileGestures"
 import { AnalysisArticle } from "./AnalysisArticle"
 
 type Props = {
@@ -62,28 +64,47 @@ export function AiHistoryModal({
   const [comparing, setComparing] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
-  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [copyFeedback, setCopyFeedback] = useState<{ id: string; ok: boolean } | null>(null)
+  const isMobile = useIsMobile()
   const panelRef = useRef<HTMLDivElement>(null)
   const backdropDownRef = useRef(false)
   const analyzeTabRef = useRef<HTMLButtonElement>(null)
   const pickTabRef = useRef<HTMLButtonElement>(null)
+  const copyTimerRef = useRef<number | null>(null)
+  const copySeqRef = useRef(0)
+  const mountedRef = useRef(true)
 
   useDialogFocus(open, panelRef)
+  const sheetSwipe = useSheetSwipeClose({
+    enabled: open && isMobile,
+    canDismiss: true,
+    onDismiss: onClose,
+  })
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     if (!open) return
+    if (initialKeyword) setTab("analyze")
     setKeyword(initialKeyword)
     setPickKeyword("")
     setComparing(false)
     setConfirmClear(false)
     setPendingDeleteId(null)
-    setCopiedId(null)
+    setCopyFeedback(null)
   }, [open, initialKeyword])
 
   useEffect(() => {
     const valid = new Set(analyzeRecords.map((r) => r.id))
     setCompareIds((prev) => {
       const next = prev.filter((id) => valid.has(id))
+      if (next.length < 2) setComparing(false)
       return next.length === prev.length ? prev : next
     })
   }, [analyzeRecords])
@@ -130,27 +151,37 @@ export function AiHistoryModal({
   }
 
   function handleTabKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
-    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-      e.preventDefault()
-      const next = tab === "analyze" ? "pick" : "analyze"
-      setTab(next)
-      setConfirmClear(false)
-      setPendingDeleteId(null)
-      if (next === "pick") {
-        setComparing(false)
-        pickTabRef.current?.focus()
-      } else {
-        analyzeTabRef.current?.focus()
-      }
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft" && e.key !== "Home" && e.key !== "End") return
+    e.preventDefault()
+    const next: "analyze" | "pick" =
+      e.key === "Home"
+        ? "analyze"
+        : e.key === "End"
+          ? "pick"
+          : tab === "analyze"
+            ? "pick"
+            : "analyze"
+    setTab(next)
+    setConfirmClear(false)
+    setPendingDeleteId(null)
+    if (next === "pick") {
+      setComparing(false)
+      pickTabRef.current?.focus()
+    } else {
+      analyzeTabRef.current?.focus()
     }
   }
 
   async function handleCopyCompare(rec: AiAnalyzeRecord) {
+    const seq = ++copySeqRef.current
     const ok = await copyText(rec.analysis)
-    if (ok) {
-      setCopiedId(rec.id)
-      window.setTimeout(() => setCopiedId((cur) => (cur === rec.id ? null : cur)), 1600)
-    }
+    if (!mountedRef.current || seq !== copySeqRef.current) return
+    if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current)
+    setCopyFeedback({ id: rec.id, ok })
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null
+      if (mountedRef.current && seq === copySeqRef.current) setCopyFeedback(null)
+    }, 1600)
   }
 
   return (
@@ -168,12 +199,14 @@ export function AiHistoryModal({
       <div
         ref={panelRef}
         className="modal ai-history-modal"
+        style={sheetSwipe.sheetStyle}
         role="dialog"
         aria-modal="true"
         aria-labelledby="ai-history-title"
         tabIndex={-1}
       >
-        <header>
+        <div className="sheet-grab-bar" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
+        <header {...sheetSwipe.handleTouchProps}>
           <div>
             <h2 id="ai-history-title">AI 复盘档案与多股对比</h2>
             <p className="ai-history-sub">
@@ -185,12 +218,20 @@ export function AiHistoryModal({
           </button>
         </header>
 
-        <div className="ai-history-tabs" role="tablist" onKeyDown={handleTabKeyDown}>
+        <div
+          className="ai-history-tabs"
+          role="tablist"
+          aria-label="AI 档案分类"
+          onKeyDown={handleTabKeyDown}
+        >
           <button
             ref={analyzeTabRef}
+            id="ai-history-tab-analyze"
             type="button"
             role="tab"
             aria-selected={tab === "analyze"}
+            aria-controls="ai-history-panel-analyze"
+            tabIndex={tab === "analyze" ? 0 : -1}
             className={tab === "analyze" ? "on" : ""}
             onClick={() => {
               setTab("analyze")
@@ -202,9 +243,12 @@ export function AiHistoryModal({
           </button>
           <button
             ref={pickTabRef}
+            id="ai-history-tab-pick"
             type="button"
             role="tab"
             aria-selected={tab === "pick"}
+            aria-controls="ai-history-panel-pick"
+            tabIndex={tab === "pick" ? 0 : -1}
             className={tab === "pick" ? "on" : ""}
             onClick={() => {
               setTab("pick")
@@ -218,16 +262,22 @@ export function AiHistoryModal({
         </div>
 
         {tab === "analyze" ? (
-          <>
+          <div id="ai-history-panel-analyze" role="tabpanel" aria-labelledby="ai-history-tab-analyze" style={{ display: "contents" }}>
             <div className="ai-history-toolbar">
-              <input
-                type="search"
-                className="ai-history-search"
-                placeholder="搜索代码、名称、评级或复盘正文…"
-                aria-label="搜索复盘档案"
-                value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
-              />
+              {comparing ? (
+                <span className="muted" style={{ fontSize: 12, flex: "1 1 auto" }}>
+                  正在并排对比 {compareRecords.length} 条复盘记录
+                </span>
+              ) : (
+                <input
+                  type="search"
+                  className="ai-history-search"
+                  placeholder="搜索代码、名称、评级或复盘正文…"
+                  aria-label="搜索复盘档案"
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                />
+              )}
               {comparing ? (
                 <button type="button" className="btn primary" onClick={() => setComparing(false)}>
                   返回列表
@@ -237,7 +287,10 @@ export function AiHistoryModal({
                   type="button"
                   className="btn primary"
                   disabled={compareRecords.length < 2}
-                  onClick={() => setComparing(true)}
+                  onClick={() => {
+                    setPendingDeleteId(null)
+                    setComparing(true)
+                  }}
                   title="勾选 2 到 4 条复盘记录后可并排对比"
                 >
                   并排对比 ({compareRecords.length}/{MAX_COMPARE})
@@ -301,7 +354,11 @@ export function AiHistoryModal({
                             className="btn"
                             onClick={() => void handleCopyCompare(rec)}
                           >
-                            {copiedId === rec.id ? "已复制 ✓" : "复制"}
+                            {copyFeedback?.id === rec.id
+                              ? copyFeedback.ok
+                                ? "已复制 ✓"
+                                : "复制失败"
+                              : "复制"}
                           </button>
                           <button
                             type="button"
@@ -421,9 +478,9 @@ export function AiHistoryModal({
                 </ul>
               )}
             </div>
-          </>
+          </div>
         ) : (
-          <>
+          <div id="ai-history-panel-pick" role="tabpanel" aria-labelledby="ai-history-tab-pick" style={{ display: "contents" }}>
             {pickRecords.length > 0 ? (
               <div className="ai-history-toolbar">
                 <input
@@ -526,7 +583,7 @@ export function AiHistoryModal({
                 </ul>
               )}
             </div>
-          </>
+          </div>
         )}
 
         <footer>
@@ -538,11 +595,14 @@ export function AiHistoryModal({
                     type="button"
                     className="btn danger"
                     onClick={() => {
-                      if (tab === "analyze") onClearAnalyze()
-                      else onClearPick()
+                      if (tab === "analyze") {
+                        onClearAnalyze()
+                        setComparing(false)
+                        setCompareIds([])
+                      } else {
+                        onClearPick()
+                      }
                       setConfirmClear(false)
-                      setComparing(false)
-                      setCompareIds([])
                     }}
                   >
                     确认清空全部

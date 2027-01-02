@@ -43,9 +43,11 @@ function HolderBody({ view, onRetry }: { view: HolderPresentation; onRetry: () =
       </div>
       <p className="holder-note">{view.note}</p>
       {view.kind === "error" ? (
-        <button type="button" className="btn holder-retry" onClick={onRetry}>
-          重试
-        </button>
+        <div className="kv-box full-col holder-retry-row">
+          <button type="button" className="btn holder-retry" onClick={onRetry}>
+            重试
+          </button>
+        </div>
       ) : null}
     </div>
   )

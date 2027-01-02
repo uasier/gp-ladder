@@ -140,9 +140,35 @@ export function analyzeStockChips(
     prices[i] = lo + (i + 0.5) * step
   }
 
+  // 若历史日线存在缺失换手率（如本地库补采历史段），按已有真实换手率中位数 + 振幅比例自校准估算，与后端 market_db.rs 保持一致。
+  const observedTurns: number[] = []
+  const observedAmps: number[] = []
+  for (let i = 0; i < bars.length; i += 1) {
+    const b = bars[i]
+    if (b.turnover != null && Number.isFinite(b.turnover) && b.turnover > 0) {
+      observedTurns.push(b.turnover)
+    }
+    if (b.close > 0 && b.high >= b.low) {
+      observedAmps.push((b.high - b.low) / b.close)
+    }
+  }
+  observedTurns.sort((a, b) => a - b)
+  observedAmps.sort((a, b) => a - b)
+  const medianTurn =
+    observedTurns.length > 0 ? observedTurns[Math.floor(observedTurns.length / 2)] : 2.5
+  const medianAmp =
+    observedAmps.length > 0 ? Math.max(0.01, observedAmps[Math.floor(observedAmps.length / 2)]) : 0.035
+
   for (let idx = 0; idx < bars.length; idx += 1) {
     const b = bars[idx]
-    const turnPct = b.turnover != null && Number.isFinite(b.turnover) && b.turnover > 0 ? b.turnover : 1.5
+    let turnPct: number
+    if (b.turnover != null && Number.isFinite(b.turnover) && b.turnover > 0) {
+      turnPct = b.turnover
+    } else {
+      const amp = b.close > 0 && b.high >= b.low ? (b.high - b.low) / b.close : medianAmp
+      const scale = Math.max(0.4, Math.min(2.5, amp / medianAmp))
+      turnPct = Math.max(0.2, Math.min(25, medianTurn * scale))
+    }
     const t = Math.max(0.0005, Math.min(1, turnPct / 100))
     const decay = 1 - t
     for (let i = 0; i < binCount; i += 1) {
@@ -400,15 +426,17 @@ export function analyzeStockChips(
   const keySupport = supportParts.length > 0 ? supportParts.join(" / ") : `${avgCost.toFixed(2)} (均成本)`
 
   // 一句话客观技术诊断
+  const fmtPctSign = (v: number | null) =>
+    v != null ? `${v >= 0 ? "+" : ""}${v.toFixed(1)}%` : "--"
   let verdict: string
   if (stageId === "vacuum-climb") {
     verdict = `获利盘 ${profitRatio.toFixed(1)}% 且贴近近 ${bars.length} 日高点，主筹峰锁定在 ${peakPrice.toFixed(2)}（70%集中度 ${conc70.toFixed(1)}%），${
       turn5 != null ? `5日均换手 ${turn5.toFixed(1)}% 较克制、` : ""
-    }MA5乖离 ${biasMa5 != null ? `+${biasMa5.toFixed(1)}%` : "--"}，呈上方真空慢推态，防守看 MA5 与底峰承接。`
+    }MA5乖离 ${fmtPctSign(biasMa5)}，呈上方真空慢推态，防守看 MA5 与底峰承接。`
   } else if (stageId === "coiled-breakout") {
     verdict = `获利盘达 ${profitRatio.toFixed(1)}%（上方套牢仅 ${overheadTotal.toFixed(1)}%），70% 筹码紧凑锁定在 ${p15.toFixed(2)}–${p85.toFixed(2)}（集中度 ${conc70.toFixed(1)}%），距半年高 ${fromHigh120Pct.toFixed(1)}% 且乖离受控，贴合蓄势临界突破形态；观察放量突破前高与主峰 ${peakPrice.toFixed(2)} 防守。`
   } else if (stageId === "climax-accel") {
-    verdict = `虽获利盘高达 ${profitRatio.toFixed(1)}%、上方套牢仅 ${overheadTotal.toFixed(1)}%，但 MA5 乖离已达 ${biasMa5 != null ? `+${biasMa5.toFixed(1)}%` : "--"}（5日涨幅 ${ret5 != null ? `+${ret5.toFixed(1)}%` : "--"}），已脱离低位蓄势进入加速兑现段，警惕前高分歧与获利回吐，宜看缩量回踩承接。`
+    verdict = `虽获利盘高达 ${profitRatio.toFixed(1)}%、上方套牢仅 ${overheadTotal.toFixed(1)}%，但 MA5 乖离已达 ${fmtPctSign(biasMa5)}（5日涨幅 ${fmtPctSign(ret5)}），已脱离低位蓄势进入加速兑现段，警惕前高分歧与获利回吐，宜看缩量回踩承接。`
   } else if (stageId === "overhead-pressure") {
     verdict = `当前上方套牢盘占比 ${overheadTotal.toFixed(1)}%（均成本 ${avgCost.toFixed(2)}，距半年高 ${fromHigh120Pct.toFixed(1)}%），尚处套牢筹码消化阶段，需持续放量换手将主筹峰上移或回踩夯实底部后再看突破力度。`
   } else {

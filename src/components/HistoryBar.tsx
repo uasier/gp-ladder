@@ -1,4 +1,4 @@
-import { memo, useState } from "react"
+import { memo, useEffect, useState } from "react"
 import type { HistoryDiff } from "../historyDiff"
 import "./HistoryBar.css"
 
@@ -31,6 +31,10 @@ export const HistoryBar = memo(function HistoryBar({
   const index = dates.indexOf(selectedDate)
   const hasOlder = index >= 0 && index < dates.length - 1
   const hasNewer = index > 0
+
+  useEffect(() => {
+    setShowDropped(false)
+  }, [selectedDate, diffOpen])
 
   return (
     <div className="history-bar-wrap" role="region" aria-label="历史交易日回溯">
@@ -110,14 +114,21 @@ export const HistoryBar = memo(function HistoryBar({
             <span className="history-diff-pill is-entrant">
               新进 <strong>{diff.entrants.length}</strong> 只
             </span>
-            <button
-              type="button"
-              className={`history-diff-pill is-dropped${showDropped ? " is-active" : ""}`}
-              onClick={() => setShowDropped((v) => !v)}
-              title="点击展开或收起断板/退出标的列表"
-            >
-              断板/退出 <strong>{diff.dropped.length}</strong> 只 {showDropped ? "▴" : "▾"}
-            </button>
+            {diff.dropped.length > 0 ? (
+              <button
+                type="button"
+                className={`history-diff-pill is-dropped${showDropped ? " is-active" : ""}`}
+                aria-expanded={showDropped}
+                onClick={() => setShowDropped((v) => !v)}
+                title="点击展开或收起断板/退出标的列表"
+              >
+                断板/退出 <strong>{diff.dropped.length}</strong> 只 {showDropped ? "▴" : "▾"}
+              </button>
+            ) : (
+              <span className="history-diff-pill is-dropped">
+                断板/退出 <strong>0</strong> 只
+              </span>
+            )}
             {diff.risingSectors.length > 0 ? (
               <span className="history-diff-sectors">
                 升温：

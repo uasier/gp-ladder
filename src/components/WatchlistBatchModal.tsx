@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import "./WatchlistBatchModal.css"
 import { refreshWatchlistQuotes } from "../api"
 import { useDialogFocus } from "../hooks/useDialogFocus"
+import { useIsMobile } from "../hooks/useIsMobile"
+import { useSheetSwipeClose } from "../hooks/useMobileGestures"
 import {
   WATCH_BATCH_MAX,
   WATCH_GROUP_MAX,
@@ -31,11 +33,17 @@ export function WatchlistBatchModal({
   const [reason, setReason] = useState("批量导入观察")
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
+  const isMobile = useIsMobile()
   const panelRef = useRef<HTMLFormElement>(null)
   const backdropDownRef = useRef(false)
   const textRef = useRef<HTMLTextAreaElement>(null)
 
   useDialogFocus(open, panelRef, textRef)
+  const sheetSwipe = useSheetSwipeClose({
+    enabled: open && isMobile,
+    canDismiss: !busy,
+    onDismiss: onClose,
+  })
 
   useEffect(() => {
     if (!open) return
@@ -45,6 +53,7 @@ export function WatchlistBatchModal({
   useEffect(() => {
     if (!open) return
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
       if (e.key !== "Escape") return
       e.preventDefault()
       e.stopImmediatePropagation()
@@ -58,16 +67,20 @@ export function WatchlistBatchModal({
     () => parseBatchWatchCodes(rawText, WATCH_BATCH_MAX + 500),
     [rawText],
   )
-  const parsedCodes = useMemo(
-    () => allParsedCodes.slice(0, WATCH_BATCH_MAX),
-    [allParsedCodes],
+  const allNewCodes = useMemo(
+    () => allParsedCodes.filter((code) => !existingCodes.has(code)),
+    [allParsedCodes, existingCodes],
   )
-  const overflowCount = Math.max(0, allParsedCodes.length - WATCH_BATCH_MAX)
   const newCodes = useMemo(
-    () => parsedCodes.filter((code) => !existingCodes.has(code)),
-    [parsedCodes, existingCodes],
+    () => allNewCodes.slice(0, WATCH_BATCH_MAX),
+    [allNewCodes],
   )
-  const dupCount = parsedCodes.length - newCodes.length
+  const remainingCodes = useMemo(
+    () => allNewCodes.slice(WATCH_BATCH_MAX),
+    [allNewCodes],
+  )
+  const overflowCount = remainingCodes.length
+  const dupCount = allParsedCodes.length - allNewCodes.length
 
   if (!open) return null
 
@@ -114,15 +127,19 @@ export function WatchlistBatchModal({
       }
       const res = await onSubmitBatch(inputs)
       const skippedAll = [...missingQuote, ...res.skipped]
-      // 保留未取到现价的代码以便核对或重试，不静默清空
-      setRawText(missingQuote.length > 0 ? missingQuote.join("\n") : "")
+      // 保留未取到现价与超出单批上限的剩余代码，方便直接续传或核对，绝不静默丢弃
+      const retained = [...missingQuote, ...remainingCodes]
+      setRawText(retained.length > 0 ? retained.join("\n") : "")
+      const retainHints: string[] = []
+      if (missingQuote.length > 0) retainHints.push("未取到现价的代码已保留")
+      if (remainingCodes.length > 0) retainHints.push(`剩余 ${remainingCodes.length} 只待续批导入`)
       setStatus({
-        tone: "ok",
-        text: `成功导入 ${res.added} 只${
+        tone: res.added > 0 ? "ok" : "error",
+        text: `${res.added > 0 ? `成功导入 ${res.added} 只` : "本次未导入新自选"}${
           skippedAll.length > 0
             ? `，跳过 ${skippedAll.length} 只（${skippedAll.slice(0, 6).join("、")}${skippedAll.length > 6 ? "…" : ""}）`
             : ""
-        }${missingQuote.length > 0 ? "；未取到现价的代码已保留在输入框中" : ""}`,
+        }${retainHints.length > 0 ? `；${retainHints.join("，")}` : ""}`,
       })
     } catch (err) {
       setStatus({
@@ -149,19 +166,15 @@ export function WatchlistBatchModal({
       <form
         ref={panelRef}
         className="modal watch-batch-modal"
+        style={sheetSwipe.sheetStyle}
         role="dialog"
         aria-modal="true"
         aria-labelledby="watch-batch-title"
         tabIndex={-1}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.stopPropagation()
-            if (!busy) onClose()
-          }
-        }}
         onSubmit={(e) => void handleImport(e)}
       >
-        <header>
+        <div className="sheet-grab-bar" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
+        <header {...sheetSwipe.handleTouchProps}>
           <div>
             <h2 id="watch-batch-title">批量导入自选代码</h2>
             <p className="tip">
@@ -177,7 +190,7 @@ export function WatchlistBatchModal({
           <span className="watch-label-row">
             <span>股票代码列表</span>
             <span className="watch-batch-counter">
-              识别 {parsedCodes.length} 只 · 新增 <strong>{newCodes.length}</strong> 只
+              识别 {allParsedCodes.length} 只 · 本批新增 <strong>{newCodes.length}</strong> 只
               {dupCount > 0 ? `（已在自选 ${dupCount} 只）` : ""}
             </span>
           </span>
@@ -198,7 +211,7 @@ export function WatchlistBatchModal({
 
         {overflowCount > 0 ? (
           <p className="watch-batch-overflow" role="note">
-            检测到 {allParsedCodes.length} 只有效代码，单次最多导入 {WATCH_BATCH_MAX} 只，超出 {overflowCount} 只请分批导入。
+            检测到 {allNewCodes.length} 只待新增代码，单次最多导入 {WATCH_BATCH_MAX} 只，剩余 {overflowCount} 只将在导入后保留在输入框中以便分批续传。
           </p>
         ) : null}
 
@@ -240,6 +253,7 @@ export function WatchlistBatchModal({
               key={preset}
               type="button"
               className={group.trim() === preset ? "on" : ""}
+              aria-pressed={group.trim() === preset}
               onClick={() => setGroup((cur) => (cur.trim() === preset ? "" : preset))}
             >
               {preset}
@@ -248,7 +262,10 @@ export function WatchlistBatchModal({
         </div>
 
         {status ? (
-          <p className={status.tone === "error" ? "watch-form-error" : "watch-batch-ok"} role="status">
+          <p
+            className={status.tone === "error" ? "watch-form-error" : "watch-batch-ok"}
+            role={status.tone === "error" ? "alert" : "status"}
+          >
             {status.text}
           </p>
         ) : null}

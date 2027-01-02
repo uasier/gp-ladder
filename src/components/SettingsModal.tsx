@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react"
 import { isDeepseekConfigured, listReleaseHistory, testDeepseek } from "../api"
 import { useDialogFocus } from "../hooks/useDialogFocus"
+import { useIsMobile } from "../hooks/useIsMobile"
+import { useSheetSwipeClose } from "../hooks/useMobileGestures"
 import { errorMessage } from "../storage"
 import { BrandIcon } from "./BrandIcon"
 import "./SettingsModal.css"
@@ -73,7 +75,7 @@ export function SettingsModal({
   onExportBackup,
   onImportBackup,
 }: Props) {
-  const [tab, setTab] = useState<Tab>("crawl")
+  const [tab, setTab] = useState<Tab>(initialTab)
   const [backupBusy, setBackupBusy] = useState(false)
   const [backupFeedback, setBackupFeedback] = useState<{ ok: boolean; message: string } | null>(null)
   const [pendingBackup, setPendingBackup] = useState<{ raw: string; summary: string } | null>(null)
@@ -89,7 +91,7 @@ export function SettingsModal({
   const [model, setModel] = useState("deepseek-chat")
 
   // 场景与提示词状态
-  const [activeScene, setActiveScene] = useState<PromptEditorScene>("lxsz")
+  const [activeScene, setActiveScene] = useState<PromptEditorScene>(initialPromptScene)
   const [activeKind, setActiveKind] = useState<PromptKind>("analysis")
 
   // 各场景独立提示词
@@ -115,10 +117,13 @@ export function SettingsModal({
   const [history, setHistory] = useState<ReleaseInfo[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
+  const [historyRetryNonce, setHistoryRetryNonce] = useState(0)
 
   const panelRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
+  const confirmContinueBtnRef = useRef<HTMLButtonElement>(null)
+  const isMobile = useIsMobile()
 
   useDialogFocus(open, panelRef, closeBtnRef)
 
@@ -130,6 +135,23 @@ export function SettingsModal({
       if (focusTimer.current != null) window.clearTimeout(focusTimer.current)
     }
   }, [])
+
+  const wasOpenTabRef = useRef(false)
+  useEffect(() => {
+    if (!open) {
+      wasOpenTabRef.current = false
+      return
+    }
+    if (wasOpenTabRef.current) return
+    wasOpenTabRef.current = true
+    setTab(initialTab)
+    setActiveScene(initialPromptScene)
+    setActiveKind("analysis")
+    setShowKey(false)
+    setConfirmDiscard(false)
+    setConfirmResetAll(false)
+    setPendingBackup(null)
+  }, [open, initialTab, initialPromptScene])
 
   useEffect(() => {
     if (!open) {
@@ -156,13 +178,7 @@ export function SettingsModal({
     setTestResult(null)
     setSaveError(null)
     setBackupFeedback(null)
-    setPendingBackup(null)
-    setConfirmDiscard(false)
-    setConfirmResetAll(false)
-    setTab(initialTab)
-    setActiveScene(initialPromptScene)
-    setActiveKind("analysis")
-  }, [open, settings, initialTab, initialPromptScene])
+  }, [open, settings])
 
   useEffect(() => {
     if (!open || tab !== "about") return
@@ -183,9 +199,7 @@ export function SettingsModal({
     return () => {
       cancelled = true
     }
-  }, [open, tab, update?.latestVersion])
-
-  if (!open) return null
+  }, [open, tab, update?.latestVersion, historyRetryNonce])
 
   const current = update?.currentVersion || settings?.version || "0.1.0"
   const latest = update?.latestVersion || current
@@ -304,13 +318,68 @@ export function SettingsModal({
   )
 
   function requestClose() {
-    if (saving) return
+    if (saving || backupBusy) return
     if (isDirty) {
       setConfirmDiscard(true)
       return
     }
     onClose()
   }
+
+  useEffect(() => {
+    if (!isDirty && confirmDiscard) {
+      setConfirmDiscard(false)
+    }
+  }, [isDirty, confirmDiscard])
+
+  useEffect(() => {
+    if (confirmDiscard) {
+      confirmContinueBtnRef.current?.focus({ preventScroll: true })
+    }
+  }, [confirmDiscard])
+
+  const escStateRef = useRef({
+    confirmDiscard,
+    confirmResetAll,
+    pendingBackup: Boolean(pendingBackup),
+    saving,
+    backupBusy,
+    requestClose,
+  })
+  escStateRef.current = {
+    confirmDiscard,
+    confirmResetAll,
+    pendingBackup: Boolean(pendingBackup),
+    saving,
+    backupBusy,
+    requestClose,
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
+      if (e.key !== "Escape") return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      const cur = escStateRef.current
+      if (cur.saving || cur.backupBusy) return
+      if (cur.confirmDiscard) {
+        setConfirmDiscard(false)
+        panelRef.current?.focus({ preventScroll: true })
+      } else if (cur.pendingBackup) {
+        setPendingBackup(null)
+        panelRef.current?.focus({ preventScroll: true })
+      } else if (cur.confirmResetAll) {
+        setConfirmResetAll(false)
+        panelRef.current?.focus({ preventScroll: true })
+      } else {
+        cur.requestClose()
+      }
+    }
+    window.addEventListener("keydown", onKeyDown, true)
+    return () => window.removeEventListener("keydown", onKeyDown, true)
+  }, [open])
 
   function handleTabKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return
@@ -345,6 +414,14 @@ export function SettingsModal({
     })
   }
 
+  const sheetSwipe = useSheetSwipeClose({
+    enabled: open && isMobile,
+    canDismiss: !saving && !backupBusy,
+    onDismiss: requestClose,
+  })
+
+  if (!open) return null
+
   return (
     <div
       className="modal-backdrop"
@@ -361,22 +438,14 @@ export function SettingsModal({
       <div
         ref={panelRef}
         className="modal settings-modal"
+        style={sheetSwipe.sheetStyle}
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
         tabIndex={-1}
-        onKeyDown={(e) => {
-          if (e.key === "Escape" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-            e.stopPropagation()
-            if (confirmDiscard) {
-              setConfirmDiscard(false)
-            } else {
-              requestClose()
-            }
-          }
-        }}
       >
-        <header>
+        <div className="sheet-grab-bar" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
+        <header {...sheetSwipe.handleTouchProps}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <h2 id="settings-modal-title">系统偏好与算法配置</h2>
             {deepseekReady ? (
@@ -390,7 +459,14 @@ export function SettingsModal({
               </span>
             ) : null}
           </div>
-          <button ref={closeBtnRef} type="button" className="btn" onClick={requestClose} disabled={saving} aria-label="关闭设置 (Esc)">
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="btn"
+            onClick={requestClose}
+            disabled={saving || backupBusy}
+            aria-label="关闭设置 (Esc)"
+          >
             关闭
           </button>
         </header>
@@ -399,7 +475,15 @@ export function SettingsModal({
           <div className="settings-confirm-bar" role="alertdialog" aria-label="确认放弃未保存修改">
             <span>当前有未保存的配置修改，确定放弃并关闭吗？</span>
             <div style={{ display: "flex", gap: 6 }}>
-              <button type="button" className="btn" onClick={() => setConfirmDiscard(false)}>
+              <button
+                ref={confirmContinueBtnRef}
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setConfirmDiscard(false)
+                  panelRef.current?.focus({ preventScroll: true })
+                }}
+              >
                 继续编辑
               </button>
               <button
@@ -423,6 +507,7 @@ export function SettingsModal({
             role="tab"
             aria-selected={tab === "crawl"}
             aria-controls="settings-panel-crawl"
+            tabIndex={tab === "crawl" ? 0 : -1}
             className={tab === "crawl" ? "active" : ""}
             onClick={() => setTab("crawl")}
           >
@@ -440,6 +525,7 @@ export function SettingsModal({
             role="tab"
             aria-selected={tab === "deepseek"}
             aria-controls="settings-panel-deepseek"
+            tabIndex={tab === "deepseek" ? 0 : -1}
             className={tab === "deepseek" ? "active" : ""}
             onClick={() => setTab("deepseek")}
           >
@@ -455,6 +541,7 @@ export function SettingsModal({
             role="tab"
             aria-selected={tab === "about"}
             aria-controls="settings-panel-about"
+            tabIndex={tab === "about" ? 0 : -1}
             className={tab === "about" ? "active" : ""}
             onClick={() => setTab("about")}
           >
@@ -821,6 +908,7 @@ export function SettingsModal({
                         onClick={() => {
                           handleResetAllScenes()
                           setConfirmResetAll(false)
+                          panelRef.current?.focus({ preventScroll: true })
                         }}
                       >
                         确认恢复全部？
@@ -829,7 +917,10 @@ export function SettingsModal({
                         type="button"
                         className="btn"
                         style={{ fontSize: 11, padding: "3px 8px" }}
-                        onClick={() => setConfirmResetAll(false)}
+                        onClick={() => {
+                          setConfirmResetAll(false)
+                          panelRef.current?.focus({ preventScroll: true })
+                        }}
                       >
                         取消
                       </button>
@@ -863,6 +954,8 @@ export function SettingsModal({
                       type="button"
                       role="tab"
                       aria-selected={isActive}
+                      aria-controls="settings-scene-panel"
+                      tabIndex={isActive ? 0 : -1}
                       className={`prompt-scene-tab ${isActive ? "active" : ""}`}
                       onClick={() => setActiveScene(key)}
                     >
@@ -876,6 +969,8 @@ export function SettingsModal({
                   type="button"
                   role="tab"
                   aria-selected={activeScene === "pick"}
+                  aria-controls="settings-scene-panel"
+                  tabIndex={activeScene === "pick" ? 0 : -1}
                   className={`prompt-scene-tab ${activeScene === "pick" ? "active" : ""}`}
                   onClick={() => { setActiveScene("pick"); setActiveKind("analysis") }}
                 >
@@ -884,7 +979,8 @@ export function SettingsModal({
                 </button>
               </div>
 
-              {/* 选中场景功能说明卡片 */}
+              {/* 选中场景功能说明与编辑区 */}
+              <div id="settings-scene-panel" role="tabpanel" aria-labelledby={`settings-scene-tab-${activeScene}`}>
               <div className="prompt-scene-guide">
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -937,7 +1033,10 @@ export function SettingsModal({
                       type="button"
                       className="btn"
                       style={{ padding: "2px 7px", fontSize: 11 }}
-                      onClick={handleResetCurrentPrompt}
+                      onClick={() => {
+                        handleResetCurrentPrompt()
+                        textareaRef.current?.focus({ preventScroll: true })
+                      }}
                       title="重置当前选中的提示词为默认"
                     >
                       恢复默认
@@ -1012,6 +1111,7 @@ export function SettingsModal({
                   placeholder="在此编辑提示词..."
                 />
               </label>
+              </div>
             </div>
           </div>
         ) : (
@@ -1036,9 +1136,13 @@ export function SettingsModal({
                   <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
                     {updateChecking
                       ? "正在连接 GitHub 检测新版本…"
-                      : update?.available
-                        ? `发现新版本 v${latest}`
-                        : "当前已是最新稳定版本"}
+                      : updateError
+                        ? "版本检测未完成"
+                        : !update
+                          ? "尚未检测更新，可点击右侧按钮手动检查"
+                          : update.available
+                            ? `发现新版本 v${latest}`
+                            : "当前已是最新稳定版本"}
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -1073,7 +1177,11 @@ export function SettingsModal({
                 </div>
               </div>
               {updateError ? (
-                <div className="about-update-error" style={{ color: "var(--up)", fontSize: 12, marginTop: 8 }}>
+                <div
+                  className="about-update-error"
+                  role="alert"
+                  style={{ color: "var(--up)", fontSize: 12, marginTop: 8 }}
+                >
                   更新检测失败: {updateError}（若提示文件已损坏，请重新从 Release 下载覆盖）
                 </div>
               ) : null}
@@ -1086,8 +1194,21 @@ export function SettingsModal({
                 {historyLoading ? <span className="muted" style={{ fontSize: 11 }}>加载中…</span> : null}
               </div>
               {historyError ? (
-                <div className="muted" style={{ fontSize: 12, padding: "8px 0" }}>
-                  获取更新历史失败: {historyError}
+                <div
+                  className="muted"
+                  role="alert"
+                  style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12, padding: "8px 0" }}
+                >
+                  <span>获取更新历史失败: {historyError}</span>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ fontSize: 11, padding: "2px 8px", flexShrink: 0 }}
+                    disabled={historyLoading}
+                    onClick={() => setHistoryRetryNonce((n) => n + 1)}
+                  >
+                    重试
+                  </button>
                 </div>
               ) : history.length > 0 ? (
                 <div className="about-history-list" style={{ maxHeight: 180, overflowY: "auto" }}>
@@ -1142,14 +1263,14 @@ export function SettingsModal({
                   : "配置修改后点击保存立即生效"}
           </span>
           <div style={{ display: "flex", gap: 10 }}>
-            <button type="button" className="btn" onClick={requestClose} disabled={saving}>
+            <button type="button" className="btn" onClick={requestClose} disabled={saving || backupBusy}>
               {tab === "about" && !isDirty ? "关闭" : "取消"}
             </button>
             {tab !== "about" || isDirty ? (
               <button
                 type="button"
                 className="btn primary"
-                disabled={saving}
+                disabled={saving || backupBusy}
                 onClick={() => {
                   const cleanUrl = baseUrl.trim()
                   if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {

@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from "react"
 import "./SectorHeatModal.css"
 import { useDialogFocus } from "../hooks/useDialogFocus"
+import { useIsMobile } from "../hooks/useIsMobile"
+import { useSheetSwipeClose } from "../hooks/useMobileGestures"
 import { computeSectorHeat, type SectorSortKey } from "../sectorHeat"
 import { pctClass } from "../stock"
 import type { BoardKind, HighlightRule, StockRow } from "../types"
@@ -10,6 +12,7 @@ type Props = {
   rows: StockRow[]
   rule: HighlightRule
   board: BoardKind
+  isStrategy?: boolean
   activeIndustry: string
   onSelectIndustry: (industry: string) => void
   onSelectStock?: (code: string) => void
@@ -30,6 +33,7 @@ export function SectorHeatModal({
   rows,
   rule,
   board,
+  isStrategy = false,
   activeIndustry,
   onSelectIndustry,
   onSelectStock,
@@ -37,13 +41,22 @@ export function SectorHeatModal({
 }: Props) {
   const [sortBy, setSortBy] = useState<SectorSortKey>("heat")
   const [search, setSearch] = useState("")
+  const isMobile = useIsMobile()
   const panelRef = useRef<HTMLDivElement>(null)
   const backdropDownRef = useRef(false)
   const unit = board === "lxsz" ? "天" : "板"
 
   useDialogFocus(open, panelRef)
+  const sheetSwipe = useSheetSwipeClose({
+    enabled: open && isMobile,
+    canDismiss: true,
+    onDismiss: onClose,
+  })
 
-  const sectors = useMemo(() => computeSectorHeat(rows, rule, sortBy), [rows, rule, sortBy])
+  const sectors = useMemo(
+    () => computeSectorHeat(rows, rule, sortBy, !isStrategy),
+    [rows, rule, sortBy, isStrategy],
+  )
   const aggregatedCount = useMemo(
     () => sectors.reduce((sum, row) => sum + row.count, 0),
     [sectors],
@@ -52,16 +65,20 @@ export function SectorHeatModal({
     () => sectors.reduce((best, row) => Math.max(best, row.heatScore), 1),
     [sectors],
   )
+  const rankedSectors = useMemo(
+    () => sectors.map((row, idx) => ({ row, rank: idx + 1 })),
+    [sectors],
+  )
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    if (!q) return sectors
-    return sectors.filter(
-      (row) =>
+    if (!q) return rankedSectors
+    return rankedSectors.filter(
+      ({ row }) =>
         row.name.toLowerCase().includes(q) ||
         row.leaderName.toLowerCase().includes(q) ||
-        row.leaderCode.includes(q),
+        row.leaderCode.toLowerCase().includes(q),
     )
-  }, [sectors, search])
+  }, [rankedSectors, search])
 
   if (!open) return null
 
@@ -80,18 +97,22 @@ export function SectorHeatModal({
       <div
         ref={panelRef}
         className="modal sector-heat-modal"
+        style={sheetSwipe.sheetStyle}
         role="dialog"
         aria-modal="true"
         aria-labelledby="sector-heat-title"
         tabIndex={-1}
       >
-        <header>
+        <div className="sheet-grab-bar" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
+        <header {...sheetSwipe.handleTouchProps}>
           <div>
             <h2 id="sector-heat-title">板块热度与梯队透视</h2>
             <p className="sector-heat-sub">
-              {aggregatedCount > 0 && aggregatedCount < rows.length
-                ? `基于全市场 ${rows.length} 只中的 ${aggregatedCount} 只连涨标的聚合 ${sectors.length} 个行业板块 · 点击行业一键联动筛选`
-                : `基于当前榜单 ${rows.length} 只标的聚合 ${sectors.length} 个行业板块 · 点击行业一键联动筛选`}
+              {isStrategy
+                ? `基于当前策略命中 ${rows.length} 只标的聚合 ${sectors.length} 个行业板块 · 点击行业一键联动筛选`
+                : aggregatedCount > 0 && aggregatedCount < rows.length
+                  ? `基于全市场 ${rows.length} 只中的 ${aggregatedCount} 只连涨标的聚合 ${sectors.length} 个行业板块 · 点击行业一键联动筛选`
+                  : `基于当前榜单 ${rows.length} 只标的聚合 ${sectors.length} 个行业板块 · 点击行业一键联动筛选`}
             </p>
           </div>
           <button type="button" className="modal-close" onClick={onClose} aria-label="关闭">
@@ -114,6 +135,7 @@ export function SectorHeatModal({
                 key={tab.key}
                 type="button"
                 className={sortBy === tab.key ? "on" : ""}
+                aria-pressed={sortBy === tab.key}
                 onClick={() => setSortBy(tab.key)}
               >
                 {tab.label}
@@ -146,7 +168,7 @@ export function SectorHeatModal({
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((row, idx) => {
+                {filtered.map(({ row, rank }) => {
                   const pctWidth = Math.max(6, Math.round((row.heatScore / maxHeat) * 100))
                   const isActive = activeIndustry === row.name
                   return (
@@ -169,8 +191,8 @@ export function SectorHeatModal({
                       <td>
                         <div className="sector-name-cell">
                           <div className="sector-name-row">
-                            <span className={`sector-rank${idx < 3 ? " top" : ""}`}>
-                              {String(idx + 1).padStart(2, "0")}
+                            <span className={`sector-rank${rank <= 3 ? " top" : ""}`}>
+                              {String(rank).padStart(2, "0")}
                             </span>
                             <strong>{row.name}</strong>
                             {isActive ? <span className="badge">已筛选</span> : null}

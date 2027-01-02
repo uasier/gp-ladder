@@ -2,11 +2,15 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { AnalyzeFloat, stripStreamingScoreTail } from "./AnalyzeFloat"
+import { FeatureErrorBoundary } from "./FeatureErrorBoundary"
 import { HistoryBar } from "./HistoryBar"
 import { MoreFilters } from "./MoreFilters"
+import { SectorHeatModal } from "./SectorHeatModal"
 import { SettingsModal } from "./SettingsModal"
 import { StockChipCard } from "./StockChipCard"
+import { StockDrawer } from "./StockDrawer"
 import { StockKlineCard } from "./StockKlineCard"
+import { StockPickModal } from "./StockPickModal"
 import { StrategyBar } from "./StrategyBar"
 import { Toolbar } from "./Toolbar"
 import { WatchlistBatchModal } from "./WatchlistBatchModal"
@@ -776,5 +780,627 @@ describe("Frontend UX regression guards", () => {
     expect(screen.getByText(/最低价不能高于最高价/)).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "互换" }))
     expect(onChange).toHaveBeenCalledWith({ priceRange: "all", priceMin: 20, priceMax: 50 })
+  })
+
+  it("WatchlistPage card view renders P&L hero, target/stop gauge, KPI profit filter, and AI quick trigger", () => {
+    const onOpen = vi.fn()
+    const onAnalyze = vi.fn()
+    const entries = [
+      {
+        code: "600519",
+        name: "贵州茅台",
+        industry: "白酒",
+        addedDate: "2026-10-01",
+        addedPrice: 100,
+        reason: "趋势突破观察",
+        source: "lxsz",
+        group: "核心龙头",
+        targetPrice: 120,
+        stopPrice: 92,
+        createdAt: "2026-10-01T09:30:00Z",
+        updatedAt: "2026-10-01T09:30:00Z",
+      },
+      {
+        code: "000001",
+        name: "平安银行",
+        industry: "银行",
+        addedDate: "2026-10-02",
+        addedPrice: 20,
+        reason: "回调低吸",
+        source: "lxsz",
+        group: "低吸观察",
+        createdAt: "2026-10-02T09:30:00Z",
+        updatedAt: "2026-10-02T09:30:00Z",
+      },
+    ]
+    const quotes = {
+      "600519": {
+        code: "600519",
+        name: "贵州茅台",
+        price: 112,
+        changePct: 3.5,
+        quoteAt: "15:00",
+        riseDays: 3,
+        turnover: 2.1,
+        volumeRatio: 1.45,
+      },
+      "000001": {
+        code: "000001",
+        name: "平安银行",
+        price: 18.5,
+        changePct: -1.8,
+        quoteAt: "15:00",
+      },
+    }
+
+    render(
+      <WatchlistPage
+        items={entries}
+        quotes={quotes}
+        loaded
+        error={null}
+        refreshing={false}
+        quoteError={null}
+        onAdd={vi.fn()}
+        onEdit={vi.fn()}
+        onRemove={vi.fn()}
+        onOpen={onOpen}
+        onAnalyze={onAnalyze}
+        onRefresh={vi.fn()}
+        onRetry={vi.fn()}
+        onOpenPage={vi.fn()}
+      />,
+    )
+
+    // 切到卡片视图
+    fireEvent.click(screen.getByRole("button", { name: "卡片" }))
+    expect(screen.getByLabelText("目标与止损价位置")).toBeTruthy()
+    expect(screen.getByText("+12.00%")).toBeTruthy()
+    expect(screen.getByText("3连涨")).toBeTruthy()
+
+    // KPI「高于成本 1」一键筛选仅保留盈利股
+    fireEvent.click(screen.getByRole("button", { name: /高于成本/ }))
+    expect(screen.queryByText("平安银行")).toBeNull()
+    expect(screen.getByText("贵州茅台")).toBeTruthy()
+
+    // 卡片内一键发起 AI 复盘 & 点击简称打开详情
+    fireEvent.click(screen.getByTitle(/DeepSeek 短线复盘/))
+    expect(onAnalyze).toHaveBeenCalledWith(entries[0])
+    fireEvent.click(screen.getByText("贵州茅台"))
+    expect(onOpen).toHaveBeenCalledWith(entries[0])
+  })
+
+  it("SettingsModal guards capture-phase Escape even when focus falls on document.body", () => {
+    const onClose = vi.fn()
+    const outerEsc = vi.fn()
+    window.addEventListener("keydown", outerEsc)
+    try {
+      const baseSettings: SettingsView = {
+        found: true,
+        builtin: true,
+        maxPages: 0,
+        cachePath: "/tmp/snap.json",
+        version: "1.1.2",
+        hasDeepseekKey: false,
+        deepseekApiKey: "",
+        deepseekApiKeyMasked: "",
+        deepseekBaseUrl: "https://api.deepseek.com",
+        deepseekModel: "deepseek-chat",
+        analysisPrompt: "分析提示词",
+        scorePrompt: "评分提示词",
+        stockPickPrompt: "选股提示词",
+      }
+      render(
+        <SettingsModal
+          open
+          settings={baseSettings}
+          saving={false}
+          initialTab="deepseek"
+          update={null}
+          updateChecking={false}
+          updateInstalling={false}
+          updateError={null}
+          onClose={onClose}
+          onSave={vi.fn().mockResolvedValue(undefined)}
+          onCheckUpdate={vi.fn()}
+          onOpenRelease={vi.fn()}
+          onInstallUpdate={vi.fn()}
+        />,
+      )
+      fireEvent.change(screen.getByPlaceholderText("https://api.deepseek.com"), {
+        target: { value: "https://dirty.example.com" },
+      })
+      ;(document.activeElement as HTMLElement | null)?.blur?.()
+      fireEvent.keyDown(window, { key: "Escape" })
+      expect(onClose).not.toHaveBeenCalled()
+      expect(outerEsc).not.toHaveBeenCalled()
+      expect(screen.getByText(/未保存的配置修改/)).toBeTruthy()
+    } finally {
+      window.removeEventListener("keydown", outerEsc)
+    }
+  })
+
+  it("WatchlistPage renders load-error state instead of empty-filter placeholder and consumes one-shot alert filter", () => {
+    const onRetry = vi.fn()
+    const onConsumeAlertFilter = vi.fn()
+    const { rerender } = render(
+      <WatchlistPage
+        items={[]}
+        quotes={{}}
+        loaded
+        error="网络连接失败"
+        refreshing={false}
+        quoteError={null}
+        onAdd={vi.fn()}
+        onEdit={vi.fn()}
+        onRemove={vi.fn()}
+        onOpen={vi.fn()}
+        onRefresh={vi.fn()}
+        onRetry={onRetry}
+        onOpenPage={vi.fn()}
+      />,
+    )
+    expect(screen.getByText(/自选池读取失败：网络连接失败/)).toBeTruthy()
+    expect(screen.queryByText("没有符合筛选条件的自选")).toBeNull()
+    expect(screen.queryByText("还没有自选股票")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "重试" }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <WatchlistPage
+        items={[
+          {
+            code: "600519",
+            name: "贵州茅台",
+            industry: "白酒",
+            addedDate: "2026-10-01",
+            addedPrice: 100,
+            reason: "测试",
+            source: "lxsz",
+            group: "",
+            targetPrice: 110,
+            stopPrice: null,
+            createdAt: "2026-10-01T09:30:00Z",
+            updatedAt: "2026-10-01T09:30:00Z",
+          },
+        ]}
+        quotes={{ "600519": { code: "600519", name: "贵州茅台", price: 115, changePct: 2, quoteAt: "15:00" } }}
+        loaded
+        error={null}
+        refreshing={false}
+        quoteError={null}
+        requestedAlertFilter={{ filter: "all", nonce: 1001 }}
+        onConsumeAlertFilter={onConsumeAlertFilter}
+        onAdd={vi.fn()}
+        onEdit={vi.fn()}
+        onRemove={vi.fn()}
+        onOpen={vi.fn()}
+        onRefresh={vi.fn()}
+        onRetry={onRetry}
+        onOpenPage={vi.fn()}
+      />,
+    )
+    expect(onConsumeAlertFilter).toHaveBeenCalledTimes(1)
+  })
+
+  it("MoreFilters clears stale inverted RangePair draft on reset", () => {
+    const onChange = vi.fn()
+    render(
+      <MoreFilters
+        open
+        onClose={vi.fn()}
+        filters={{ ...DEFAULT_FILTERS, priceMin: 50, priceMax: null }}
+        rule={DEFAULT_HIGHLIGHT}
+        matchCount={12}
+        totalCount={100}
+        onChange={onChange}
+        onRuleChange={vi.fn()}
+      />,
+    )
+    fireEvent.change(screen.getByLabelText("自定义最高股价"), { target: { value: "20" } })
+    expect(screen.getByText(/最低价不能高于最高价/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /重置高级筛选/ }))
+    expect(screen.queryByText(/最低价不能高于最高价/)).toBeNull()
+  })
+
+  it("Ladder strategy table highlights only one active sort column and sorts profitRatio independently", () => {
+    const onSortColumn = vi.fn()
+    const row: StockRow = {
+      股票代码: "000555",
+      股票简称: "神州信息",
+      连涨天数: "1",
+      连续涨跌幅: "6.99%",
+      今日涨跌幅: "6.99%",
+      现价: "15.00",
+      今日换手率: "17.79%",
+      散户指数: "-3.88%",
+      所属行业: "IT服务Ⅱ",
+      筹码样本日: "65",
+      筹码获利盘: "97.0%",
+      筹码集中度: "6.3%",
+    }
+    const { container } = render(
+      <Ladder
+        rows={[row]}
+        filtered={[row]}
+        viewMode="list"
+        rule={DEFAULT_HIGHLIGHT}
+        selectedCode={null}
+        loading={false}
+        refreshing={false}
+        strategyId="chip-coiled-breakout"
+        sortKey="strategyScore"
+        sortDir="desc"
+        onSortColumn={onSortColumn}
+        onRefresh={vi.fn()}
+        onReset={vi.fn()}
+        onSelect={vi.fn()}
+        onContextStock={vi.fn()}
+      />,
+    )
+    const activeHeaders = container.querySelectorAll("th[aria-sort='descending']")
+    expect(activeHeaders).toHaveLength(1)
+    expect(activeHeaders[0].textContent).toContain("契合")
+    fireEvent.click(screen.getByRole("button", { name: /获利盘/ }))
+    expect(onSortColumn).toHaveBeenCalledWith("profitRatio")
+  })
+
+  it("WatchlistBatchModal deduplicates before slicing 50 and retains overflow codes after batch 1", async () => {
+    const { refreshWatchlistQuotes } = await import("../api")
+    vi.mocked(refreshWatchlistQuotes).mockImplementation(async (codes) =>
+      (codes ?? []).map((code) => ({
+        code,
+        name: `标的${code}`,
+        price: 12.5,
+        changePct: 1.2,
+        quoteAt: "15:00",
+      })),
+    )
+    const onSubmitBatch = vi.fn().mockImplementation(async (inputs: Array<{ code: string }>) => ({
+      added: inputs.length,
+      skipped: [],
+      view: { items: [], count: inputs.length },
+    }))
+    const existing = new Set(Array.from({ length: 50 }, (_, i) => `60${String(i).padStart(4, "0")}`))
+    const extra5 = Array.from({ length: 5 }, (_, i) => `00${String(i + 1).padStart(4, "0")}`)
+
+    const { rerender } = render(
+      <WatchlistBatchModal
+        open
+        existingCodes={existing}
+        onClose={vi.fn()}
+        onSubmitBatch={onSubmitBatch}
+      />,
+    )
+    // 前 50 只全已存在 + 后 5 只为新股：必须先去重再切分，不能死锁为 0 只
+    fireEvent.change(screen.getByPlaceholderText(/600519/), {
+      target: { value: [...existing, ...extra5].join("\n") },
+    })
+    expect(screen.getByRole("button", { name: "获取行情并导入 5 只" })).toBeTruthy()
+
+    // 粘贴 55 只全为新股：导入首批 50 只后，剩余 5 只必须保留在输入框以便续传
+    rerender(
+      <WatchlistBatchModal
+        open
+        existingCodes={new Set()}
+        onClose={vi.fn()}
+        onSubmitBatch={onSubmitBatch}
+      />,
+    )
+    const all55 = Array.from({ length: 55 }, (_, i) => `30${String(i + 1).padStart(4, "0")}`)
+    fireEvent.change(screen.getByPlaceholderText(/600519/), {
+      target: { value: all55.join("\n") },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "获取行情并导入 50 只" }))
+    await waitFor(() => {
+      expect(onSubmitBatch).toHaveBeenCalledTimes(1)
+    })
+    expect((screen.getByPlaceholderText(/600519/) as HTMLTextAreaElement).value).toBe(all55.slice(50).join("\n"))
+  })
+
+  it("WorkspaceSidebar clears conflicting range bounds on quick chips and preserves custom dailyPctDays on clear/negative edit", () => {
+    const onChangeFilters = vi.fn()
+    render(
+      <WorkspaceSidebar
+        open
+        board="lxsz"
+        snapshot={{ rows: [], updatedAt: null, count: 0, maxDays: 0, quoteAt: null, industries: [] }}
+        filters={{
+          ...DEFAULT_FILTERS,
+          todayPctMin: null,
+          todayPctMax: -2,
+          retailRange: "all",
+          retailMin: 3,
+          retailMax: null,
+          dailyPctDays: 5,
+          dailyPctMin: 2,
+          dailyPctMax: null,
+        }}
+        rule={DEFAULT_HIGHLIGHT}
+        customPresets={[]}
+        days={[]}
+        dayCounts={{}}
+        dayTotal={0}
+        industries={[]}
+        activeMoreCount={0}
+        hasActiveFilters
+        autoRefreshSec={0}
+        autoRefreshAnytime={false}
+        autoRefreshStatus="已关闭"
+        showLogBar={false}
+        onChangeFilters={onChangeFilters}
+        onResetFilters={vi.fn()}
+        onApplyPreset={vi.fn()}
+        onSavePreset={vi.fn()}
+        onDeletePreset={vi.fn()}
+        onOpenMoreFilters={vi.fn()}
+        onOpenSectorHeat={vi.fn()}
+        onChangeAutoRefreshSec={vi.fn()}
+        onToggleAutoRefreshAnytime={vi.fn()}
+        onExport={vi.fn()}
+        onToggleLogBar={vi.fn()}
+        onCloseMobile={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "今日红盘" }))
+    expect(onChangeFilters).toHaveBeenCalledWith({ todayPctMin: 0, todayPctMax: null })
+
+    fireEvent.click(screen.getByRole("button", { name: "散户净流出" }))
+    expect(onChangeFilters).toHaveBeenCalledWith({ retailRange: "out", retailMin: null, retailMax: null })
+
+    // 清空每日涨幅下限不应抹掉已输入的连续 5 天，且支持负数输入
+    const minInput = screen.getByLabelText("每日涨幅下限(%)")
+    fireEvent.change(minInput, { target: { value: "" } })
+    expect(onChangeFilters).toHaveBeenCalledWith({ dailyPctMin: null })
+    fireEvent.change(minInput, { target: { value: "-1.5" } })
+    expect(onChangeFilters).toHaveBeenCalledWith({ dailyPctDays: 5, dailyPctMin: -1.5 })
+  })
+
+  it("StockPickModal blocks inspect/analyze on mismatched code/name and resolves name-only picks via resolveStockPickWatch", () => {
+    const onInspectStock = vi.fn()
+    const onAnalyzeStock = vi.fn()
+    const rows: StockRow[] = [
+      { 股票代码: "000001", 股票简称: "平安银行", 连涨天数: "3", 现价: "12.00" },
+      { 股票代码: "600519", 股票简称: "贵州茅台", 连涨天数: "2", 现价: "1520.00" },
+    ]
+    render(
+      <StockPickModal
+        open
+        loading={false}
+        error={null}
+        source={{ rows, scene: "lxsz", quoteAt: "2026-12-30 15:00", updatedAt: "2026-12-30 15:00" }}
+        result={{
+          scene: "lxsz",
+          candidateCount: 2,
+          summary: "测试综述",
+          model: "deepseek-chat",
+          quoteAt: "2026-12-30 15:00",
+          updatedAt: "2026-12-30 15:00",
+          createdAt: "2026-12-30 15:05",
+          picks: [
+            {
+              code: "000001",
+              name: "贵州茅台",
+              score: 90,
+              reason: "错配代码测试",
+              risk: "风险",
+              watch: "观察",
+            },
+            {
+              code: "",
+              name: "贵州茅台",
+              score: 86,
+              reason: "仅名称命中测试",
+              risk: "风险",
+              watch: "观察",
+            },
+          ],
+        }}
+        onClose={vi.fn()}
+        onRetry={vi.fn()}
+        onSettings={vi.fn()}
+        onAddWatch={vi.fn()}
+        onInspectStock={onInspectStock}
+        onAnalyzeStock={onAnalyzeStock}
+      />,
+    )
+    // 只有第 2 条有效（名称唯一解析为 600519），第 1 条代码/名称错配被拦截，绝不能误分析 000001 平安银行
+    const analyzeBtns = screen.getAllByRole("button", { name: "深度复盘" })
+    expect(analyzeBtns).toHaveLength(1)
+    fireEvent.click(analyzeBtns[0])
+    expect(onAnalyzeStock).toHaveBeenCalledWith(expect.objectContaining({ 股票代码: "600519" }), "lxsz")
+
+    const inspectBtns = screen.getAllByTitle("点击查看 K 线与标的详情")
+    expect(inspectBtns).toHaveLength(1)
+    fireEvent.click(inspectBtns[0])
+    expect(onInspectStock).toHaveBeenCalledWith("600519", expect.objectContaining({ 股票代码: "600519" }), "lxsz")
+  })
+
+  it("SettingsModal avoids showing up-to-date message when updateError is set and auto-clears confirmDiscard on revert", () => {
+    const baseSettings: SettingsView = {
+      found: true,
+      builtin: true,
+      maxPages: 0,
+      cachePath: "/tmp/snap.json",
+      version: "1.1.2",
+      hasDeepseekKey: false,
+      deepseekApiKey: "",
+      deepseekApiKeyMasked: "",
+      deepseekBaseUrl: "https://api.deepseek.com",
+      deepseekModel: "deepseek-chat",
+      analysisPrompt: "分析提示词",
+      scorePrompt: "评分提示词",
+      stockPickPrompt: "选股提示词",
+    }
+    render(
+      <SettingsModal
+        open
+        settings={baseSettings}
+        saving={false}
+        initialTab="about"
+        update={null}
+        updateChecking={false}
+        updateInstalling={false}
+        updateError="网络超时"
+        onClose={vi.fn()}
+        onSave={vi.fn().mockResolvedValue(undefined)}
+        onCheckUpdate={vi.fn()}
+        onOpenRelease={vi.fn()}
+        onInstallUpdate={vi.fn()}
+      />,
+    )
+    expect(screen.queryByText("当前已是最新稳定版本")).toBeNull()
+    expect(screen.getByText("版本检测未完成")).toBeTruthy()
+    expect(screen.getByRole("alert").textContent).toContain("网络超时")
+
+    // 切到 DeepSeek 改脏触发放弃提示，再改回原值应自动消掉放弃提示
+    fireEvent.click(screen.getByRole("tab", { name: /DeepSeek/ }))
+    const urlInput = screen.getByPlaceholderText("https://api.deepseek.com")
+    fireEvent.change(urlInput, { target: { value: "https://temp.example.com" } })
+    fireEvent.click(screen.getByRole("button", { name: "取消" }))
+    expect(screen.getByText(/未保存的配置修改/)).toBeTruthy()
+    fireEvent.change(urlInput, { target: { value: "https://api.deepseek.com" } })
+    expect(screen.queryByText(/未保存的配置修改/)).toBeNull()
+  })
+
+  it("SectorHeatModal preserves true sector rank during search and matches leaderCode case-insensitively", () => {
+    const rows: StockRow[] = [
+      { 股票代码: "600001", 股票简称: "芯片甲", 所属行业: "半导体", 连涨天数: "5", 连续涨跌幅: "30%", 今日涨跌幅: "8%" },
+      { 股票代码: "600002", 股票简称: "芯片乙", 所属行业: "半导体", 连涨天数: "4", 连续涨跌幅: "22%", 今日涨跌幅: "6%" },
+      { 股票代码: "SH601398", 股票简称: "银行甲", 所属行业: "银行", 连涨天数: "2", 连续涨跌幅: "5%", 今日涨跌幅: "2%" },
+    ]
+    render(
+      <SectorHeatModal
+        open
+        rows={rows}
+        rule={DEFAULT_HIGHLIGHT}
+        board="lxsz"
+        activeIndustry="all"
+        onSelectIndustry={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    )
+    fireEvent.change(screen.getByLabelText("搜索板块或领涨龙头"), { target: { value: "sh601398" } })
+    expect(screen.getByText("银行")).toBeTruthy()
+    // 搜索命中第 2 名板块时，排名徽章仍保持真实的 02 而非重置成 01
+    expect(screen.getByText("02")).toBeTruthy()
+    expect(screen.queryByText("01")).toBeNull()
+  })
+
+  it("FeatureErrorBoundary recovers automatically when resetKey changes", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    try {
+      function MaybeThrow({ bad }: { bad: boolean }) {
+        if (bad) throw new Error("标的渲染崩溃")
+        return <div>正常内容</div>
+      }
+      const { rerender } = render(
+        <FeatureErrorBoundary label="标的详情" resetKey="000001">
+          <MaybeThrow bad />
+        </FeatureErrorBoundary>,
+      )
+      expect(screen.getByText("标的详情加载失败")).toBeTruthy()
+      rerender(
+        <FeatureErrorBoundary label="标的详情" resetKey="600519">
+          <MaybeThrow bad={false} />
+        </FeatureErrorBoundary>,
+      )
+      expect(screen.getByText("正常内容")).toBeTruthy()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("StockDrawer supports mobile left/right stock switching, swipe-down close, and ignores K-line horizontal scrubbing", async () => {
+    window.localStorage.removeItem("gp.kline.span")
+    const origMatchMedia = window.matchMedia
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes("max-width: 720px"),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    })
+    try {
+      const onClose = vi.fn()
+      const onPrev = vi.fn()
+      const onNext = vi.fn()
+      const row: StockRow = {
+        股票代码: "600519",
+        股票简称: "贵州茅台",
+        连涨天数: "3",
+        连续涨跌幅: "6.40%",
+        今日涨跌幅: "+2.10%",
+        现价: "1530.00",
+        所属行业: "白酒",
+      }
+      render(
+        <StockDrawer
+          item={row}
+          rule={DEFAULT_HIGHLIGHT}
+          inline={false}
+          onClose={onClose}
+          onPrev={onPrev}
+          onNext={onNext}
+          onAnalyze={vi.fn()}
+        />,
+      )
+      await waitFor(() => {
+        expect(screen.getByText(/近 45 日 K 线走势/)).toBeTruthy()
+      })
+      const drawer = screen.getByRole("dialog", { name: "贵州茅台 标的详情" })
+
+      // 1. 在 K 线区域内横滑不得误触发切股
+      const klineWrap = screen.getByLabelText(/交互式 K 线图/)
+      fireEvent.touchStart(klineWrap, { touches: [{ clientX: 240, clientY: 200 }] })
+      fireEvent.touchMove(klineWrap, { touches: [{ clientX: 110, clientY: 202 }] })
+      fireEvent.touchEnd(klineWrap, { changedTouches: [{ clientX: 110, clientY: 202 }] })
+      expect(onNext).not.toHaveBeenCalled()
+
+      // 2. 在抽屉标题区左滑切换下一只、右滑切换上一只
+      fireEvent.touchStart(drawer, { touches: [{ clientX: 260, clientY: 120 }] })
+      fireEvent.touchMove(drawer, { touches: [{ clientX: 150, clientY: 122 }] })
+      fireEvent.touchEnd(drawer, { changedTouches: [{ clientX: 150, clientY: 122 }] })
+      expect(onNext).toHaveBeenCalledTimes(1)
+
+      fireEvent.touchStart(drawer, { touches: [{ clientX: 100, clientY: 120 }] })
+      fireEvent.touchMove(drawer, { touches: [{ clientX: 210, clientY: 122 }] })
+      fireEvent.touchEnd(drawer, { changedTouches: [{ clientX: 210, clientY: 122 }] })
+      expect(onPrev).toHaveBeenCalledTimes(1)
+
+      // 3. 在 K 线图上双指张开放大（45日 -> 20日）
+      const pinchStart = new Event("touchstart", { bubbles: true, cancelable: true })
+      Object.defineProperty(pinchStart, "touches", {
+        value: [
+          { clientX: 100, clientY: 180 },
+          { clientX: 160, clientY: 180 },
+        ],
+      })
+      const pinchSpread = new Event("touchmove", { bubbles: true, cancelable: true })
+      Object.defineProperty(pinchSpread, "touches", {
+        value: [
+          { clientX: 60, clientY: 180 },
+          { clientX: 200, clientY: 180 },
+        ],
+      })
+      const pinchEnd = new Event("touchend", { bubbles: true, cancelable: true })
+      Object.defineProperty(pinchEnd, "touches", { value: [] })
+      klineWrap.dispatchEvent(pinchStart)
+      klineWrap.dispatchEvent(pinchSpread)
+      klineWrap.dispatchEvent(pinchEnd)
+      await waitFor(() => {
+        expect(screen.getByText(/近 20 日 K 线走势/)).toBeTruthy()
+      })
+
+      // 4. 从顶部向下滑关闭抽屉
+      fireEvent.touchStart(drawer, { touches: [{ clientX: 160, clientY: 60 }] })
+      fireEvent.touchMove(drawer, { touches: [{ clientX: 162, clientY: 200 }] })
+      fireEvent.touchEnd(drawer, { changedTouches: [{ clientX: 162, clientY: 200 }] })
+      expect(onClose).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(window, "matchMedia", { configurable: true, value: origMatchMedia })
+    }
   })
 })

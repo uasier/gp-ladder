@@ -139,10 +139,21 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
     }
   }, [shouldLoadLogs])
 
-  // 加载更早日志时保持当前阅读位置，避免顶部插入后视口猛跳回首行。
+  const wasOpenRef = useRef(false)
+
+  // 加载更早日志时保持当前阅读位置；重新展开日志面板时同步贴底，避免先执行 useLayoutEffect 导致卡在顶部。
   useLayoutEffect(() => {
+    const justOpened = open && !wasOpenRef.current
+    wasOpenRef.current = open
     const el = scroller.current
     if (!open || !el) return
+    if (justOpened) {
+      stickToBottomRef.current = true
+      prevScrollHeightRef.current = null
+      el.scrollTop = el.scrollHeight
+      setPinnedBottom(true)
+      return
+    }
     if (prevScrollHeightRef.current != null) {
       const delta = el.scrollHeight - prevScrollHeightRef.current
       if (delta > 0) el.scrollTop += delta
@@ -151,6 +162,13 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
     }
     if (stickToBottomRef.current) {
       el.scrollTop = el.scrollHeight
+      setPinnedBottom(true)
+    } else {
+      const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 36
+      if (atBottom) {
+        stickToBottomRef.current = true
+        setPinnedBottom(true)
+      }
     }
   }, [open, renderedEntries])
 
@@ -237,7 +255,10 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
               type="button"
               className="btn"
               onClick={() => {
-                clearedAtRef.current = Date.now() + 1
+                const latestTs = entries.length > 0 ? entries[entries.length - 1].ts : 0
+                clearedAtRef.current = Math.max(Date.now(), latestTs) + 1
+                stickToBottomRef.current = true
+                setPinnedBottom(true)
                 setEntries([])
                 setRenderLimit(LOG_RENDER_STEP)
               }}
