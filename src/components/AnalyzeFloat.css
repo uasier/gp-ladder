@@ -106,11 +106,72 @@
 }
 
 .analyze-float-body {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   contain: layout style;
   padding: 14px 16px 18px;
+}
+
+.analyze-stream-guard-hint {
+  flex: 0 0 auto;
+  padding: 6px 16px;
+  font-size: 11.5px;
+  color: var(--gold);
+  background: var(--gold-bg);
+  border-bottom: 1px solid var(--gold-border);
+}
+
+.an-scroll-bottom-btn {
+  position: sticky;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--surface);
+  color: var(--accent-light, var(--accent));
+  font-size: 11.5px;
+  font-weight: 650;
+  box-shadow: var(--shadow-sm);
+  margin-top: 8px;
+}
+
+.an-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.an-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.an-table th,
+.an-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+
+.an-table th {
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.an-table tbody tr:last-child td {
+  border-bottom: 0;
 }
 .analyze-error p {
   margin: 0 0 10px;
@@ -289,7 +350,6 @@ html.is-mobile .analyze-float {
   border-left: 0 !important;
   border-right: 0 !important;
   border-bottom: 0 !important;
-  padding-bottom: env(safe-area-inset-bottom) !important;
   box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.5) !important;
   animation: mobile-sheet-slide-up 0.24s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) !important;
 }

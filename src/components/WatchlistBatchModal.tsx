@@ -32,6 +32,7 @@ export function WatchlistBatchModal({
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
   const panelRef = useRef<HTMLFormElement>(null)
+  const backdropDownRef = useRef(false)
   const textRef = useRef<HTMLTextAreaElement>(null)
 
   useDialogFocus(open, panelRef, textRef)
@@ -53,7 +54,15 @@ export function WatchlistBatchModal({
     return () => window.removeEventListener("keydown", onKeyDown, true)
   }, [open, busy, onClose])
 
-  const parsedCodes = useMemo(() => parseBatchWatchCodes(rawText, WATCH_BATCH_MAX), [rawText])
+  const allParsedCodes = useMemo(
+    () => parseBatchWatchCodes(rawText, WATCH_BATCH_MAX + 500),
+    [rawText],
+  )
+  const parsedCodes = useMemo(
+    () => allParsedCodes.slice(0, WATCH_BATCH_MAX),
+    [allParsedCodes],
+  )
+  const overflowCount = Math.max(0, allParsedCodes.length - WATCH_BATCH_MAX)
   const newCodes = useMemo(
     () => parsedCodes.filter((code) => !existingCodes.has(code)),
     [parsedCodes, existingCodes],
@@ -105,10 +114,15 @@ export function WatchlistBatchModal({
       }
       const res = await onSubmitBatch(inputs)
       const skippedAll = [...missingQuote, ...res.skipped]
-      setRawText("")
+      // 保留未取到现价的代码以便核对或重试，不静默清空
+      setRawText(missingQuote.length > 0 ? missingQuote.join("\n") : "")
       setStatus({
         tone: "ok",
-        text: `成功导入 ${res.added} 只${skippedAll.length > 0 ? `，跳过 ${skippedAll.length} 只（${skippedAll.slice(0, 6).join("、")}${skippedAll.length > 6 ? "…" : ""}）` : ""}`,
+        text: `成功导入 ${res.added} 只${
+          skippedAll.length > 0
+            ? `，跳过 ${skippedAll.length} 只（${skippedAll.slice(0, 6).join("、")}${skippedAll.length > 6 ? "…" : ""}）`
+            : ""
+        }${missingQuote.length > 0 ? "；未取到现价的代码已保留在输入框中" : ""}`,
       })
     } catch (err) {
       setStatus({
@@ -124,7 +138,11 @@ export function WatchlistBatchModal({
     <div
       className="modal-backdrop watch-editor-backdrop"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !busy) onClose()
+        backdropDownRef.current = e.target === e.currentTarget
+      }}
+      onClick={(e) => {
+        if (backdropDownRef.current && e.target === e.currentTarget && !busy) onClose()
+        backdropDownRef.current = false
       }}
       role="presentation"
     >
@@ -169,8 +187,20 @@ export function WatchlistBatchModal({
             value={rawText}
             placeholder={"示例：\n600519 贵州茅台\nsz000001, 300750.SZ\n002594"}
             onChange={(e) => setRawText(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !busy && newCodes.length > 0) {
+                e.preventDefault()
+                void handleImport(e as unknown as React.FormEvent)
+              }
+            }}
           />
         </label>
+
+        {overflowCount > 0 ? (
+          <p className="watch-batch-overflow" role="note">
+            检测到 {allParsedCodes.length} 只有效代码，单次最多导入 {WATCH_BATCH_MAX} 只，超出 {overflowCount} 只请分批导入。
+          </p>
+        ) : null}
 
         {newCodes.length > 0 ? (
           <div className="watch-batch-preview" aria-label="待导入代码预览">

@@ -52,6 +52,10 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
   const bodyRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x: 48, y: 72 })
   const [elapsedSec, setElapsedSec] = useState(0)
+  const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const [maskCloseHint, setMaskCloseHint] = useState(false)
+  const stickToBottomRef = useRef(true)
+  const wasOpenRef = useRef(false)
   const posRef = useRef(pos)
   posRef.current = pos
   const drag = useRef<{ pointerId: number; startX: number; startY: number; baseX: number; baseY: number; lastX: number; lastY: number } | null>(null)
@@ -74,13 +78,33 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
   }, [open, loading, title])
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      wasOpenRef.current = false
+      setMaskCloseHint(false)
+      setShowScrollBottom(false)
+      stickToBottomRef.current = true
+      return
+    }
+    if (wasOpenRef.current) return
+    wasOpenRef.current = true
     const width = Math.min(540, Math.max(280, window.innerWidth - 28))
+    // 宽屏分屏模式下优先错开右侧 404px 详情抽屉，避免遮挡 K 线与筹码卡
+    const preferLeftOfInspector = window.innerWidth >= 1180 && window.innerWidth - width - 424 >= 16
     setPos({
-      x: Math.max(8, window.innerWidth - width - 16),
+      x: preferLeftOfInspector
+        ? window.innerWidth - width - 424
+        : Math.max(8, window.innerWidth - width - 16),
       y: 64,
     })
-  }, [open, title])
+  }, [open])
+
+  useEffect(() => {
+    if (!loading) {
+      setMaskCloseHint(false)
+      setShowScrollBottom(false)
+      stickToBottomRef.current = true
+    }
+  }, [loading])
 
   useEffect(() => {
     if (!open) return
@@ -120,9 +144,11 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
     if (!loading || !visibleStreamText) return
     const el = bodyRef.current
     if (!el) return
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
-    if (nearBottom) {
+    if (stickToBottomRef.current) {
       el.scrollTop = el.scrollHeight
+    } else {
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight
+      setShowScrollBottom(dist > 48)
     }
   }, [loading, visibleStreamText])
 
@@ -130,10 +156,22 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
 
   const score = result?.score ?? null
   const tone = scoreTone(score)
+  const isPartialStop = !loading && result?.scoreLabel === "已手动停止（部分结果）"
 
   return (
     <>
-      {isMobile ? <div className="analyze-mobile-mask" onClick={onClose} /> : null}
+      {isMobile ? (
+        <div
+          className="analyze-mobile-mask"
+          onClick={() => {
+            if (loading) {
+              setMaskCloseHint(true)
+              return
+            }
+            onClose()
+          }}
+        />
+      ) : null}
       <div
         ref={panel}
         className="analyze-float"
@@ -242,13 +280,24 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
               )}
             </button>
           ) : null}
+          {isPartialStop ? (
+            <button
+              type="button"
+              className="btn primary"
+              style={{ padding: "4px 8px", fontSize: 12 }}
+              onClick={onRetry}
+              title="重新生成完整 AI 短线研判"
+            >
+              重新生成
+            </button>
+          ) : null}
           {loading && onCancel ? (
             <button
               type="button"
               className="btn"
               style={{ padding: "4px 8px", fontSize: 12 }}
               onClick={onCancel}
-              title="停止当前 AI 流式生成"
+              title="停止生成并保留已输出内容"
             >
               停止生成
             </button>
@@ -258,6 +307,11 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
           </button>
         </div>
       </header>
+      {maskCloseHint && loading ? (
+        <div className="analyze-stream-guard-hint" role="status">
+          AI 正在流式生成中，如需中止请点右上角「停止生成」或「关闭」。
+        </div>
+      ) : null}
       <div className="analyze-float-score">
         <div className={`score-ring ${tone}`}>
           <em>{loading ? "…" : score == null ? "--" : score}</em>
@@ -291,13 +345,23 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
           )}
         </div>
       </div>
-      <div ref={bodyRef} className="analyze-float-body">
+      <div
+        ref={bodyRef}
+        className="analyze-float-body"
+        onScroll={(e) => {
+          const el = e.currentTarget
+          const dist = el.scrollHeight - el.scrollTop - el.clientHeight
+          const atBottom = dist < 48
+          stickToBottomRef.current = atBottom
+          setShowScrollBottom(loading && !atBottom)
+        }}
+      >
         {loading ? (
           <div className="an-loading">
             <div className="an-loading-bar" />
             {visibleStreamText ? (
               <div className="an-streaming-wrap">
-                <AnalysisArticle text={visibleStreamText} />
+                <AnalysisArticle text={visibleStreamText} streaming />
                 <span className="an-stream-cursor" aria-hidden="true" />
               </div>
             ) : null}
@@ -318,6 +382,19 @@ export function AnalyzeFloat({ open, loading, streamText = "", error, result, ti
         ) : (
           <AnalysisArticle text={result?.analysis || ""} />
         )}
+        {showScrollBottom ? (
+          <button
+            type="button"
+            className="an-scroll-bottom-btn"
+            onClick={() => {
+              stickToBottomRef.current = true
+              setShowScrollBottom(false)
+              if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight
+            }}
+          >
+            回到底部 ↓
+          </button>
+        ) : null}
       </div>
       </div>
     </>

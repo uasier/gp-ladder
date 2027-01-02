@@ -294,11 +294,12 @@ export function analyzeStockChips(
 
   const retail = item ? getRetailIndex(item) : null
 
-  // 4 组「筹码轻·蓄势突破」硬条件逐项诊断
-  const passOverhead = profitRatio >= 85 && fromHigh120Pct >= -10
+  // 4 组「筹码轻·蓄势突破」硬条件逐项诊断（与策略页 S1 口径完全一致）
+  const highFloor = profitRatio >= 95 ? -15 : -12
+  const passOverhead = profitRatio >= 85 && fromHigh120Pct >= highFloor
   const passLock = conc70 <= 12.5 && costDiffPct >= 2 && costDiffPct <= 20
   const volHealthy = upDownVolRatio10d == null || upDownVolRatio10d >= 1.15
-  const retailHealthy = retail == null || retail < 0
+  const retailHealthy = retail == null || retail <= 5
   const passTrendVol = maBullFull && volHealthy && retailHealthy
   const passCoiled =
     (biasMa5 == null || biasMa5 <= 7.5) &&
@@ -310,7 +311,7 @@ export function analyzeStockChips(
       id: "overhead",
       label: "上方无套牢",
       passed: passOverhead,
-      detail: `获利盘 ${profitRatio.toFixed(1)}%（≥85%），距半年高 ${fromHigh120Pct.toFixed(1)}%（≥-10%）`,
+      detail: `获利盘 ${profitRatio.toFixed(1)}%（≥85%），距半年高 ${fromHigh120Pct.toFixed(1)}%（≥${highFloor}%）`,
     },
     {
       id: "lock",
@@ -322,7 +323,7 @@ export function analyzeStockChips(
       id: "trendVol",
       label: "多头量价",
       passed: passTrendVol,
-      detail: `${maBullFull ? "均线多头" : "均线未多头"} · 10日阳阴量比 ${upDownVolRatio10d != null ? `${upDownVolRatio10d.toFixed(2)}x` : "--"}${retail != null ? ` · 散户 ${retail.toFixed(2)}%` : ""}`,
+      detail: `${maBullFull ? "均线多头" : "均线未多头"} · 10日阳阴量比 ${upDownVolRatio10d != null ? `${upDownVolRatio10d.toFixed(2)}x` : "--"}${retail != null ? ` · 散户 ${retail.toFixed(2)}%（≤+5%）` : ""}`,
     },
     {
       id: "coiled",
@@ -357,7 +358,7 @@ export function analyzeStockChips(
     stageTone = "ok"
   } else if (
     profitRatio >= 85 &&
-    fromHigh120Pct >= -12 &&
+    fromHigh120Pct >= highFloor &&
     conc70 <= 13.5 &&
     maBullShort &&
     (biasMa5 == null || biasMa5 <= 8.5)

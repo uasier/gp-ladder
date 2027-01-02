@@ -1,32 +1,115 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react"
 import "./StockKlineCard.css"
 import { analyzeStockChips } from "../chipAnalysis"
-import { useAsyncStockResource } from "../hooks/useAsyncStockResource"
+import { useAsyncStockResource, type AsyncResourcePhase } from "../hooks/useAsyncStockResource"
 import { buildKlineGeometry, clearStockKline, loadStockKline } from "../kline"
 import { pctClass } from "../stock"
+import type { StockKlineView } from "../types"
 import type { WatchEntry } from "../watchlist"
 
 type Props = {
   code: string
   watchEntry?: WatchEntry | null
+  klinePhase?: AsyncResourcePhase<StockKlineView>
+  onRetryKline?: () => void
 }
 
-type KlineSpan = 20 | 45 | 90
-const KLINE_SPANS: KlineSpan[] = [20, 45, 90]
+type KlineSpan = 20 | 45 | 90 | 260
+const KLINE_SPANS: KlineSpan[] = [20, 45, 90, 260]
+const KLINE_SPAN_KEY = "gp.kline.span"
+const KLINE_CYQ_KEY = "gp.kline.cyq"
 
-export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = null }: Props) {
+function readStoredSpan(): KlineSpan {
+  try {
+    const raw = Number(localStorage.getItem(KLINE_SPAN_KEY))
+    if (raw === 20 || raw === 45 || raw === 90 || raw === 260) return raw
+  } catch {
+    // ignore storage errors
+  }
+  return 45
+}
+
+function readStoredCyq(): boolean {
+  try {
+    const raw = localStorage.getItem(KLINE_CYQ_KEY)
+    if (raw === "0" || raw === "false") return false
+    if (raw === "1" || raw === "true") return true
+  } catch {
+    // ignore storage errors
+  }
+  return true
+}
+
+export const StockKlineCard = memo(function StockKlineCard(props: Props) {
+  if (props.klinePhase) {
+    return (
+      <StockKlineCardView
+        code={props.code}
+        watchEntry={props.watchEntry ?? null}
+        phase={props.klinePhase}
+        retry={props.onRetryKline}
+      />
+    )
+  }
+  return <StockKlineCardSelfLoad code={props.code} watchEntry={props.watchEntry ?? null} />
+})
+
+function StockKlineCardSelfLoad({ code, watchEntry }: { code: string; watchEntry: WatchEntry | null }) {
   const { phase, retry } = useAsyncStockResource(code, loadStockKline, clearStockKline, "日 K 数据暂时不可用")
-  const [span, setSpan] = useState<KlineSpan>(45)
-  const [showCyq, setShowCyq] = useState<boolean>(true)
+  return <StockKlineCardView code={code} watchEntry={watchEntry} phase={phase} retry={retry} />
+}
+
+function StockKlineCardView({
+  code,
+  watchEntry,
+  phase,
+  retry,
+}: {
+  code: string
+  watchEntry: WatchEntry | null
+  phase: AsyncResourcePhase<StockKlineView>
+  retry?: () => void
+}) {
+  const [span, setSpan] = useState<KlineSpan>(readStoredSpan)
+  const [showCyq, setShowCyq] = useState<boolean>(readStoredCyq)
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const [pinnedIdx, setPinnedIdx] = useState<number | null>(null)
-  const touchDraggingRef = useRef(false)
-  const touchStartRef = useRef<{ x: number; moved: boolean; wasPinnedAt: number | null } | null>(null)
+  const touchRef = useRef<{
+    x: number
+    y: number
+    mode: "pending" | "scrub" | "scroll"
+    wasPinnedAt: number | null
+  } | null>(null)
 
   useEffect(() => {
     setHoverIdx(null)
     setPinnedIdx(null)
   }, [code])
+
+  function changeSpan(days: KlineSpan) {
+    setSpan(days)
+    setHoverIdx(null)
+    setPinnedIdx(null)
+    try {
+      localStorage.setItem(KLINE_SPAN_KEY, String(days))
+    } catch {
+      // ignore
+    }
+  }
+
+  function toggleCyq() {
+    setShowCyq((v) => {
+      const next = !v
+      try {
+        localStorage.setItem(KLINE_CYQ_KEY, next ? "1" : "0")
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }
+
+  const cyqAvailable = phase.kind !== "ok" || phase.data.bars.length >= 15
 
   const visibleCount = useMemo(() => {
     if (phase.kind !== "ok") return 0
@@ -141,21 +224,23 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
               key={days}
               type="button"
               className={span === days ? "on" : ""}
-              onClick={() => {
-                setSpan(days)
-                setHoverIdx(null)
-                setPinnedIdx(null)
-              }}
+              aria-pressed={span === days}
+              onClick={() => changeSpan(days)}
             >
               {days}日
             </button>
           ))}
           <button
             type="button"
-            className={showCyq ? "on" : ""}
-            aria-pressed={showCyq}
-            title="在 K 线右侧叠加 CYQ 筹码峰分布"
-            onClick={() => setShowCyq((v) => !v)}
+            className={showCyq && cyqAvailable ? "on" : ""}
+            aria-pressed={showCyq && cyqAvailable}
+            disabled={!cyqAvailable}
+            title={
+              cyqAvailable
+                ? "在 K 线右侧叠加 CYQ 筹码峰分布"
+                : "样本不足 15 个交易日，暂无法计算 CYQ 筹码峰"
+            }
+            onClick={toggleCyq}
           >
             筹码峰
           </button>
@@ -164,20 +249,25 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
 
       <div className="kline-card-box">
         {phase.kind === "loading" ? (
-          <div className="kline-status">正在读取日 K 走势…</div>
+          <div className="kline-status kline-status-skeleton">正在读取日 K 走势…</div>
         ) : phase.kind === "error" ? (
-          <div className="kline-status">
+          <div className="kline-status kline-status-skeleton">
             <span>{phase.message}</span>
-            <button
-              type="button"
-              className="btn"
-              onClick={retry}
-            >
-              重试
-            </button>
+            {retry ? (
+              <button type="button" className="btn" onClick={retry}>
+                重试
+              </button>
+            ) : null}
           </div>
         ) : !geom || !activeCandle ? (
-          <div className="kline-status">暂无可用日 K 数据</div>
+          <div className="kline-status kline-status-skeleton">
+            <span>暂无可用日 K 数据</span>
+            {retry ? (
+              <button type="button" className="btn" onClick={retry}>
+                重试
+              </button>
+            ) : null}
+          </div>
         ) : (
           <>
             <div className="kline-head-bar">
@@ -242,10 +332,18 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
               }}
               onPointerMove={(e) => {
                 if (e.pointerType === "touch") {
-                  if (!touchDraggingRef.current) return
-                  const start = touchStartRef.current
-                  if (start && Math.abs(e.clientX - start.x) > 4) {
-                    start.moved = true
+                  const t = touchRef.current
+                  if (!t || t.mode === "scroll") return
+                  const dx = Math.abs(e.clientX - t.x)
+                  const dy = Math.abs(e.clientY - t.y)
+                  if (t.mode === "pending") {
+                    if (dx < 6 && dy < 6) return
+                    if (dy > dx) {
+                      t.mode = "scroll"
+                      return
+                    }
+                    t.mode = "scrub"
+                    e.currentTarget.setPointerCapture?.(e.pointerId)
                   }
                   const idx = indexFromClientX(e.clientX, e.currentTarget.getBoundingClientRect())
                   if (idx != null) setPinnedIdx(idx)
@@ -254,14 +352,16 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
                 setHoverIdx(indexFromClientX(e.clientX, e.currentTarget.getBoundingClientRect()))
               }}
               onPointerDown={(e) => {
-                const idx = indexFromClientX(e.clientX, e.currentTarget.getBoundingClientRect())
                 if (e.pointerType === "touch") {
-                  touchDraggingRef.current = true
-                  touchStartRef.current = { x: e.clientX, moved: false, wasPinnedAt: pinnedIdx }
-                  e.currentTarget.setPointerCapture?.(e.pointerId)
-                  if (idx != null && idx !== pinnedIdx) setPinnedIdx(idx)
+                  touchRef.current = {
+                    x: e.clientX,
+                    y: e.clientY,
+                    mode: "pending",
+                    wasPinnedAt: pinnedIdx,
+                  }
                   return
                 }
+                const idx = indexFromClientX(e.clientX, e.currentTarget.getBoundingClientRect())
                 if (idx != null) {
                   setPinnedIdx((cur) => {
                     if (cur === idx) {
@@ -274,25 +374,24 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
               }}
               onPointerUp={(e) => {
                 if (e.pointerType === "touch") {
-                  const start = touchStartRef.current
-                  const idx = indexFromClientX(e.clientX, e.currentTarget.getBoundingClientRect())
-                  if (start && !start.moved && idx != null && start.wasPinnedAt === idx) {
-                    setPinnedIdx(null)
+                  const t = touchRef.current
+                  if (t && t.mode === "pending") {
+                    const idx = indexFromClientX(e.clientX, e.currentTarget.getBoundingClientRect())
+                    if (idx != null) {
+                      setPinnedIdx(t.wasPinnedAt === idx ? null : idx)
+                    }
                   }
-                  touchStartRef.current = null
+                  touchRef.current = null
                   if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
                     e.currentTarget.releasePointerCapture(e.pointerId)
                   }
                 }
-                touchDraggingRef.current = false
               }}
               onPointerCancel={() => {
-                touchDraggingRef.current = false
-                touchStartRef.current = null
+                touchRef.current = null
               }}
               onPointerLeave={() => {
-                touchDraggingRef.current = false
-                touchStartRef.current = null
+                touchRef.current = null
                 setHoverIdx(null)
               }}
             >
@@ -421,7 +520,7 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
                         y={r.y}
                         width={r.w}
                         height={r.h}
-                        fill={r.profit ? "var(--up)" : "#38bdf8"}
+                        fill={r.profit ? "var(--up)" : "var(--cyq-overhead, #38bdf8)"}
                         opacity={r.profit ? 0.62 : 0.72}
                       />
                     ))}
@@ -463,7 +562,10 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
                 {focusIdx != null && activeCandle ? (() => {
                   const priceLabel = activeCandle.bar.close.toFixed(2)
                   const badgeW = Math.max(40, Math.ceil(priceLabel.length * 5.6 + 8))
-                  const placeRight = activeCandle.x < geom.plotLeft + (geom.plotRight - geom.plotLeft) * 0.28
+                  const placeRight =
+                    geom.refLines.length > 0
+                      ? activeCandle.x < geom.plotLeft + badgeW + 6
+                      : activeCandle.x < geom.plotLeft + (geom.plotRight - geom.plotLeft) * 0.28
                   const badgeX = placeRight ? geom.plotRight - badgeW : geom.plotLeft
                   return (
                     <g>
@@ -522,4 +624,4 @@ export const StockKlineCard = memo(function StockKlineCard({ code, watchEntry = 
       </div>
     </div>
   )
-})
+}

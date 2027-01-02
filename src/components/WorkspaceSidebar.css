@@ -172,13 +172,26 @@
 }
 
 .ws-preset-del {
-  padding: 3px 5px 3px 2px;
+  padding: 3px 6px 3px 3px;
   font-size: 10px;
   color: var(--muted);
 }
 
-.ws-preset-del:hover {
+.ws-preset-del:hover,
+.ws-preset-del.is-confirm {
   color: var(--up);
+  font-weight: 650;
+}
+
+.ws-more-ind-btn {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 2px 6px;
+}
+
+.ws-mobile-head,
+.ws-mobile-foot {
+  display: none;
 }
 
 /* 快捷筛选 */
@@ -561,10 +574,43 @@ html[data-theme="light"] .ws-seg-4 button.on {
     top: 0;
     left: 0;
     bottom: 0;
-    width: min(280px, 84vw);
+    width: min(296px, 86vw);
     z-index: 55;
     box-shadow: var(--shadow-lg);
     padding-top: env(safe-area-inset-top);
-    padding-bottom: env(safe-area-inset-bottom);
+    overscroll-behavior: contain;
+  }
+  .ws-mobile-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    font-size: 13px;
+  }
+  .ws-mobile-close {
+    padding: 3px 9px;
+    font-size: 11.5px;
+  }
+  .ws-mobile-foot {
+    display: block;
+    position: sticky;
+    bottom: 0;
+    z-index: 4;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+  .ws-mobile-apply {
+    width: 100%;
+    min-height: 36px;
+  }
+  .ws-preset-del {
+    padding: 5px 9px;
+    font-size: 11px;
   }
 }

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-li
 import { useRef } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { useDialogFocus } from "./useDialogFocus"
+import { useAppShortcuts } from "./useAppShortcuts"
 import { useHistoryReplay } from "./useHistoryReplay"
 import { useAiWorkbench } from "./useAiWorkbench"
 import { useWatchlistState } from "./useWatchlistState"
@@ -64,6 +65,12 @@ describe("useDialogFocus", () => {
     expect(document.activeElement).toBe(topBtn1)
 
     // 焦点在顶层按钮1时按 Shift+Tab 应回到顶层按钮2
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true })
+    expect(document.activeElement).toBe(topBtn2)
+
+    // 焦点在弹窗容器本身时按 Shift+Tab 也应留在弹窗末尾按钮，不得逃逸到背景
+    const secondDialog = screen.getByTestId("second-dialog")
+    secondDialog.focus()
     fireEvent.keyDown(document, { key: "Tab", shiftKey: true })
     expect(document.activeElement).toBe(topBtn2)
 
@@ -300,5 +307,121 @@ describe("useAiWorkbench", () => {
       await Promise.resolve()
     })
     expect(result.current.analyzeResult?.analysis).toBe("历史归档结论")
+  })
+
+  it("preserves streamed partial text when user clicks stop during streaming", async () => {
+    vi.spyOn(api, "analyzeStockStream").mockImplementation((_req, opts) => {
+      opts?.onDelta?.("## 短线结论\n量价齐升，蓄势充分。\n<!--GP_SCORE:{\"score\":85")
+      return new Promise(() => {
+        // stay pending until cancelled
+      })
+    })
+
+    const pageRef = { current: "lxsz" as const }
+    const boardRef = { current: "lxsz" as BoardKind }
+    const unmountedRef = { current: false }
+    const activeSnapshot = makeSnap("2026-12-28", "600519")
+
+    const { result } = renderHook(() =>
+      useAiWorkbench({
+        board: "lxsz",
+        snapshotBoard: "lxsz",
+        activeSnapshot,
+        filtered: activeSnapshot.rows,
+        hasDeepseekKey: true,
+        drawerWatch: null,
+        pageRef,
+        boardRef,
+        unmountedRef,
+        showBanner: vi.fn(),
+        safeLog: vi.fn(),
+        onCloseMenu: vi.fn(),
+        onOpenDeepseekSettingsFor: vi.fn(),
+      }),
+    )
+
+    act(() => {
+      void result.current.handleAnalyze(activeSnapshot.rows[0], "lxsz")
+    })
+    act(() => {
+      result.current.handleCancelAnalyze()
+    })
+
+    expect(result.current.analyzeLoading).toBe(false)
+    expect(result.current.analyzeError).toBeNull()
+    expect(result.current.analyzeResult?.scoreLabel).toBe("已手动停止（部分结果）")
+    expect(result.current.analyzeResult?.analysis).toContain("量价齐升，蓄势充分。")
+    expect(result.current.analyzeResult?.analysis).not.toContain("GP_SCORE")
+  })
+})
+
+describe("useAppShortcuts UX guards", () => {
+  it("ignores IME composing events, starts ArrowUp at index 0, and allows stepping when StockDrawer overlay is open", () => {
+    const onSelectCode = vi.fn()
+    const onCloseSettings = vi.fn()
+    const onRefresh = vi.fn()
+    const keywordRef = { current: null }
+
+    const drawer = document.createElement("aside")
+    drawer.setAttribute("aria-modal", "true")
+    drawer.setAttribute("data-stock-drawer", "true")
+    document.body.appendChild(drawer)
+
+    try {
+      renderHook(() =>
+        useAppShortcuts({
+          page: "lxsz",
+          viewMode: "list",
+          menuOpen: false,
+          watchEditorOpen: false,
+          watchSaving: false,
+          moreFiltersOpen: false,
+          sectorHeatOpen: false,
+          aiHistoryOpen: false,
+          settingsOpen: false,
+          settingsSaving: false,
+          pickOpen: false,
+          analyzeOpen: false,
+          sidebarOpen: false,
+          selectedCode: null,
+          watchSelectedCode: null,
+          filtered: [],
+          orderedCodes: ["600519", "000001", "300750"],
+          keywordRef,
+          onCloseMenu: vi.fn(),
+          onCloseWatchEditor: vi.fn(),
+          onCloseSectorHeat: vi.fn(),
+          onCloseAiHistory: vi.fn(),
+          onCloseMoreFilters: vi.fn(),
+          onCloseSettings,
+          onClosePick: vi.fn(),
+          onCloseAnalyze: vi.fn(),
+          onClearSelection: vi.fn(),
+          onCloseSidebar: vi.fn(),
+          onToggleSidebar: vi.fn(),
+          onSelectCode,
+          onChangeViewMode: vi.fn(),
+          onRefresh,
+          onToggleTheme: vi.fn(),
+          onOpenSettings: vi.fn(),
+        }),
+      )
+
+      // IME 组词中按 ArrowDown / r 绝不触发
+      const imeEvent = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })
+      Object.defineProperty(imeEvent, "isComposing", { value: true })
+      window.dispatchEvent(imeEvent)
+      expect(onSelectCode).not.toHaveBeenCalled()
+
+      // 无选中时按 ArrowUp 也应从首只起步，不跳到队尾
+      fireEvent.keyDown(window, { key: "ArrowUp" })
+      expect(onSelectCode).toHaveBeenCalledWith("600519")
+
+      // 浮层详情抽屉打开时屏蔽单键刷新 r，但允许方向键切股
+      fireEvent.keyDown(window, { key: "r" })
+      expect(onRefresh).not.toHaveBeenCalled()
+    } finally {
+      drawer.remove()
+    }
   })
 })

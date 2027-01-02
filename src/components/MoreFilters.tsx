@@ -14,32 +14,140 @@ type Props = {
   onClose: () => void
   filters: FilterState
   rule: HighlightRule
+  matchCount?: number
+  totalCount?: number
   onChange: (patch: Partial<FilterState>) => void
   onRuleChange: (patch: Partial<HighlightRule>) => void
 }
 
-function numInput(
-  value: number | null,
-  onValue: (v: number | null) => void,
-  extra: { step?: string; min?: string; placeholder?: string; label?: string } = {},
-) {
+function fmtNum(v: number | null): string {
+  return v == null ? "" : String(v)
+}
+
+function syncDraft(prev: string, target: number | null): string {
+  if (target == null) {
+    const parsed = toNullableNumber(prev)
+    // 保留用户正在输入的 "-" / "." 过渡字符，只有外部主动清空已生效数值时才清草稿
+    if (parsed !== null) return ""
+    return prev
+  }
+  const parsed = toNullableNumber(prev)
+  if (parsed !== null && parsed === target) return prev
+  return String(target)
+}
+
+function RangePair({
+  minVal,
+  maxVal,
+  minPlaceholder = "最小",
+  maxPlaceholder = "最大",
+  minLabel,
+  maxLabel,
+  invalidText = "最小值不能大于最大值（暂未生效）",
+  onCommit,
+  onClearExternal,
+}: {
+  minVal: number | null
+  maxVal: number | null
+  minPlaceholder?: string
+  maxPlaceholder?: string
+  minLabel: string
+  maxLabel: string
+  invalidText?: string
+  onCommit: (min: number | null, max: number | null) => void
+  onClearExternal?: () => void
+}) {
+  const [minText, setMinText] = useState(() => fmtNum(minVal))
+  const [maxText, setMaxText] = useState(() => fmtNum(maxVal))
+
+  useEffect(() => {
+    setMinText((prev) => syncDraft(prev, minVal))
+  }, [minVal])
+
+  useEffect(() => {
+    setMaxText((prev) => syncDraft(prev, maxVal))
+  }, [maxVal])
+
+  const parsedMin = toNullableNumber(minText)
+  const parsedMax = toNullableNumber(maxText)
+  const inverted = parsedMin != null && parsedMax != null && parsedMin > parsedMax
+
+  function handleMinChange(raw: string) {
+    setMinText(raw)
+    const nextMin = toNullableNumber(raw)
+    if (raw.trim() !== "" && nextMin === null) return
+    if (nextMin !== null && parsedMax !== null && nextMin > parsedMax) return
+    if (nextMin !== null) onClearExternal?.()
+    onCommit(nextMin, parsedMax)
+  }
+
+  function handleMaxChange(raw: string) {
+    setMaxText(raw)
+    const nextMax = toNullableNumber(raw)
+    if (raw.trim() !== "" && nextMax === null) return
+    if (parsedMin !== null && nextMax !== null && parsedMin > nextMax) return
+    if (nextMax !== null) onClearExternal?.()
+    onCommit(parsedMin, nextMax)
+  }
+
+  function handleSwap() {
+    if (parsedMin == null || parsedMax == null) return
+    setMinText(String(parsedMax))
+    setMaxText(String(parsedMin))
+    onClearExternal?.()
+    onCommit(parsedMax, parsedMin)
+  }
+
   return (
-    <input
-      type="number"
-      step={extra.step ?? "0.1"}
-      min={extra.min}
-      placeholder={extra.placeholder}
-      aria-label={extra.label}
-      value={value ?? ""}
-      onChange={(e) => onValue(toNullableNumber(e.target.value))}
-    />
+    <>
+      <div className="filter-range">
+        <input
+          type="text"
+          inputMode="decimal"
+          placeholder={minPlaceholder}
+          aria-label={minLabel}
+          aria-invalid={inverted || undefined}
+          value={minText}
+          onChange={(e) => handleMinChange(e.target.value)}
+        />
+        <span>～</span>
+        <input
+          type="text"
+          inputMode="decimal"
+          placeholder={maxPlaceholder}
+          aria-label={maxLabel}
+          aria-invalid={inverted || undefined}
+          value={maxText}
+          onChange={(e) => handleMaxChange(e.target.value)}
+        />
+      </div>
+      {inverted ? (
+        <div className="range-error-row" role="status">
+          <small className="up">{invalidText}</small>
+          <button type="button" className="range-swap-btn" onClick={handleSwap}>
+            互换
+          </button>
+        </div>
+      ) : null}
+    </>
   )
 }
 
-export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChange }: Props) {
+export function MoreFilters({
+  open,
+  onClose,
+  filters,
+  rule,
+  matchCount,
+  totalCount,
+  onChange,
+  onRuleChange,
+}: Props) {
   const activeCount = countMoreFilters(filters)
   const panelRef = useRef<HTMLDivElement>(null)
+  const backdropDownRef = useRef(false)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
+  const [dailyDaysText, setDailyDaysText] = useState(() => fmtNum(filters.dailyPctDays))
   const [ruleDraft, setRuleDraft] = useState({
     retailMax: String(rule.retailMax),
     todayTurnoverMax: String(rule.todayTurnoverMax),
@@ -47,6 +155,10 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
   })
 
   useDialogFocus(open, panelRef, closeBtnRef)
+
+  useEffect(() => {
+    setDailyDaysText((prev) => syncDraft(prev, filters.dailyPctDays))
+  }, [filters.dailyPctDays])
 
   useEffect(() => {
     if (!open) return
@@ -82,6 +194,7 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
   }
 
   function resetMoreFilters() {
+    setDailyDaysText("")
     onChange({
       pctRange: "all",
       turnoverRange: "all",
@@ -107,11 +220,20 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
 
   if (!open) return null
 
+  const doneLabel =
+    matchCount != null && totalCount != null
+      ? `查看 ${matchCount} / ${totalCount} 只结果`
+      : "完成"
+
   return (
     <div
       className="modal-backdrop"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        backdropDownRef.current = e.target === e.currentTarget
+      }}
+      onClick={(e) => {
+        if (backdropDownRef.current && e.target === e.currentTarget) onClose()
+        backdropDownRef.current = false
       }}
       role="presentation"
     >
@@ -154,65 +276,69 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
             </div>
             <div className="filter-item">
               <label>累计涨跌幅（%）</label>
-              <div className="filter-range">
-                {numInput(filters.pctTotalMin, (v) => onChange({ pctTotalMin: v }), { placeholder: "最小", label: "累计涨跌幅最小" })}
-                <span>～</span>
-                {numInput(filters.pctTotalMax, (v) => onChange({ pctTotalMax: v }), { placeholder: "最大", label: "累计涨跌幅最大" })}
-              </div>
-              {filters.pctTotalMin != null && filters.pctTotalMax != null && filters.pctTotalMin > filters.pctTotalMax ? (
-                <small className="up" role="status">最小值不能大于最大值</small>
-              ) : null}
+              <RangePair
+                minVal={filters.pctTotalMin}
+                maxVal={filters.pctTotalMax}
+                minLabel="累计涨跌幅最小"
+                maxLabel="累计涨跌幅最大"
+                onCommit={(min, max) => onChange({ pctTotalMin: min, pctTotalMax: max })}
+              />
             </div>
             <div className="filter-item">
               <label>今日涨跌幅（%）</label>
-              <div className="filter-range">
-                {numInput(filters.todayPctMin, (v) => onChange({ todayPctMin: v }), { placeholder: "最小", label: "今日涨跌幅最小" })}
-                <span>～</span>
-                {numInput(filters.todayPctMax, (v) => onChange({ todayPctMax: v }), { placeholder: "最大", label: "今日涨跌幅最大" })}
-              </div>
-              {filters.todayPctMin != null && filters.todayPctMax != null && filters.todayPctMin > filters.todayPctMax ? (
-                <small className="up" role="status">最小值不能大于最大值</small>
-              ) : null}
+              <RangePair
+                minVal={filters.todayPctMin}
+                maxVal={filters.todayPctMax}
+                minLabel="今日涨跌幅最小"
+                maxLabel="今日涨跌幅最大"
+                onCommit={(min, max) => onChange({ todayPctMin: min, todayPctMax: max })}
+              />
             </div>
             <div className="filter-item filter-item-wide">
               <label>连续每日涨幅（近 N 天每天均落在区间内）</label>
               <div className="daily-pct-modal-row">
                 <div className="filter-range daily-pct-days-box">
                   <span>连续</span>
-                  {numInput(
-                    filters.dailyPctDays,
-                    (v) =>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="天数"
+                    aria-label="连续每日涨幅天数"
+                    value={dailyDaysText}
+                    onChange={(e) => {
+                      const raw = e.target.value
+                      setDailyDaysText(raw)
+                      const v = toNullableNumber(raw)
+                      if (raw.trim() !== "" && v === null) return
                       onChange({
                         dailyPctDays:
                           v == null ? null : Math.max(1, Math.min(DAILY_PCT_MAX_DAYS, Math.trunc(v))),
-                      }),
-                    { step: "1", min: "1", placeholder: "天数", label: "连续每日涨幅天数" },
-                  )}
+                      })
+                    }}
+                  />
                   <span>天</span>
                 </div>
-                <div className="filter-range" style={{ flex: 1 }}>
-                  {numInput(
-                    filters.dailyPctMin,
-                    (v) =>
+                <div style={{ flex: 1, minWidth: 180 }}>
+                  <RangePair
+                    minVal={filters.dailyPctMin}
+                    maxVal={filters.dailyPctMax}
+                    minPlaceholder="每日最小%"
+                    maxPlaceholder="每日最大%"
+                    minLabel="连续每日涨幅最小"
+                    maxLabel="连续每日涨幅最大"
+                    invalidText="每日最小涨幅不能大于最大涨幅（暂未生效）"
+                    onCommit={(min, max) =>
                       onChange(
-                        v == null
-                          ? { dailyPctMin: null }
-                          : { dailyPctDays: filters.dailyPctDays ?? 3, dailyPctMin: v },
-                      ),
-                    { placeholder: "每日最小%", label: "连续每日涨幅最小" },
-                  )}
-                  <span>～</span>
-                  {numInput(
-                    filters.dailyPctMax,
-                    (v) =>
-                      onChange(
-                        v == null
-                          ? { dailyPctMax: null }
-                          : { dailyPctDays: filters.dailyPctDays ?? 3, dailyPctMax: v },
-                      ),
-                    { placeholder: "每日最大%", label: "连续每日涨幅最大" },
-                  )}
-                  <span>%</span>
+                        min == null && max == null
+                          ? { dailyPctDays: null, dailyPctMin: null, dailyPctMax: null }
+                          : {
+                              dailyPctDays: filters.dailyPctDays ?? 3,
+                              dailyPctMin: min,
+                              dailyPctMax: max,
+                            },
+                      )
+                    }
+                  />
                 </div>
               </div>
               <div className="daily-pct-modal-chips">
@@ -240,13 +366,22 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
                 })}
               </div>
               <small className="muted">含边界 · 最多近 {DAILY_PCT_MAX_DAYS} 个连续交易日 · 停牌缺日不计入连续</small>
-              {filters.dailyPctMin != null && filters.dailyPctMax != null && filters.dailyPctMin > filters.dailyPctMax ? (
-                <small className="up" role="status">每日最小涨幅不能大于最大涨幅</small>
-              ) : null}
             </div>
             <div className="filter-item">
-              <label>股价区间</label>
-              <select aria-label="股价区间" value={filters.priceRange} onChange={(e) => onChange({ priceRange: e.target.value })}>
+              <label htmlFor="more-price-range">股价区间</label>
+              <select
+                id="more-price-range"
+                aria-label="股价区间"
+                value={filters.priceRange}
+                onChange={(e) => {
+                  const val = e.target.value
+                  onChange(
+                    val === "all"
+                      ? { priceRange: val }
+                      : { priceRange: val, priceMin: null, priceMax: null },
+                  )
+                }}
+              >
                 <option value="all">全部股价</option>
                 <option value="0-10">10 元以下</option>
                 <option value="10-20">10 – 20 元</option>
@@ -257,14 +392,22 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
             </div>
             <div className="filter-item">
               <label>自定义股价（元）</label>
-              <div className="filter-range">
-                {numInput(filters.priceMin, (v) => onChange({ priceMin: v }), { step: "0.01", min: "0", placeholder: "最低价", label: "自定义最低股价" })}
-                <span>～</span>
-                {numInput(filters.priceMax, (v) => onChange({ priceMax: v }), { step: "0.01", min: "0", placeholder: "最高价", label: "自定义最高股价" })}
-              </div>
-              {filters.priceMin != null && filters.priceMax != null && filters.priceMin > filters.priceMax ? (
-                <small className="up" role="status">最低价不能高于最高价</small>
-              ) : null}
+              <RangePair
+                minVal={filters.priceMin}
+                maxVal={filters.priceMax}
+                minPlaceholder="最低价"
+                maxPlaceholder="最高价"
+                minLabel="自定义最低股价"
+                maxLabel="自定义最高股价"
+                invalidText="最低价不能高于最高价（暂未生效）"
+                onCommit={(min, max) =>
+                  onChange(
+                    min != null || max != null
+                      ? { priceRange: "all", priceMin: min, priceMax: max }
+                      : { priceMin: min, priceMax: max },
+                  )
+                }
+              />
             </div>
           </section>
 
@@ -289,35 +432,43 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
             </div>
             <div className="filter-item">
               <label>量比区间（倍）</label>
-              <div className="filter-range" role="group" aria-label="量比区间">
-                {numInput(filters.volumeRatioMin, (v) => onChange({ volumeRatioMin: v }), {
-                  step: "0.01", min: "0", placeholder: "最小量比", label: "最小量比",
-                })}
-                <span>～</span>
-                {numInput(filters.volumeRatioMax, (v) => onChange({ volumeRatioMax: v }), {
-                  step: "0.01", min: "0", placeholder: "最大量比", label: "最大量比",
-                })}
-              </div>
+              <RangePair
+                minVal={filters.volumeRatioMin}
+                maxVal={filters.volumeRatioMax}
+                minPlaceholder="最小量比"
+                maxPlaceholder="最大量比"
+                minLabel="最小量比"
+                maxLabel="最大量比"
+                invalidText="最小量比不能大于最大量比（暂未生效）"
+                onCommit={(min, max) => onChange({ volumeRatioMin: min, volumeRatioMax: max })}
+              />
               <small className="muted">含边界 · 留空不限 · 筛选时排除缺失值</small>
-              {filters.volumeRatioMin != null && filters.volumeRatioMax != null &&
-                filters.volumeRatioMin > filters.volumeRatioMax ? (
-                  <small className="up" role="status">最小量比不能大于最大量比</small>
-                ) : null}
             </div>
             <div className="filter-item">
               <label>累计换手率（%）</label>
-              <div className="filter-range">
-                {numInput(filters.turnTotalMin, (v) => onChange({ turnTotalMin: v }), { placeholder: "最小", label: "累计换手率最小" })}
-                <span>～</span>
-                {numInput(filters.turnTotalMax, (v) => onChange({ turnTotalMax: v }), { placeholder: "最大", label: "累计换手率最大" })}
-              </div>
-              {filters.turnTotalMin != null && filters.turnTotalMax != null && filters.turnTotalMin > filters.turnTotalMax ? (
-                <small className="up" role="status">最小值不能大于最大值</small>
-              ) : null}
+              <RangePair
+                minVal={filters.turnTotalMin}
+                maxVal={filters.turnTotalMax}
+                minLabel="累计换手率最小"
+                maxLabel="累计换手率最大"
+                onCommit={(min, max) => onChange({ turnTotalMin: min, turnTotalMax: max })}
+              />
             </div>
             <div className="filter-item">
-              <label>散户指数</label>
-              <select aria-label="散户指数" value={filters.retailRange} onChange={(e) => onChange({ retailRange: e.target.value })}>
+              <label htmlFor="more-retail-range">散户指数</label>
+              <select
+                id="more-retail-range"
+                aria-label="散户指数"
+                value={filters.retailRange}
+                onChange={(e) => {
+                  const val = e.target.value
+                  onChange(
+                    val === "all"
+                      ? { retailRange: val }
+                      : { retailRange: val, retailMin: null, retailMax: null },
+                  )
+                }}
+              >
                 <option value="all">全部散户指数</option>
                 <option value="out">净流出（&lt; 0%）</option>
                 <option value="-5-0">-5% ~ 0%</option>
@@ -329,14 +480,19 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
             </div>
             <div className="filter-item">
               <label>自定义散户指数（%）</label>
-              <div className="filter-range">
-                {numInput(filters.retailMin, (v) => onChange({ retailMin: v }), { placeholder: "最小", label: "自定义散户指数最小" })}
-                <span>～</span>
-                {numInput(filters.retailMax, (v) => onChange({ retailMax: v }), { placeholder: "最大", label: "自定义散户指数最大" })}
-              </div>
-              {filters.retailMin != null && filters.retailMax != null && filters.retailMin > filters.retailMax ? (
-                <small className="up" role="status">最小值不能大于最大值</small>
-              ) : null}
+              <RangePair
+                minVal={filters.retailMin}
+                maxVal={filters.retailMax}
+                minLabel="自定义散户指数最小"
+                maxLabel="自定义散户指数最大"
+                onCommit={(min, max) =>
+                  onChange(
+                    min != null || max != null
+                      ? { retailRange: "all", retailMin: min, retailMax: max }
+                      : { retailMin: min, retailMax: max },
+                  )
+                }
+              />
             </div>
           </section>
 
@@ -360,12 +516,13 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
             </div>
             <div className="rule-inputs-row">
               <div className="filter-item">
-                <label>散户指数上限</label>
+                <label htmlFor="rule-retail-max">散户指数上限</label>
                 <div className="filter-range">
                   <span>&lt;</span>
                   <input
-                    type="number"
-                    step="0.1"
+                    id="rule-retail-max"
+                    type="text"
+                    inputMode="decimal"
                     aria-label="散户指数上限"
                     value={ruleDraft.retailMax}
                     onChange={(e) => updateRuleField("retailMax", e.target.value)}
@@ -375,12 +532,13 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
                 </div>
               </div>
               <div className="filter-item">
-                <label>当日换手率上限</label>
+                <label htmlFor="rule-turnover-max">当日换手率上限</label>
                 <div className="filter-range">
                   <span>&lt;</span>
                   <input
-                    type="number"
-                    step="0.1"
+                    id="rule-turnover-max"
+                    type="text"
+                    inputMode="decimal"
                     aria-label="当日换手率上限"
                     value={ruleDraft.todayTurnoverMax}
                     onChange={(e) => updateRuleField("todayTurnoverMax", e.target.value)}
@@ -390,12 +548,13 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
                 </div>
               </div>
               <div className="filter-item">
-                <label>平均日涨幅下限</label>
+                <label htmlFor="rule-avgpct-min">平均日涨幅下限</label>
                 <div className="filter-range">
                   <span>&gt;</span>
                   <input
-                    type="number"
-                    step="0.1"
+                    id="rule-avgpct-min"
+                    type="text"
+                    inputMode="decimal"
                     aria-label="平均日涨幅下限"
                     value={ruleDraft.avgPctMin}
                     onChange={(e) => updateRuleField("avgPctMin", e.target.value)}
@@ -428,7 +587,7 @@ export function MoreFilters({ open, onClose, filters, rule, onChange, onRuleChan
               style={{ fontSize: 13, padding: "6px 20px" }}
               onClick={onClose}
             >
-              完成
+              {doneLabel}
             </button>
           </div>
         </footer>

@@ -108,7 +108,8 @@ html.is-mobile table.list td {
 
 .update-banner {
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
 .update-banner-actions {
   display: flex;
@@ -217,11 +218,12 @@ html.is-mobile table.list td {
 }
 .field-inline {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
 }
 .field-inline input {
-  flex: 1;
+  flex: 1 1 160px;
   min-width: 0;
 }
 
@@ -300,13 +302,27 @@ html.is-mobile table.list td {
 }
 .log-actions .path {
   flex: 1;
-  min-width: 0;
+  min-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11px;
   font-family: var(--font-mono);
   color: var(--muted);
+}
+.log-filter-input {
+  height: 26px;
+  width: 136px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11.5px;
+  outline: none;
+}
+.log-filter-input:focus {
+  border-color: var(--accent);
 }
 .log-scroll {
   max-height: 180px;
@@ -340,9 +356,10 @@ html.is-mobile table.list td {
   content-visibility: auto;
   contain-intrinsic-size: auto 22px;
 }
-.log-line .t { color: var(--muted); font-size: 11px; }
-.log-line .lv { width: 42px; text-transform: uppercase; font-weight: 650; }
-.log-line .src { color: var(--muted); width: 64px; }
+.log-line .t { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+.log-line .lv { width: 42px; text-transform: uppercase; font-weight: 650; flex-shrink: 0; }
+.log-line .src { color: var(--muted); width: 64px; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-line .msg { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .log-line.lv-error { color: var(--up); }
 .log-line.lv-warn { color: var(--gold); }
 .empty-inline { color: var(--muted); padding: 8px 0; font-size: 12px; }
@@ -356,9 +373,16 @@ html.is-mobile .modal-backdrop {
 }
 html.is-mobile .field input,
 html.is-mobile .field select,
-html.is-mobile .prompt-box {
+html.is-mobile .prompt-box,
+html.is-mobile .filters input,
+html.is-mobile .filters select,
+html.is-mobile .ai-history-search,
+html.is-mobile .sector-heat-search {
   font-size: 16px;
   min-height: 42px;
+}
+html.is-mobile .log-panel:not(.open) {
+  display: none;
 }
 html.is-mobile .log-panel {
   padding-bottom: env(safe-area-inset-bottom);

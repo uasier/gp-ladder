@@ -91,4 +91,28 @@ describe("analyzeStockChips", () => {
   it("returns null when fewer than 10 bars are provided", () => {
     expect(analyzeStockChips(makeBars([{ close: 10 }, { close: 10.2 }]))).toBeNull()
   })
+
+  it("aligns S1 overhead (-12%/-15%) and retail (<= +5%) rule checks with strategies.ts", () => {
+    const specs: Array<{ close: number; turn: number; vol: number; spread?: number }> = []
+    // 55 天在 10.0 筑底，中间有一日长上影冲高至 12.1（距现价约 -11.4%，落在 -12%~-10% 新窗口），随后缩量稳步抬升
+    for (let i = 0; i < 55; i += 1) {
+      specs.push({
+        close: 10.0 + Math.sin(i * 0.4) * 0.12,
+        turn: 1.8,
+        vol: 7000,
+        spread: i === 20 ? 0.19 : 0.01,
+      })
+    }
+    const ramp = [10.1, 10.18, 10.25, 10.22, 10.35, 10.42, 10.5, 10.58, 10.65, 10.72]
+    for (let i = 0; i < ramp.length; i += 1) {
+      const up = i === 0 || ramp[i] >= ramp[i - 1]
+      specs.push({ close: ramp[i], turn: up ? 2.5 : 1.1, vol: up ? 12000 : 4800 })
+    }
+    const analysis = analyzeStockChips(makeBars(specs), { 散户指数: "+2.40%" })
+    expect(analysis).not.toBeNull()
+    expect(analysis!.fromHigh120Pct).toBeLessThan(-10)
+    expect(analysis!.fromHigh120Pct).toBeGreaterThanOrEqual(-12)
+    expect(analysis!.checks.find((c) => c.id === "overhead")?.passed).toBe(true)
+    expect(analysis!.checks.find((c) => c.id === "trendVol")?.passed).toBe(true)
+  })
 })

@@ -95,12 +95,37 @@
 .stock-pick-identity {
   min-width: 0;
 }
+.stock-pick-identity-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.stock-pick-identity-btn:hover h3,
+.stock-pick-identity-btn:focus-visible h3 {
+  color: var(--accent-light, var(--accent));
+}
+.stock-pick-inspect-cue {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--muted);
+  margin-left: 2px;
+}
+.stock-pick-identity-btn:hover .stock-pick-inspect-cue {
+  color: var(--accent-light, var(--accent));
+}
 .stock-pick-identity h3 {
   margin: 0 0 4px;
   font-size: 15px;
   overflow-wrap: anywhere;
+  transition: color var(--transition-fast);
 }
-.stock-pick-identity > span {
+.stock-pick-identity span {
   color: var(--muted);
   font: 11px var(--font-mono);
 }

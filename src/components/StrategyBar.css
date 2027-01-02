@@ -9,7 +9,50 @@
 }
 
 /* 单行横滑策略条，彻底避免窄屏/移动端多行折行挤占视口 */
+.strategy-rail-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.strategy-rail-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 3;
+  width: 24px;
+  height: 27px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-sm);
+}
+
+.strategy-rail-arrow:hover {
+  border-color: var(--accent);
+  color: var(--accent-light);
+}
+
+.strategy-rail-arrow.is-left {
+  left: 0;
+  box-shadow: 6px 0 12px var(--surface);
+}
+
+.strategy-rail-arrow.is-right {
+  right: 0;
+  box-shadow: -6px 0 12px var(--surface);
+}
+
 .strategy-rail {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -297,7 +340,8 @@
   .strategy-group-label,
   .strategy-tab-idx,
   .strategy-tab-name,
-  .strategy-summary-tagline {
+  .strategy-summary-tagline,
+  .strategy-rail-arrow {
     display: none;
   }
   .strategy-tab-short {

@@ -75,6 +75,34 @@ function BlockView({ block }: { block: AnalysisBlock }) {
       </div>
     )
   }
+  if (block.type === "table") {
+    return (
+      <div className="an-table-wrap">
+        <table className="an-table">
+          <thead>
+            <tr>
+              {block.headers.map((cell, i) => (
+                <th key={i}>
+                  <Inline spans={cell} />
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {block.rows.map((row, rIdx) => (
+              <tr key={rIdx}>
+                {row.map((cell, cIdx) => (
+                  <td key={cIdx}>
+                    <Inline spans={cell} />
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
+  }
   return (
     <section className="an-risk">
       <div className="an-kicker">短线风险</div>
@@ -89,9 +117,16 @@ function BlockView({ block }: { block: AnalysisBlock }) {
   )
 }
 
-export const AnalysisArticle = memo(function AnalysisArticle({ text }: { text: string }) {
+export const AnalysisArticle = memo(function AnalysisArticle({
+  text,
+  streaming = false,
+}: {
+  text: string
+  streaming?: boolean
+}) {
   const blocks = useMemo(() => parseAnalysis(text), [text])
   if (blocks.length === 0) {
+    if (streaming) return null
     return <p className="an-p">没有返回分析内容</p>
   }
   return (

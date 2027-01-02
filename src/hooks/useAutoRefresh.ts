@@ -48,39 +48,60 @@ export function useAutoRefresh({
       setAutoRefreshDueAt(null)
       return
     }
+    const renewDue = () => {
+      const next = Date.now() + autoRefreshSec * 1000
+      autoRefreshDueAtRef.current = next
+      setAutoRefreshDueAt(next)
+    }
     const syncTrading = () => {
       const next = isAsharesTradingTime()
       setTradingNow((prev) => (prev === next ? prev : next))
       return next
     }
     syncTrading()
-    const nextDue = Date.now() + autoRefreshSec * 1000
-    autoRefreshDueAtRef.current = nextDue
-    setAutoRefreshDueAt(nextDue)
-    let wasBusy = false
+    renewDue()
+    let wasPaused = false
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        // 切回前台时重计完整周期，避免切回瞬间突兀触发一次刷新
+        renewDue()
+      }
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility)
+    }
     const timer = window.setInterval(() => {
       const isTrading = syncTrading()
-      if (typeof document !== "undefined" && document.hidden) return
-      if (pageRef.current !== "watch" && historyDateRef.current != null) return
+      if (typeof document !== "undefined" && document.hidden) {
+        wasPaused = true
+        return
+      }
+      if (pageRef.current !== "watch" && historyDateRef.current != null) {
+        wasPaused = true
+        return
+      }
       const busy = refreshingRef.current || quoteRefreshingRef.current
       if (busy) {
-        wasBusy = true
+        wasPaused = true
+        if (autoRefreshDueAtRef.current != null) {
+          autoRefreshDueAtRef.current = null
+          setAutoRefreshDueAt(null)
+        }
         return
       }
-      if (wasBusy) {
-        // 长耗时刷新结束后按完整周期重新计时，避免因 due 过期而 1 秒后立刻连环二次刷新。
-        wasBusy = false
-        const renewed = Date.now() + autoRefreshSec * 1000
-        autoRefreshDueAtRef.current = renewed
-        setAutoRefreshDueAt(renewed)
+      if (!autoRefreshAnytimeRef.current && !isTrading) {
+        wasPaused = true
         return
       }
-      if (!autoRefreshAnytimeRef.current && !isTrading) return
+      if (wasPaused) {
+        // 长耗时刷新、历史回溯或休市恢复后按完整周期重新计时，避免因 due 过期在 1 秒后立刻连环刷新。
+        wasPaused = false
+        renewDue()
+        return
+      }
       const due = autoRefreshDueAtRef.current
       if (due != null && Date.now() >= due) {
-        const renewed = Date.now() + autoRefreshSec * 1000
-        autoRefreshDueAtRef.current = renewed
-        setAutoRefreshDueAt(renewed)
+        renewDue()
         if (pageRef.current === "watch" && watchlistRef.current.length === 0) return
         void handleRefreshRef.current()
         if (
@@ -91,7 +112,12 @@ export function useAutoRefresh({
         }
       }
     }, 1000)
-    return () => window.clearInterval(timer)
+    return () => {
+      window.clearInterval(timer)
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility)
+      }
+    }
   }, [
     autoRefreshSec,
     handleRefreshRef,
@@ -112,9 +138,14 @@ export function useAutoRefresh({
     setAutoRefreshAnytime((prev) => {
       const next = !prev
       saveAutoRefreshAnytime(next)
+      if (next && autoRefreshSec > 0) {
+        const renewed = Date.now() + autoRefreshSec * 1000
+        autoRefreshDueAtRef.current = renewed
+        setAutoRefreshDueAt(renewed)
+      }
       return next
     })
-  }, [])
+  }, [autoRefreshSec])
 
   const autoRefreshState = useMemo(() => {
     if (autoRefreshSec === 0) {
@@ -125,6 +156,9 @@ export function useAutoRefresh({
     }
     if (!autoRefreshAnytime && !tradingNow) {
       return { badge: "休市暂停", dueAt: null, active: false, status: "非交易时段暂停" }
+    }
+    if (autoRefreshDueAt == null) {
+      return { badge: "同步中", dueAt: null, active: true, status: "等待本次刷新完成" }
     }
     return { badge: null, dueAt: autoRefreshDueAt, active: true, status: "自动刷新运行中" }
   }, [autoRefreshSec, autoRefreshAnytime, autoRefreshDueAt, historyDate, page, tradingNow])

@@ -13,6 +13,7 @@ type Props = {
   watchAlertCount?: number
   keyword?: string
   onKeywordChange?: (value: string) => void
+  onSearchEnter?: () => void
   keywordRef?: RefObject<HTMLInputElement | null>
   pickCandidateCount?: number
   pickLoading?: boolean
@@ -20,6 +21,7 @@ type Props = {
   onOpenSectorHeat?: () => void
   canHistory?: boolean
   historyDate?: string | null
+  historyLoading?: boolean
   onToggleHistory?: () => void
   aiHistoryCount?: number
   onOpenAiHistory?: () => void
@@ -49,6 +51,7 @@ export const Toolbar = memo(function Toolbar({
   watchAlertCount = 0,
   keyword = "",
   onKeywordChange,
+  onSearchEnter,
   keywordRef,
   pickCandidateCount = 0,
   pickLoading = false,
@@ -56,6 +59,7 @@ export const Toolbar = memo(function Toolbar({
   onOpenSectorHeat,
   canHistory = false,
   historyDate = null,
+  historyLoading = false,
   onToggleHistory,
   aiHistoryCount = 0,
   onOpenAiHistory,
@@ -153,6 +157,22 @@ export const Toolbar = memo(function Toolbar({
             placeholder="搜索简称 / 代码…"
             value={keyword}
             onChange={(e) => onKeywordChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
+              if (e.key === "Escape") {
+                e.preventDefault()
+                e.stopPropagation()
+                if (keyword) {
+                  onKeywordChange("")
+                } else {
+                  e.currentTarget.blur()
+                }
+              } else if (e.key === "Enter") {
+                e.preventDefault()
+                e.currentTarget.blur()
+                onSearchEnter?.()
+              }
+            }}
             autoComplete="off"
             spellCheck={false}
           />
@@ -217,15 +237,22 @@ export const Toolbar = memo(function Toolbar({
           <button
             type="button"
             className={`nav-tool-btn${historyDate ? " is-active" : ""}`}
+            disabled={historyLoading && !historyDate}
             onClick={onToggleHistory}
-            title={historyDate ? `正在回溯 ${historyDate}，点击退出` : "回溯本地历史交易日天梯"}
+            title={
+              historyLoading && !historyDate
+                ? "正在加载历史交易日…"
+                : historyDate
+                  ? `正在回溯 ${historyDate}，点击退出`
+                  : "回溯本地历史交易日天梯"
+            }
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
               <circle cx="12" cy="12" r="9" />
               <polyline points="12 7 12 12 15 14" />
             </svg>
             <span className="nav-tool-label-hide-md">
-              {historyDate ? historyDate.slice(5) : "回溯"}
+              {historyLoading && !historyDate ? "加载中" : historyDate ? historyDate.slice(5) : "回溯"}
             </span>
           </button>
         ) : null}

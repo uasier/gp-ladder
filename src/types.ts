@@ -203,11 +203,16 @@ export type SortKey =
   | "trendPct"
   | "pct"
   | "todayPct"
+  | "bodyPct"
   | "avgPct"
   | "avgTurnover"
+  | "todayTurnover"
+  | "volumeRatio"
   | "retail"
   | "price"
   | "close"
+
+export type SortDir = "desc" | "asc"
 
 export type FilterState = {
   keyword: string
@@ -288,6 +293,9 @@ export const ZT_FILTERS: FilterState = {
   dailyPctMin: null,
   dailyPctMax: null,
 }
+
+/** 彻底清空全部附加筛选条件（保留排除 ST），用于“清空筛选看全市场”而不误回落到默认精选过滤。 */
+export const CLEAR_FILTERS: FilterState = { ...ZT_FILTERS }
 
 export const STRATEGY_FILTERS: FilterState = {
   ...ZT_FILTERS,

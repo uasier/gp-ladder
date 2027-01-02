@@ -1,6 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react"
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { getAppLogPath, getAppLogs, isTauri, onAppLog, revealAppLog, writeAppLog } from "../api"
 import { useCopyFeedback } from "../hooks/useCopyFeedback"
+import { useIsMobile } from "../hooks/useIsMobile"
 import type { AppLogEntry } from "../types"
 
 type Props = {
@@ -20,21 +21,28 @@ function logSignature(entry: AppLogEntry): string {
 }
 
 export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
+  const isMobile = useIsMobile()
   const scroller = useRef<HTMLDivElement>(null)
   const stickToBottomRef = useRef(true)
+  const prevScrollHeightRef = useRef<number | null>(null)
+  const clearedAtRef = useRef(0)
   const seqRef = useRef(1)
   const [entries, setEntries] = useState<KeyedLogEntry[]>([])
   const [path, setPath] = useState<string | null>(null)
   const [onlyErrors, setOnlyErrors] = useState(false)
+  const [keyword, setKeyword] = useState("")
+  const [pinnedBottom, setPinnedBottom] = useState(true)
   const [renderLimit, setRenderLimit] = useState(LOG_RENDER_STEP)
-  const { copied, copy } = useCopyFeedback(1800)
+  const { copied, failed, copy } = useCopyFeedback(1800)
 
   const toKeyed = (rows: AppLogEntry[]): KeyedLogEntry[] =>
-    rows.map((row) => ({
-      ...row,
-      seqId: seqRef.current++,
-      timeText: formatTime(row.ts),
-    }))
+    rows
+      .filter((row) => row.ts >= clearedAtRef.current)
+      .map((row) => ({
+        ...row,
+        seqId: seqRef.current++,
+        timeText: formatTime(row.ts),
+      }))
 
   const last = entries[entries.length - 1]
   const errors = useMemo(
@@ -43,8 +51,15 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
   )
   const visibleEntries = useMemo(() => {
     if (!open) return []
-    return onlyErrors ? entries.filter((e) => e.level === "error" || e.level === "warn") : entries
-  }, [open, entries, onlyErrors])
+    const kw = keyword.trim().toLowerCase()
+    return entries.filter((e) => {
+      if (onlyErrors && e.level !== "error" && e.level !== "warn") return false
+      if (kw && !e.message.toLowerCase().includes(kw) && !e.source.toLowerCase().includes(kw)) {
+        return false
+      }
+      return true
+    })
+  }, [open, entries, onlyErrors, keyword])
 
   const renderedEntries = useMemo(() => {
     if (visibleEntries.length <= renderLimit) return visibleEntries
@@ -83,7 +98,6 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
   }, [open, path])
 
   useEffect(() => {
-    // 桌面端事件推送零轮询开销，挂载一次即可（展开/折叠不再反复拆建监听）；Web 端仅在展开面板时轮询。
     if (!shouldLoadLogs) return
 
     let cancelled = false
@@ -99,7 +113,9 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
       buf = []
       setEntries((cur) => {
         const tailSigs = new Set(cur.slice(-30).map(logSignature))
-        const fresh = add.filter((item) => !tailSigs.has(logSignature(item)))
+        const fresh = add.filter(
+          (item) => item.ts >= clearedAtRef.current && !tailSigs.has(logSignature(item)),
+        )
         if (fresh.length === 0) return cur
         const keyedFresh = fresh.map((row) => ({
           ...row,
@@ -123,10 +139,19 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
     }
   }, [shouldLoadLogs])
 
-  useEffect(() => {
+  // 加载更早日志时保持当前阅读位置，避免顶部插入后视口猛跳回首行。
+  useLayoutEffect(() => {
     const el = scroller.current
-    if (!open || !el || !stickToBottomRef.current) return
-    el.scrollTop = el.scrollHeight
+    if (!open || !el) return
+    if (prevScrollHeightRef.current != null) {
+      const delta = el.scrollHeight - prevScrollHeightRef.current
+      if (delta > 0) el.scrollTop += delta
+      prevScrollHeightRef.current = null
+      return
+    }
+    if (stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight
+    }
   }, [open, renderedEntries])
 
   function handleCopyLogs() {
@@ -135,6 +160,14 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
       .map((e) => `${e.timeText} [${e.level.toUpperCase()}] [${e.source}] ${e.message}`)
       .join("\n")
     void copy(text)
+  }
+
+  function scrollToBottom() {
+    const el = scroller.current
+    if (!el) return
+    stickToBottomRef.current = true
+    setPinnedBottom(true)
+    el.scrollTop = el.scrollHeight
   }
 
   return (
@@ -155,6 +188,17 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
             <span className="muted path" title={path ?? ""}>
               {path ?? "日志文件尚未就绪"}
             </span>
+            <input
+              type="search"
+              className="log-filter-input"
+              aria-label="筛选日志关键词"
+              placeholder="筛选日志…"
+              value={keyword}
+              onChange={(e) => {
+                setKeyword(e.target.value)
+                setRenderLimit(LOG_RENDER_STEP)
+              }}
+            />
             <button
               type="button"
               className={`btn${onlyErrors ? " primary" : ""}`}
@@ -172,41 +216,57 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
               disabled={visibleEntries.length === 0}
               onClick={handleCopyLogs}
             >
-              {copied ? "已复制" : "复制日志"}
+              {copied ? "已复制" : failed ? "复制失败" : "复制日志"}
             </button>
+            {tauriMode && !isMobile ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  revealAppLog()
+                    .then((p) => setPath(p))
+                    .catch((e) =>
+                      void writeAppLog("error", "ui", `打开日志文件失败: ${String(e)}`).catch(() => undefined),
+                    )
+                }}
+              >
+                打开日志
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn"
               onClick={() => {
-                revealAppLog()
-                  .then((p) => setPath(p))
-                  .catch((e) => void writeAppLog("error", "ui", `打开日志文件失败: ${String(e)}`).catch(() => undefined))
-              }}
-            >
-              打开日志
-            </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
+                clearedAtRef.current = Date.now() + 1
                 setEntries([])
                 setRenderLimit(LOG_RENDER_STEP)
               }}
             >
               清空显示
             </button>
+            {!pinnedBottom && renderedEntries.length > 0 ? (
+              <button type="button" className="btn" onClick={scrollToBottom}>
+                最新 ↓
+              </button>
+            ) : null}
           </div>
           <div
             className="log-scroll"
             ref={scroller}
             onScroll={(e) => {
               const el = e.currentTarget
-              stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 36
+              const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 36
+              stickToBottomRef.current = atBottom
+              setPinnedBottom(atBottom)
             }}
           >
             {renderedEntries.length === 0 ? (
               <div className="empty-inline">
-                {onlyErrors ? "当前暂无告警或错误日志。" : "程序启动后会在这里记录刷新 / 导出 / 界面操作。"}
+                {keyword.trim()
+                  ? `没有包含「${keyword.trim()}」的日志。`
+                  : onlyErrors
+                    ? "当前暂无告警或错误日志。"
+                    : "程序启动后会在这里记录刷新 / 导出 / 界面操作。"}
               </div>
             ) : (
               <>
@@ -214,7 +274,10 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
                   <button
                     type="button"
                     className="log-load-more"
-                    onClick={() => setRenderLimit((n) => n + LOG_RENDER_STEP)}
+                    onClick={() => {
+                      if (scroller.current) prevScrollHeightRef.current = scroller.current.scrollHeight
+                      setRenderLimit((n) => n + LOG_RENDER_STEP)
+                    }}
                   >
                     显示更早日志（还有 {hiddenCount} 条）
                   </button>

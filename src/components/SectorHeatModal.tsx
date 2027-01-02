@@ -38,6 +38,7 @@ export function SectorHeatModal({
   const [sortBy, setSortBy] = useState<SectorSortKey>("heat")
   const [search, setSearch] = useState("")
   const panelRef = useRef<HTMLDivElement>(null)
+  const backdropDownRef = useRef(false)
   const unit = board === "lxsz" ? "天" : "板"
 
   useDialogFocus(open, panelRef)
@@ -68,7 +69,11 @@ export function SectorHeatModal({
     <div
       className="modal-backdrop"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        backdropDownRef.current = e.target === e.currentTarget
+      }}
+      onClick={(e) => {
+        if (backdropDownRef.current && e.target === e.currentTarget) onClose()
+        backdropDownRef.current = false
       }}
       role="presentation"
     >
@@ -119,7 +124,14 @@ export function SectorHeatModal({
 
         <div className="sector-heat-body">
           {filtered.length === 0 ? (
-            <div className="empty-inline">暂无匹配的行业板块数据</div>
+            <div className="empty-inline sector-heat-empty">
+              <span>暂无匹配的行业板块数据</span>
+              {search.trim() ? (
+                <button type="button" className="btn" onClick={() => setSearch("")}>
+                  清空搜索
+                </button>
+              ) : null}
+            </div>
           ) : (
             <table className="sector-heat-table">
               <thead>
@@ -193,6 +205,9 @@ export function SectorHeatModal({
                             type="button"
                             className="sector-leader-btn"
                             title={`查看龙头 ${row.leaderName} ${row.leaderCode} 详情`}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") e.stopPropagation()
+                            }}
                             onClick={(e) => {
                               e.stopPropagation()
                               if (onSelectStock && row.leaderCode) {

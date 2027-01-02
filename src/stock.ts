@@ -1,4 +1,4 @@
-import { DEFAULT_FILTERS, type FilterState, type HighlightRule, type SortKey, type StockRow } from "./types"
+import { DEFAULT_FILTERS, type FilterState, type HighlightRule, type SortDir, type SortKey, type StockRow } from "./types"
 
 type NumericRange = { min: number | null; max: number | null }
 type RetailRange = { min: number | null; max: number | null; minExclusive?: boolean; maxExclusive?: boolean }
@@ -657,41 +657,63 @@ export function hasActiveFilters(
   )
 }
 
-function compareNullableDesc(a: number | null, b: number | null): number {
+function compareNullable(a: number | null, b: number | null, dir: SortDir = "desc"): number {
   if (a === null && b === null) return 0
   if (a === null) return 1
   if (b === null) return -1
-  return b - a
+  return dir === "asc" ? a - b : b - a
 }
 
-const sorters: Record<SortKey, (a: StockRow, b: StockRow) => number> = {
-  days: (a, b) => getRowMetrics(b).days - getRowMetrics(a).days,
-  strategyScore: (a, b) => {
-    const pa = parseMetricNumber(a["筹码获利盘"])
-    const pb = parseMetricNumber(b["筹码获利盘"])
-    const cmp = compareNullableDesc(pa, pb)
-    if (cmp !== 0) return cmp
-    const ca = parseMetricNumber(a["筹码集中度"])
-    const cb = parseMetricNumber(b["筹码集中度"])
-    if (ca != null && cb != null && ca !== cb) return ca - cb
-    return compareNullableDesc(getRowMetrics(a).pctTotal, getRowMetrics(b).pctTotal)
-  },
-  trendPct: (a, b) => {
-    const ma = getRowMetrics(a)
-    const mb = getRowMetrics(b)
-    const cmp = compareNullableDesc(ma.uptrend?.totalPct ?? null, mb.uptrend?.totalPct ?? null)
-    if (cmp !== 0) return cmp
-    const scoreCmp = compareNullableDesc(ma.uptrend?.score ?? null, mb.uptrend?.score ?? null)
-    if (scoreCmp !== 0) return scoreCmp
-    return compareNullableDesc(ma.pctTotal, mb.pctTotal)
-  },
-  pct: (a, b) => compareNullableDesc(getRowMetrics(a).pctTotal, getRowMetrics(b).pctTotal),
-  todayPct: (a, b) => compareNullableDesc(getRowMetrics(a).todayPct, getRowMetrics(b).todayPct),
-  avgPct: (a, b) => getRowMetrics(b).avgPct - getRowMetrics(a).avgPct,
-  avgTurnover: (a, b) => getRowMetrics(b).avgTurnover - getRowMetrics(a).avgTurnover,
-  retail: (a, b) => compareNullableDesc(getRowMetrics(a).retail, getRowMetrics(b).retail),
-  price: (a, b) => compareNullableDesc(getRowMetrics(a).price, getRowMetrics(b).price),
-  close: (a, b) => compareNullableDesc(getRowMetrics(a).closePrice, getRowMetrics(b).closePrice),
+function compareBySort(a: StockRow, b: StockRow, sort: SortKey, dir: SortDir): number {
+  switch (sort) {
+    case "days":
+      return dir === "asc"
+        ? getRowMetrics(a).days - getRowMetrics(b).days
+        : getRowMetrics(b).days - getRowMetrics(a).days
+    case "strategyScore": {
+      const pa = parseMetricNumber(a["筹码获利盘"])
+      const pb = parseMetricNumber(b["筹码获利盘"])
+      const cmp = compareNullable(pa, pb, dir)
+      if (cmp !== 0) return cmp
+      const ca = parseMetricNumber(a["筹码集中度"])
+      const cb = parseMetricNumber(b["筹码集中度"])
+      if (ca != null && cb != null && ca !== cb) return ca - cb
+      return compareNullable(getRowMetrics(a).pctTotal, getRowMetrics(b).pctTotal, dir)
+    }
+    case "trendPct": {
+      const ma = getRowMetrics(a)
+      const mb = getRowMetrics(b)
+      const cmp = compareNullable(ma.uptrend?.totalPct ?? null, mb.uptrend?.totalPct ?? null, dir)
+      if (cmp !== 0) return cmp
+      const scoreCmp = compareNullable(ma.uptrend?.score ?? null, mb.uptrend?.score ?? null, dir)
+      if (scoreCmp !== 0) return scoreCmp
+      return compareNullable(ma.pctTotal, mb.pctTotal, dir)
+    }
+    case "pct":
+      return compareNullable(getRowMetrics(a).pctTotal, getRowMetrics(b).pctTotal, dir)
+    case "todayPct":
+      return compareNullable(getRowMetrics(a).todayPct, getRowMetrics(b).todayPct, dir)
+    case "bodyPct":
+      return compareNullable(getBodyPct(a), getBodyPct(b), dir)
+    case "avgPct":
+      return dir === "asc"
+        ? getRowMetrics(a).avgPct - getRowMetrics(b).avgPct
+        : getRowMetrics(b).avgPct - getRowMetrics(a).avgPct
+    case "avgTurnover":
+      return dir === "asc"
+        ? getRowMetrics(a).avgTurnover - getRowMetrics(b).avgTurnover
+        : getRowMetrics(b).avgTurnover - getRowMetrics(a).avgTurnover
+    case "todayTurnover":
+      return compareNullable(getRowMetrics(a).todayTurnover, getRowMetrics(b).todayTurnover, dir)
+    case "volumeRatio":
+      return compareNullable(getRowMetrics(a).volumeRatio, getRowMetrics(b).volumeRatio, dir)
+    case "retail":
+      return compareNullable(getRowMetrics(a).retail, getRowMetrics(b).retail, dir)
+    case "price":
+      return compareNullable(getRowMetrics(a).price, getRowMetrics(b).price, dir)
+    case "close":
+      return compareNullable(getRowMetrics(a).closePrice, getRowMetrics(b).closePrice, dir)
+  }
 }
 
 export type FilterCriteria = Omit<FilterState, "sort" | "viewMode">
@@ -867,6 +889,7 @@ export type FacetedFilterResult = {
   dayCounts: Record<number, number>
   dayTotal: number
   industryCounts: Map<string, number>
+  industryTotal: number
 }
 
 /** 单遍同时计算过滤结果、连涨天数分面计数与行业分面计数，省去 2 遍全量扫描和中间数组。 */
@@ -881,6 +904,7 @@ export function filterAndCountFacets(
   const dayCounts: Record<number, number> = {}
   const industryCounts = new Map<string, number>()
   let dayTotal = 0
+  let industryTotal = 0
   const { exactDay, industry } = filters
 
   for (let i = 0; i < data.length; i += 1) {
@@ -898,10 +922,11 @@ export function filterAndCountFacets(
     }
     if (matchesDay) {
       industryCounts.set(m.industry, (industryCounts.get(m.industry) ?? 0) + 1)
+      industryTotal += 1
     }
   }
 
-  return { filtered, dayCounts, dayTotal, industryCounts }
+  return { filtered, dayCounts, dayTotal, industryCounts, industryTotal }
 }
 
 export function filterRows(
@@ -923,14 +948,15 @@ export function filterRows(
   return out
 }
 
-export function sortRows(rows: StockRow[], sort: SortKey): StockRow[] {
-  return [...rows].sort(sorters[sort])
+export function sortRows(rows: StockRow[], sort: SortKey, dir: SortDir = "desc"): StockRow[] {
+  return [...rows].sort((a, b) => compareBySort(a, b, sort, dir))
 }
 
 export function filterAndSort(
   data: StockRow[],
   filters: FilterState,
   rule: HighlightRule,
+  dir: SortDir = "desc",
 ): StockRow[] {
-  return filterRows(data, filters, rule).sort(sorters[filters.sort])
+  return filterRows(data, filters, rule).sort((a, b) => compareBySort(a, b, filters.sort, dir))
 }

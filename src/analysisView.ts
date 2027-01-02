@@ -7,6 +7,7 @@ export type AnalysisBlock =
   | { type: "h"; text: string }
   | { type: "p"; text: InlineSpan[] }
   | { type: "item"; index?: string; title?: string; text: InlineSpan[] }
+  | { type: "table"; headers: InlineSpan[][]; rows: InlineSpan[][][] }
   | { type: "risk"; items: InlineSpan[][] }
 
 const HEADING_RE = /^(?:#{1,4}\s+|[一二三四五六七八九十]、\s*)(.+)$/
@@ -71,14 +72,44 @@ function lastPlan(blocks: AnalysisBlock[]): Extract<AnalysisBlock, { type: "plan
   return created
 }
 
+const TABLE_SEP_RE = /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/
+
+function splitTableRow(line: string): string[] | null {
+  const trimmed = line.trim()
+  if (!trimmed.includes("|")) return null
+  const stripped = trimmed.replace(/^\|/, "").replace(/\|$/, "")
+  const cells = stripped.split("|").map((c) => c.trim())
+  return cells.length >= 2 ? cells : null
+}
+
 export function parseAnalysis(raw: string): AnalysisBlock[] {
   const text = stripWrap(raw)
   if (!text) return []
   const blocks: AnalysisBlock[] = []
   let mode: "body" | "focus" | "risk" | "lead" | "plan" = "body"
   let pending = ""
+  let tableLines: string[] = []
+
+  const flushTable = () => {
+    if (tableLines.length === 0) return
+    const nonSep = tableLines.filter((l) => !TABLE_SEP_RE.test(l.trim()))
+    const parsedRows = nonSep
+      .map(splitTableRow)
+      .filter((r): r is string[] => r != null)
+    tableLines = []
+    if (parsedRows.length >= 2) {
+      blocks.push({
+        type: "table",
+        headers: parsedRows[0].map(parseInline),
+        rows: parsedRows.slice(1).map((r) => r.map(parseInline)),
+      })
+    } else if (nonSep.length > 0) {
+      for (const l of nonSep) blocks.push({ type: "p", text: parseInline(l) })
+    }
+  }
 
   const flushPending = () => {
+    flushTable()
     const joined = pending.trim()
     pending = ""
     if (!joined) return
@@ -109,6 +140,17 @@ export function parseAnalysis(raw: string): AnalysisBlock[] {
       flushPending()
       continue
     }
+
+    if (TABLE_SEP_RE.test(line) || (line.startsWith("|") && splitTableRow(line) != null)) {
+      if (pending.trim()) {
+        const saved = pending
+        pending = ""
+        blocks.push({ type: "p", text: parseInline(saved.trim()) })
+      }
+      tableLines.push(line)
+      continue
+    }
+    flushTable()
 
     const heading = headingText(line)
     if (heading) {

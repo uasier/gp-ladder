@@ -10,6 +10,7 @@ export async function copyText(text: string): Promise<boolean> {
     }
   }
   if (typeof document === "undefined") return false
+  const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null
   const area = document.createElement("textarea")
   area.value = text
   area.setAttribute("readonly", "")
@@ -26,5 +27,8 @@ export async function copyText(text: string): Promise<boolean> {
     return false
   } finally {
     area.remove()
+    if (prevActive && prevActive.isConnected) {
+      prevActive.focus({ preventScroll: true })
+    }
   }
 }

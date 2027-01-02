@@ -57,10 +57,18 @@
 }
 
 .ai-history-body {
-  flex: 1;
-  min-height: 220px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   contain: layout style;
+}
+
+.ai-history-body .empty-inline {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
 }
 
 .ai-history-list {
@@ -232,11 +240,26 @@
   font-size: 12px;
   line-height: 1.55;
   color: var(--text-sub);
-  white-space: pre-wrap;
   padding: 8px;
   border-radius: 6px;
   background: var(--surface);
   border: 1px solid var(--border-subtle);
+}
+
+.ai-compare-article .an-article {
+  font-size: 12px;
+  gap: 8px;
+}
+
+.ai-compare-article .an-lead p {
+  font-size: 13px;
+}
+
+.ai-compare-article .an-lead,
+.ai-compare-article .an-focus,
+.ai-compare-article .an-plan,
+.ai-compare-article .an-risk {
+  padding: 8px 10px;
 }
 
 .ai-history-modal footer {
@@ -263,4 +286,5 @@ html.is-mobile .ai-history-modal {
   border-right: 0;
   border-bottom: 0;
   padding-bottom: calc(14px + env(safe-area-inset-bottom));
+  animation: mobile-sheet-slide-up 0.24s var(--ease-spring);
 }

@@ -3,12 +3,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { AnalyzeFloat, stripStreamingScoreTail } from "./AnalyzeFloat"
 import { HistoryBar } from "./HistoryBar"
+import { MoreFilters } from "./MoreFilters"
 import { SettingsModal } from "./SettingsModal"
 import { StockChipCard } from "./StockChipCard"
 import { StockKlineCard } from "./StockKlineCard"
 import { StrategyBar } from "./StrategyBar"
 import { Toolbar } from "./Toolbar"
 import { WatchlistBatchModal } from "./WatchlistBatchModal"
+import { WatchlistPage } from "./WatchlistPage"
 import { WorkspaceSidebar } from "./WorkspaceSidebar"
 import { Ladder } from "./Ladder"
 import { DEFAULT_FILTERS, DEFAULT_HIGHLIGHT, type StockRow } from "../types"
@@ -558,9 +560,221 @@ describe("Strategy board switcher & StockChipCard integration", () => {
       expect(screen.getByText("筹码结构与蓄势诊断")).toBeTruthy()
       expect(screen.getByText(/^获利盘\s+\d+\.\d+%$/)).toBeTruthy()
     })
-    expect(screen.getByText("上方无套牢")).toBeTruthy()
+    const overheadBtn = screen.getByRole("button", { name: /上方无套牢/ })
+    expect(overheadBtn).toBeTruthy()
+    // 点击四维体检胶囊可在移动端直接展开详细数值
+    fireEvent.click(overheadBtn)
+    expect(screen.getByRole("note").textContent).toContain("获利盘")
     expect(screen.getByText("单峰锁定")).toBeTruthy()
     expect(screen.getByText("上方阻力")).toBeTruthy()
     expect(screen.getByText("下方防守")).toBeTruthy()
+  })
+})
+
+describe("Frontend UX regression guards", () => {
+  it("SettingsModal preserves saved API key when switching Ollama -> DeepSeek preset and prompts before discarding dirty changes", () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    const onClose = vi.fn()
+    const baseSettings: SettingsView = {
+      found: true,
+      builtin: true,
+      maxPages: 0,
+      cachePath: "/tmp/snap.json",
+      version: "1.1.2",
+      hasDeepseekKey: true,
+      deepseekApiKey: "",
+      deepseekApiKeyMasked: "sk-a***7890",
+      deepseekBaseUrl: "https://api.deepseek.com",
+      deepseekModel: "deepseek-chat",
+      analysisPrompt: "分析提示词",
+      scorePrompt: "评分提示词",
+      stockPickPrompt: "选股提示词",
+    }
+
+    render(
+      <SettingsModal
+        open
+        settings={baseSettings}
+        saving={false}
+        initialTab="deepseek"
+        update={null}
+        updateChecking={false}
+        updateInstalling={false}
+        updateError={null}
+        onClose={onClose}
+        onSave={onSave}
+        onCheckUpdate={vi.fn()}
+        onOpenRelease={vi.fn()}
+        onInstallUpdate={vi.fn()}
+      />,
+    )
+
+    // 先点本机 Ollama 再切回 deepseek-chat，不得静默清空已保存的 API Key
+    fireEvent.click(screen.getByRole("button", { name: "本机 Ollama" }))
+    expect(screen.getByRole("button", { name: "撤销清除" })).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "deepseek-chat" }))
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }))
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect("deepseekApiKey" in onSave.mock.calls[0][0]).toBe(false)
+
+    // 修改配置后点关闭应触发未保存拦截，而不是直接丢失
+    fireEvent.change(screen.getByPlaceholderText("https://api.deepseek.com"), {
+      target: { value: "https://api.example.com" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "取消" }))
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByText(/未保存的配置修改/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "放弃并关闭" }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("Ladder supports clickable table column sorting and clean loading state without empty flash", () => {
+    const onSortColumn = vi.fn()
+    const row: StockRow = {
+      股票代码: "600519",
+      股票简称: "贵州茅台",
+      连涨天数: "3",
+      连续涨跌幅: "6.40%",
+      今日涨跌幅: "+2.10%",
+      现价: "1530.00",
+      今日换手率: "0.90%",
+      散户指数: "-6.00%",
+      所属行业: "白酒",
+    }
+
+    const { rerender } = render(
+      <Ladder
+        rows={[]}
+        filtered={[]}
+        viewMode="list"
+        rule={DEFAULT_HIGHLIGHT}
+        selectedCode={null}
+        loading
+        refreshing
+        onRefresh={vi.fn()}
+        onReset={vi.fn()}
+        onSelect={vi.fn()}
+        onContextStock={vi.fn()}
+      />,
+    )
+    expect(screen.getByText("正在同步最新行情…")).toBeTruthy()
+    expect(screen.queryByText("当前榜单暂无数据")).toBeNull()
+
+    rerender(
+      <Ladder
+        rows={[row]}
+        filtered={[row]}
+        viewMode="list"
+        rule={DEFAULT_HIGHLIGHT}
+        selectedCode={null}
+        loading={false}
+        refreshing={false}
+        sortKey="days"
+        sortDir="desc"
+        onSortColumn={onSortColumn}
+        onRefresh={vi.fn()}
+        onReset={vi.fn()}
+        onSelect={vi.fn()}
+        onContextStock={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByRole("button", { name: /现价/ }))
+    expect(onSortColumn).toHaveBeenCalledWith("price")
+  })
+
+  it("WatchlistPage scopes batch removal strictly to visible rows and filters target vs stop alerts independently", async () => {
+    const onBatchRemove = vi.fn().mockResolvedValue(undefined)
+    const entries = [
+      {
+        code: "600519",
+        name: "贵州茅台",
+        industry: "白酒",
+        addedDate: "2026-10-01",
+        addedPrice: 100,
+        reason: "达目标测试",
+        source: "lxsz",
+        group: "核心",
+        targetPrice: 110,
+        stopPrice: 90,
+        createdAt: "2026-10-01T09:30:00Z",
+        updatedAt: "2026-10-01T09:30:00Z",
+      },
+      {
+        code: "000001",
+        name: "平安银行",
+        industry: "银行",
+        addedDate: "2026-10-01",
+        addedPrice: 20,
+        reason: "触止损测试",
+        source: "lxsz",
+        group: "观察",
+        targetPrice: 25,
+        stopPrice: 18,
+        createdAt: "2026-10-01T09:30:00Z",
+        updatedAt: "2026-10-01T09:30:00Z",
+      },
+    ]
+    const quotes = {
+      "600519": { code: "600519", name: "贵州茅台", price: 115, changePct: 3.2, quoteAt: "15:00" },
+      "000001": { code: "000001", name: "平安银行", price: 17, changePct: -2.1, quoteAt: "15:00" },
+    }
+
+    render(
+      <WatchlistPage
+        items={entries}
+        quotes={quotes}
+        loaded
+        error={null}
+        refreshing={false}
+        quoteError={null}
+        onAdd={vi.fn()}
+        onEdit={vi.fn()}
+        onRemove={vi.fn()}
+        onBatchRemove={onBatchRemove}
+        onBatchGroup={vi.fn().mockResolvedValue(undefined)}
+        onOpen={vi.fn()}
+        onRefresh={vi.fn()}
+        onRetry={vi.fn()}
+        onOpenPage={vi.fn()}
+      />,
+    )
+
+    // 先全选 2 只，再切到「达目标」仅显示 600519
+    fireEvent.click(screen.getByLabelText("选择 贵州茅台 600519"))
+    fireEvent.click(screen.getByLabelText("选择 平安银行 000001"))
+    fireEvent.click(screen.getByRole("button", { name: "达目标 1" }))
+    expect(screen.getByText(/另有 1 只在当前筛选外/)).toBeTruthy()
+    expect(screen.queryByText("平安银行")).toBeNull()
+
+    // 批量移除必须只删除当前可见的 600519，绝不能误删筛选外的 000001
+    fireEvent.click(screen.getByRole("button", { name: "批量移除" }))
+    fireEvent.click(screen.getByRole("button", { name: "确认移除 1 只" }))
+    await waitFor(() => {
+      expect(onBatchRemove).toHaveBeenCalledWith(["600519"])
+    })
+  })
+
+  it("MoreFilters avoids applying inverted min > max range and offers 1-click swap", () => {
+    const onChange = vi.fn()
+    render(
+      <MoreFilters
+        open
+        onClose={vi.fn()}
+        filters={{ ...DEFAULT_FILTERS, priceMin: 50, priceMax: null }}
+        rule={DEFAULT_HIGHLIGHT}
+        matchCount={12}
+        totalCount={100}
+        onChange={onChange}
+        onRuleChange={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole("button", { name: "查看 12 / 100 只结果" })).toBeTruthy()
+    fireEvent.change(screen.getByLabelText("自定义最高股价"), { target: { value: "20" } })
+    // 50 > 20 倒挂时不得直接提交导致闪空，并展示「互换」按钮
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByText(/最低价不能高于最高价/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "互换" }))
+    expect(onChange).toHaveBeenCalledWith({ priceRange: "all", priceMin: 20, priceMax: 50 })
   })
 })

@@ -32,6 +32,7 @@ type Params = {
   board: BoardKind
   snapshotBoard: BoardKind
   activeSnapshot: Snapshot
+  rowsByBoard?: Partial<Record<BoardKind, StockRow[]>>
   filtered: StockRow[]
   hasDeepseekKey: boolean
   drawerWatch: WatchEntry | null
@@ -48,6 +49,7 @@ export function useAiWorkbench({
   board,
   snapshotBoard,
   activeSnapshot,
+  rowsByBoard,
   filtered,
   hasDeepseekKey,
   drawerWatch,
@@ -74,6 +76,7 @@ export function useAiWorkbench({
   const analyzeTarget = useRef<{ item: StockRow; scene: BoardKind } | null>(null)
   const analyzeReqId = useRef(0)
   const analyzeAbortRef = useRef<AbortController | null>(null)
+  const analyzeStreamTextRef = useRef("")
 
   const [pickOpen, setPickOpen] = useState(false)
   const [pickLoading, setPickLoading] = useState(false)
@@ -110,15 +113,35 @@ export function useAiWorkbench({
     analyzeReqId.current += 1
     analyzeAbortRef.current?.abort()
     analyzeAbortRef.current = null
+    const partial = analyzeStreamTextRef.current
+      .replace(/<!--GP_SCORE[\s\S]*$/i, "")
+      .replace(/<!--[\s\S]{0,20}$/i, "")
+      .trim()
+    analyzeStreamTextRef.current = ""
     setAnalyzeLoading(false)
     setAnalyzeStreamText("")
-    setAnalyzeError("已取消本次分析")
+    if (partial) {
+      const target = analyzeTarget.current
+      setAnalyzeError(null)
+      setAnalyzeResult({
+        code: (target?.item["股票代码"] || "").trim(),
+        name: (target?.item["股票简称"] || "").trim(),
+        analysis: partial,
+        model: "",
+        score: null,
+        scoreLabel: "已手动停止（部分结果）",
+        scoreReason: "流式生成已中止，以下保留已输出内容，可点击右上角重新生成。",
+      })
+    } else {
+      setAnalyzeError("已取消本次分析")
+    }
   }, [])
 
   const handleCloseAnalyze = useCallback(() => {
     analyzeReqId.current += 1
     analyzeAbortRef.current?.abort()
     analyzeAbortRef.current = null
+    analyzeStreamTextRef.current = ""
     setAnalyzeLoading(false)
     setAnalyzeStreamText("")
     setAnalyzeOpen(false)
@@ -162,17 +185,28 @@ export function useAiWorkbench({
     pickBusy.current = false
     setPickError(null)
     setPickLoading(false)
-    // 优先从当前同榜快照补全真实行情字段，避免重开历史选股档案点击深度复盘时向模型发送空行情。
+    // 优先从目标榜单缓存（含跨板块缓存）补全真实行情字段，避免重开历史选股档案时丢失行情上下文。
     const liveByCode = new Map<string, StockRow>()
-    if (boardRef.current === rec.result.scene) {
-      for (const row of activeSnapshot.rows) {
-        const code = (row["股票代码"] || "").trim()
-        if (code) liveByCode.set(code, row)
+    const candidateSources: StockRow[][] = []
+    const sceneRows = rowsByBoard?.[rec.result.scene]
+    if (sceneRows && sceneRows.length > 0) candidateSources.push(sceneRows)
+    if (boardRef.current === rec.result.scene && activeSnapshot.rows.length > 0) {
+      candidateSources.push(activeSnapshot.rows)
+    }
+    if (rowsByBoard?.lxsz && rec.result.scene !== "lxsz") candidateSources.push(rowsByBoard.lxsz)
+    for (const rows of candidateSources) {
+      for (const row of rows) {
+        const raw = (row["股票代码"] || "").trim()
+        const norm = raw.replace(/\D/g, "").slice(-6)
+        if (raw && !liveByCode.has(raw)) liveByCode.set(raw, row)
+        if (norm && !liveByCode.has(norm)) liveByCode.set(norm, row)
       }
     }
     setPickSource({
       rows: rec.result.picks.map((pick) => {
-        const live = liveByCode.get(pick.code)
+        const raw = pick.code.trim()
+        const norm = raw.replace(/\D/g, "").slice(-6)
+        const live = liveByCode.get(raw) ?? liveByCode.get(norm)
         return live
           ? { ...live }
           : {
@@ -181,12 +215,12 @@ export function useAiWorkbench({
             }
       }),
       scene: rec.result.scene,
-      quoteAt: null,
+      quoteAt: rec.result.createdAt || rec.createdAt || null,
       updatedAt: rec.createdAt,
     })
     setPickResult(rec.result)
     setPickOpen(true)
-  }, [activeSnapshot.rows, boardRef])
+  }, [activeSnapshot.rows, boardRef, rowsByBoard])
 
   const resolveAnalyzeScene = useCallback(
     (explicitScene?: BoardKind): BoardKind => {
@@ -220,6 +254,7 @@ export function useAiWorkbench({
       setAnalyzeOpen(true)
       setAnalyzeLoading(true)
       setAnalyzeStreamText("")
+      analyzeStreamTextRef.current = ""
       setAnalyzeError(null)
       setAnalyzeResult(null)
       let accumulated = ""
@@ -238,6 +273,7 @@ export function useAiWorkbench({
             onDelta: (delta) => {
               if (reqId !== analyzeReqId.current) return
               accumulated += delta
+              analyzeStreamTextRef.current = accumulated
               if (streamRaf == null) {
                 streamRaf = window.requestAnimationFrame(flushStream)
               }
@@ -245,6 +281,7 @@ export function useAiWorkbench({
           },
         )
         if (reqId !== analyzeReqId.current) return
+        analyzeStreamTextRef.current = ""
         setAnalyzeResult(result)
         setAnalyzeHistory(appendAnalyzeHistory({ code, name, scene, result }))
         safeLog("info", "ui", `DeepSeek 分析完成 ${code}  score=${result.score ?? "-"}`)

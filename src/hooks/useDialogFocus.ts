@@ -36,7 +36,7 @@ export function useDialogFocus(
     const frame = window.requestAnimationFrame(() => {
       if (!isTopTrap(trapToken)) return
       const target = initialFocusRef?.current ?? panelRef.current
-      if (target) target.focus()
+      if (target) target.focus({ preventScroll: true })
     })
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -47,14 +47,14 @@ export function useDialogFocus(
       const items = visibleFocusables(container)
       if (items.length === 0) {
         e.preventDefault()
-        container.focus()
+        container.focus({ preventScroll: true })
         return
       }
       const first = items[0]
       const last = items[items.length - 1]
       const active = document.activeElement
       if (e.shiftKey) {
-        if (active === first || !container.contains(active)) {
+        if (active === first || active === container || !container.contains(active)) {
           e.preventDefault()
           last.focus()
         }
@@ -78,11 +78,11 @@ export function useDialogFocus(
         if (activeTrapStack.length > 0) {
           const nextTopPanel = activeTrapStack[activeTrapStack.length - 1].panelRef.current
           if (nextTopPanel && nextTopPanel.isConnected && !nextTopPanel.contains(document.activeElement)) {
-            nextTopPanel.focus()
+            nextTopPanel.focus({ preventScroll: true })
           }
           return
         }
-        if (prev && prev.isConnected) prev.focus()
+        if (prev && prev.isConnected) prev.focus({ preventScroll: true })
       })
     }
   }, [open, panelRef, initialFocusRef])

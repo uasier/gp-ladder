@@ -69,10 +69,25 @@
   color: var(--up);
 }
 
+.watch-alert-summary.is-target.on {
+  background: var(--up);
+  color: #ffffff;
+}
+
 .watch-alert-summary.is-stop {
   background: var(--down-bg);
   border: 1px solid var(--down);
   color: var(--down);
+}
+
+.watch-alert-summary.is-stop.on {
+  background: var(--down);
+  color: #ffffff;
+}
+
+.watch-batch-hidden-note {
+  font-size: 11.5px;
+  color: var(--gold);
 }
 
 .watch-group-bar {
@@ -152,6 +167,23 @@
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
 }
 
+.watch-table tbody tr {
+  cursor: pointer;
+}
+
+.watch-table tbody tr:hover td {
+  background: var(--surface-card-hover);
+}
+
+.watch-table tbody tr.is-active td {
+  background: var(--accent-bg);
+}
+
+.watch-card.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-border);
+}
+
 .watch-group-tag {
   display: inline-flex;
   align-items: center;
@@ -203,8 +235,11 @@
 }
 
 .watch-card-check {
-  margin-top: 4px;
+  margin-top: 2px;
   flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
 }
 
 .watch-inline-error {
@@ -383,7 +418,8 @@
 }
 
 .watch-table-wrap {
-  overflow-x: auto;
+  overflow: auto;
+  max-height: min(70vh, 760px);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -394,6 +430,17 @@
   min-width: 100%;
   border-collapse: collapse;
   font-size: 13px;
+}
+
+.watch-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-subtle);
+}
+
+.watch-table thead th.sticky-actions {
+  z-index: 3;
 }
 
 .watch-table th,
@@ -438,7 +485,8 @@
   position: sticky;
   right: 0;
   z-index: 1;
-  box-shadow: -8px 0 8px rgba(0, 0, 0, 0.04);
+  border-left: 1px solid var(--border);
+  box-shadow: -8px 0 12px rgba(0, 0, 0, 0.08);
 }
 
 .watch-name {
@@ -545,11 +593,12 @@
   .watch-empty-actions,
   .watch-editor-actions {
     width: 100%;
+    flex-wrap: wrap;
   }
   .watch-head-actions .btn,
   .watch-empty-actions .btn,
   .watch-editor-actions .btn {
-    flex: 1;
+    flex: 1 1 auto;
   }
   .watch-head-actions,
   .watch-toolbar,
@@ -558,5 +607,9 @@
   }
   .watch-card dl {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .watch-card-check {
+    width: 22px;
+    height: 22px;
   }
 }

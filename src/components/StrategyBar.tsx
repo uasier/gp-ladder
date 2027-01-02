@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useRef, useState } from "react"
 import "./StrategyBar.css"
 import {
   STRATEGIES,
@@ -16,6 +16,8 @@ type Props = {
   maxSampleDays: number
   uptrendWithPullback: boolean
   includeBreakoutAccel?: boolean
+  loading?: boolean
+  historyDate?: string | null
   refreshing: boolean
   onSelect: (id: StrategyId) => void
   onTogglePullback: () => void
@@ -31,6 +33,8 @@ export const StrategyBar = memo(function StrategyBar({
   maxSampleDays,
   uptrendWithPullback,
   includeBreakoutAccel = false,
+  loading = false,
+  historyDate = null,
   refreshing,
   onSelect,
   onTogglePullback,
@@ -39,11 +43,15 @@ export const StrategyBar = memo(function StrategyBar({
 }: Props) {
   // 默认折叠详细规则，确保移动端与小屏桌面始终优先露出筛选结果列表；用户按需展开查看完整规则明细。
   const [rulesOpen, setRulesOpen] = useState(false)
+  const [canScrollLeft, setCanScrollLeft] = useState(false)
+  const [canScrollRight, setCanScrollRight] = useState(false)
+  const railRef = useRef<HTMLDivElement | null>(null)
   const activeTabRef = useRef<HTMLButtonElement | null>(null)
   const active = getStrategy(activeId)
   const activeSourceCount = sourceTotals[active.source] ?? 0
-  const needsSourceSync = activeSourceCount === 0
+  const needsSourceSync = !loading && activeSourceCount === 0
   const needsChipRefresh =
+    !loading &&
     !needsSourceSync &&
     active.requiresChipMetrics &&
     (!hasChipMetrics || maxSampleDays < 20)
@@ -55,53 +63,118 @@ export const StrategyBar = memo(function StrategyBar({
         ? "刷新涨停池"
         : "刷新全市场"
 
+  const syncScrollState = useCallback(() => {
+    const el = railRef.current
+    if (!el) return
+    setCanScrollLeft(el.scrollLeft > 4)
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4)
+  }, [])
+
+  useEffect(() => {
+    syncScrollState()
+    const el = railRef.current
+    if (!el) return
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver(syncScrollState)
+      ro.observe(el)
+      return () => ro.disconnect()
+    }
+    window.addEventListener("resize", syncScrollState)
+    return () => window.removeEventListener("resize", syncScrollState)
+  }, [syncScrollState])
+
   useEffect(() => {
     activeTabRef.current?.scrollIntoView?.({
       behavior: "smooth",
       block: "nearest",
       inline: "nearest",
     })
-  }, [activeId])
+    const t = window.setTimeout(syncScrollState, 180)
+    return () => window.clearTimeout(t)
+  }, [activeId, syncScrollState])
+
+  const nudgeRail = (delta: number) => {
+    railRef.current?.scrollBy?.({ left: delta, behavior: "smooth" })
+  }
 
   return (
     <section className="strategy-bar" aria-label="策略板块切换与规则">
-      {/* 单行横滑策略条：移动端不折行堆叠，桌面端紧凑一排，分组以轻量分隔呈现 */}
-      <div className="strategy-rail" role="tablist" aria-label="量化筛选策略切换">
-        {STRATEGY_GROUPS.map((group, groupIdx) => {
-          const items = STRATEGIES.filter((s) => s.group === group.id)
-          if (items.length === 0) return null
-          return (
-            <div key={group.id} className="strategy-rail-group">
-              {groupIdx > 0 ? <span className="strategy-rail-sep" aria-hidden="true" /> : null}
-              <span className="strategy-group-label">{group.label}</span>
-              {items.map((strategy) => {
-                const globalIdx = STRATEGIES.findIndex((s) => s.id === strategy.id) + 1
-                const on = strategy.id === activeId
-                const srcLoaded = (sourceTotals[strategy.source] ?? 0) > 0
-                const count = counts[strategy.id] ?? 0
-                return (
-                  <button
-                    key={strategy.id}
-                    ref={on ? activeTabRef : undefined}
-                    type="button"
-                    role="tab"
-                    aria-selected={on}
-                    className={`strategy-tab${on ? " on" : ""}`}
-                    onClick={() => onSelect(strategy.id)}
-                    title={`${strategy.name}：${strategy.tagline}（数据源：${strategy.sourceLabel}）`}
-                  >
-                    <span className="strategy-tab-idx font-mono">S{globalIdx}</span>
-                    <span className="strategy-tab-name">{strategy.name}</span>
-                    <span className="strategy-tab-short">{strategy.shortName}</span>
-                    <span className="strategy-tab-count font-mono">
-                      {srcLoaded ? count : "--"}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          )
-        })}
+      {/* 单行横滑策略条：移动端触控横滑，桌面端支持滚轮横滑与左右箭头提示，防止右侧策略被静默裁切 */}
+      <div className="strategy-rail-wrap">
+        {canScrollLeft ? (
+          <button
+            type="button"
+            className="strategy-rail-arrow is-left"
+            aria-label="向左查看更多策略"
+            title="向左滚动策略条"
+            onClick={() => nudgeRail(-260)}
+          >
+            ‹
+          </button>
+        ) : null}
+        <div
+          ref={railRef}
+          className="strategy-rail"
+          role="tablist"
+          aria-label="量化筛选策略切换"
+          onScroll={syncScrollState}
+          onWheel={(e) => {
+            const el = railRef.current
+            if (!el || el.scrollWidth <= el.clientWidth) return
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              e.preventDefault()
+              el.scrollLeft += e.deltaY
+            }
+          }}
+        >
+          {STRATEGY_GROUPS.map((group, groupIdx) => {
+            const items = STRATEGIES.filter((s) => s.group === group.id)
+            if (items.length === 0) return null
+            return (
+              <div key={group.id} className="strategy-rail-group">
+                {groupIdx > 0 ? <span className="strategy-rail-sep" aria-hidden="true" /> : null}
+                <span className="strategy-group-label">{group.label}</span>
+                {items.map((strategy) => {
+                  const globalIdx = STRATEGIES.findIndex((s) => s.id === strategy.id) + 1
+                  const on = strategy.id === activeId
+                  const srcLoaded = (sourceTotals[strategy.source] ?? 0) > 0
+                  const count = counts[strategy.id] ?? 0
+                  const maskedByHistory = Boolean(historyDate && strategy.source !== active.source)
+                  return (
+                    <button
+                      key={strategy.id}
+                      ref={on ? activeTabRef : undefined}
+                      type="button"
+                      role="tab"
+                      aria-selected={on}
+                      className={`strategy-tab${on ? " on" : ""}`}
+                      onClick={() => onSelect(strategy.id)}
+                      title={`${strategy.name}：${strategy.tagline}（数据源：${strategy.sourceLabel}）`}
+                    >
+                      <span className="strategy-tab-idx font-mono">S{globalIdx}</span>
+                      <span className="strategy-tab-name">{strategy.name}</span>
+                      <span className="strategy-tab-short">{strategy.shortName}</span>
+                      <span className="strategy-tab-count font-mono">
+                        {maskedByHistory || !srcLoaded ? "--" : count}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            )
+          })}
+        </div>
+        {canScrollRight ? (
+          <button
+            type="button"
+            className="strategy-rail-arrow is-right"
+            aria-label="向右查看更多策略"
+            title="向右滚动策略条"
+            onClick={() => nudgeRail(260)}
+          >
+            ›
+          </button>
+        ) : null}
       </div>
 
       {/* 极简摘要条：固定单行，右侧按需展开/收起详细筛选规则 */}
@@ -109,8 +182,8 @@ export const StrategyBar = memo(function StrategyBar({
         <div className="strategy-summary-left">
           <span className="strategy-source-pill">{active.sourceLabel}</span>
           <span className="strategy-summary-meta font-mono">
-            {activeSourceCount} 只
-            {active.source === "lxsz" && maxSampleDays > 0 ? ` · ${maxSampleDays}日库` : ""}
+            {loading ? "加载中…" : `${activeSourceCount} 只`}
+            {!loading && active.source === "lxsz" && maxSampleDays > 0 ? ` · ${maxSampleDays}日库` : ""}
           </span>
           <span className="strategy-summary-tagline">{active.tagline}</span>
         </div>

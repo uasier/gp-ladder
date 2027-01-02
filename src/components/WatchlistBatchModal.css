@@ -4,6 +4,7 @@
   width: min(580px, calc(100vw - 32px));
   max-height: min(88vh, 780px);
   overflow: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--border);
   background: var(--surface);
   contain: layout style;
@@ -61,6 +62,16 @@
   background: var(--down-bg);
   color: var(--text);
   font-size: 13px;
+}
+
+.watch-batch-overflow {
+  margin: -6px 0 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--gold-bg);
+  border: 1px solid var(--gold-border);
+  color: var(--gold);
+  font-size: 12px;
 }
 
 html.is-mobile .watch-batch-modal {

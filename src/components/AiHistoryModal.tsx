@@ -7,7 +7,9 @@ import {
   type AiAnalyzeRecord,
   type AiPickRecord,
 } from "../aiHistory"
+import { copyText } from "../clipboard"
 import { useDialogFocus } from "../hooks/useDialogFocus"
+import { AnalysisArticle } from "./AnalysisArticle"
 
 type Props = {
   open: boolean
@@ -55,18 +57,27 @@ export function AiHistoryModal({
 }: Props) {
   const [tab, setTab] = useState<"analyze" | "pick">("analyze")
   const [keyword, setKeyword] = useState(initialKeyword)
+  const [pickKeyword, setPickKeyword] = useState("")
   const [compareIds, setCompareIds] = useState<string[]>([])
   const [comparing, setComparing] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  const backdropDownRef = useRef(false)
+  const analyzeTabRef = useRef<HTMLButtonElement>(null)
+  const pickTabRef = useRef<HTMLButtonElement>(null)
 
   useDialogFocus(open, panelRef)
 
   useEffect(() => {
     if (!open) return
     setKeyword(initialKeyword)
+    setPickKeyword("")
     setComparing(false)
     setConfirmClear(false)
+    setPendingDeleteId(null)
+    setCopiedId(null)
   }, [open, initialKeyword])
 
   useEffect(() => {
@@ -90,6 +101,19 @@ export function AiHistoryModal({
     )
   }, [analyzeRecords, keyword])
 
+  const filteredPick = useMemo(() => {
+    const q = pickKeyword.trim().toLowerCase()
+    if (!q) return pickRecords
+    return pickRecords.filter(
+      (r) =>
+        sceneLabel(r.result.scene).toLowerCase().includes(q) ||
+        r.result.summary.toLowerCase().includes(q) ||
+        r.result.picks.some(
+          (p) => p.code.toLowerCase().includes(q) || p.name.toLowerCase().includes(q),
+        ),
+    )
+  }, [pickRecords, pickKeyword])
+
   const compareRecords = useMemo(() => {
     const map = new Map(analyzeRecords.map((r) => [r.id, r]))
     return compareIds.map((id) => map.get(id)).filter((r): r is AiAnalyzeRecord => r != null)
@@ -105,11 +129,39 @@ export function AiHistoryModal({
     })
   }
 
+  function handleTabKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault()
+      const next = tab === "analyze" ? "pick" : "analyze"
+      setTab(next)
+      setConfirmClear(false)
+      setPendingDeleteId(null)
+      if (next === "pick") {
+        setComparing(false)
+        pickTabRef.current?.focus()
+      } else {
+        analyzeTabRef.current?.focus()
+      }
+    }
+  }
+
+  async function handleCopyCompare(rec: AiAnalyzeRecord) {
+    const ok = await copyText(rec.analysis)
+    if (ok) {
+      setCopiedId(rec.id)
+      window.setTimeout(() => setCopiedId((cur) => (cur === rec.id ? null : cur)), 1600)
+    }
+  }
+
   return (
     <div
       className="modal-backdrop"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        backdropDownRef.current = e.target === e.currentTarget
+      }}
+      onClick={(e) => {
+        if (backdropDownRef.current && e.target === e.currentTarget) onClose()
+        backdropDownRef.current = false
       }}
       role="presentation"
     >
@@ -133,8 +185,9 @@ export function AiHistoryModal({
           </button>
         </header>
 
-        <div className="ai-history-tabs" role="tablist">
+        <div className="ai-history-tabs" role="tablist" onKeyDown={handleTabKeyDown}>
           <button
+            ref={analyzeTabRef}
             type="button"
             role="tab"
             aria-selected={tab === "analyze"}
@@ -142,11 +195,13 @@ export function AiHistoryModal({
             onClick={() => {
               setTab("analyze")
               setConfirmClear(false)
+              setPendingDeleteId(null)
             }}
           >
             单股复盘 ({analyzeRecords.length})
           </button>
           <button
+            ref={pickTabRef}
             type="button"
             role="tab"
             aria-selected={tab === "pick"}
@@ -155,6 +210,7 @@ export function AiHistoryModal({
               setTab("pick")
               setComparing(false)
               setConfirmClear(false)
+              setPendingDeleteId(null)
             }}
           >
             AI 选股档案 ({pickRecords.length})
@@ -226,7 +282,9 @@ export function AiHistoryModal({
                           <span>{formatRecordTime(rec.createdAt)}</span>
                           <span>{rec.model || "deepseek"}</span>
                         </div>
-                        <div className="ai-compare-text">{rec.analysis}</div>
+                        <div className="ai-compare-text ai-compare-article">
+                          <AnalysisArticle text={rec.analysis} />
+                        </div>
                         <div className="ai-compare-actions">
                           <button
                             type="button"
@@ -237,6 +295,13 @@ export function AiHistoryModal({
                             }}
                           >
                             打开完整报告
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => void handleCopyCompare(rec)}
+                          >
+                            {copiedId === rec.id ? "已复制 ✓" : "复制"}
                           </button>
                           <button
                             type="button"
@@ -256,9 +321,16 @@ export function AiHistoryModal({
                 </div>
               ) : filteredAnalyze.length === 0 ? (
                 <div className="empty-inline">
-                  {analyzeRecords.length === 0
-                    ? "尚无单股 AI 复盘记录。在任意标的详情页点击「AI 短线分析」后会自动归档在此。"
-                    : "没有匹配的复盘记录"}
+                  {analyzeRecords.length === 0 ? (
+                    "尚无单股 AI 复盘记录。在任意标的详情页点击「AI 短线分析」后会自动归档在此。"
+                  ) : (
+                    <>
+                      <span>没有匹配的复盘记录</span>
+                      <button type="button" className="btn" onClick={() => setKeyword("")}>
+                        清空搜索
+                      </button>
+                    </>
+                  )}
                 </div>
               ) : (
                 <ul className="ai-history-list">
@@ -312,14 +384,36 @@ export function AiHistoryModal({
                           >
                             查看
                           </button>
-                          <button
-                            type="button"
-                            className="btn danger"
-                            aria-label={`删除 ${rec.name} 复盘记录`}
-                            onClick={() => onDeleteAnalyze(rec.id)}
-                          >
-                            删除
-                          </button>
+                          {pendingDeleteId === rec.id ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn danger"
+                                onClick={() => {
+                                  onDeleteAnalyze(rec.id)
+                                  setPendingDeleteId(null)
+                                }}
+                              >
+                                确认删除
+                              </button>
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => setPendingDeleteId(null)}
+                              >
+                                取消
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn danger"
+                              aria-label={`删除 ${rec.name} 复盘记录`}
+                              onClick={() => setPendingDeleteId(rec.id)}
+                            >
+                              删除
+                            </button>
+                          )}
                         </div>
                       </li>
                     )
@@ -329,65 +423,110 @@ export function AiHistoryModal({
             </div>
           </>
         ) : (
-          <div className="ai-history-body">
-            {pickRecords.length === 0 ? (
-              <div className="empty-inline">
-                尚无 AI 选股档案。在顶部命令栏点击「AI 选股」后会自动归档在此。
+          <>
+            {pickRecords.length > 0 ? (
+              <div className="ai-history-toolbar">
+                <input
+                  type="search"
+                  className="ai-history-search"
+                  placeholder="搜索选股标的、代码、榜单或综述…"
+                  aria-label="搜索 AI 选股档案"
+                  value={pickKeyword}
+                  onChange={(e) => setPickKeyword(e.target.value)}
+                />
               </div>
-            ) : (
-              <ul className="ai-history-list">
-                {pickRecords.map((rec) => (
-                  <li key={rec.id} className="ai-history-item">
-                    <div className="ai-history-main">
-                      <div className="ai-history-row">
-                        <span className="ai-scene-pill">{sceneLabel(rec.result.scene)}</span>
-                        <strong>
-                          {rec.result.candidateCount} 选 {rec.result.picks.length}
-                        </strong>
-                        <span className="muted" style={{ fontSize: 12 }}>
-                          {rec.result.model}
-                        </span>
-                        <span className="ai-history-time font-mono">
-                          {formatRecordTime(rec.createdAt)}
-                        </span>
-                      </div>
-                      <div className="ai-pick-chips">
-                        {rec.result.picks.map((p, idx) => (
-                          <span key={`${p.code}-${idx}`} className="ai-pick-chip">
-                            <strong>{p.name || p.code}</strong>
-                            {p.code ? <span className="font-mono muted"> {p.code}</span> : null}
+            ) : null}
+            <div className="ai-history-body">
+              {filteredPick.length === 0 ? (
+                <div className="empty-inline">
+                  {pickRecords.length === 0 ? (
+                    "尚无 AI 选股档案。在顶部命令栏点击「AI 选股」后会自动归档在此。"
+                  ) : (
+                    <>
+                      <span>没有匹配的选股档案</span>
+                      <button type="button" className="btn" onClick={() => setPickKeyword("")}>
+                        清空搜索
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <ul className="ai-history-list">
+                  {filteredPick.map((rec) => (
+                    <li key={rec.id} className="ai-history-item">
+                      <div className="ai-history-main">
+                        <div className="ai-history-row">
+                          <span className="ai-scene-pill">{sceneLabel(rec.result.scene)}</span>
+                          <strong>
+                            {rec.result.candidateCount} 选 {rec.result.picks.length}
+                          </strong>
+                          <span className="muted" style={{ fontSize: 12 }}>
+                            {rec.result.model}
                           </span>
-                        ))}
+                          <span className="ai-history-time font-mono">
+                            {formatRecordTime(rec.createdAt)}
+                          </span>
+                        </div>
+                        <div className="ai-pick-chips">
+                          {rec.result.picks.map((p, idx) => (
+                            <span key={`${p.code}-${idx}`} className="ai-pick-chip">
+                              <strong>{p.name || p.code}</strong>
+                              {p.code ? <span className="font-mono muted"> {p.code}</span> : null}
+                            </span>
+                          ))}
+                        </div>
+                        {rec.result.summary ? (
+                          <p className="ai-history-excerpt">{rec.result.summary}</p>
+                        ) : null}
                       </div>
-                      {rec.result.summary ? (
-                        <p className="ai-history-excerpt">{rec.result.summary}</p>
-                      ) : null}
-                    </div>
-                    <div className="ai-history-actions">
-                      <button
-                        type="button"
-                        className="btn primary"
-                        onClick={() => {
-                          onReopenPick(rec)
-                          onClose()
-                        }}
-                      >
-                        重开结果
-                      </button>
-                      <button
-                        type="button"
-                        className="btn danger"
-                        aria-label="删除该条选股记录"
-                        onClick={() => onDeletePick(rec.id)}
-                      >
-                        删除
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
+                      <div className="ai-history-actions">
+                        <button
+                          type="button"
+                          className="btn primary"
+                          onClick={() => {
+                            onReopenPick(rec)
+                            onClose()
+                          }}
+                        >
+                          重开结果
+                        </button>
+                        {pendingDeleteId === rec.id ? (
+                          <>
+                            <button
+                              type="button"
+                              className="btn danger"
+                              onClick={() => {
+                                onDeletePick(rec.id)
+                                setPendingDeleteId(null)
+                              }}
+                            >
+                              确认删除
+                            </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => setPendingDeleteId(null)}
+                            >
+                              取消
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn danger"
+                            aria-label="删除该条选股记录"
+                            onClick={() => setPendingDeleteId(rec.id)}
+                          >
+                            删除
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </>
         )}
 
         <footer>

@@ -103,12 +103,15 @@ export type WatchRangeKey = "addedPrice" | "price" | "todayPct" | "sinceAdded" |
 
 export type WatchRange = { min: string; max: string }
 
+export type WatchAlertFilter = "" | "all" | "hit-target" | "hit-stop"
+
 export type WatchQuery = {
   keyword: string
   market: string
   industry: string
   group?: string
   onlyAlerts?: boolean
+  alertFilter?: WatchAlertFilter
   ranges: Partial<Record<WatchRangeKey, WatchRange>>
 }
 
@@ -118,6 +121,7 @@ export const EMPTY_WATCH_QUERY: WatchQuery = {
   industry: "",
   group: "",
   onlyAlerts: false,
+  alertFilter: "",
   ranges: {},
 }
 
@@ -341,8 +345,8 @@ export function applyWatchQuery(
   const keyword = query.keyword.trim().toLowerCase()
   const { market, industry } = query
   const group = (query.group ?? "").trim()
-  const onlyAlerts = Boolean(query.onlyAlerts)
-  if (!keyword && !market && !industry && !group && !onlyAlerts && activeRanges.length === 0) {
+  const effectiveAlertFilter: WatchAlertFilter = query.alertFilter || (query.onlyAlerts ? "all" : "")
+  if (!keyword && !market && !industry && !group && !effectiveAlertFilter && activeRanges.length === 0) {
     return { items: [...items], errors }
   }
 
@@ -356,7 +360,12 @@ export function applyWatchQuery(
     } else if (group && itemGroup !== group) {
       continue
     }
-    if (onlyAlerts && watchAlertStatus(item, quote) == null) continue
+    if (effectiveAlertFilter) {
+      const st = watchAlertStatus(item, quote)
+      if (effectiveAlertFilter === "all" && st == null) continue
+      if (effectiveAlertFilter === "hit-target" && st !== "hit-target") continue
+      if (effectiveAlertFilter === "hit-stop" && st !== "hit-stop") continue
+    }
     const marketLabel = market || keyword ? watchMarketLabel(item.code) : ""
     if (market && marketLabel !== market) continue
     const industryLabel = industry || keyword ? displayedIndustry(item, quote) : ""

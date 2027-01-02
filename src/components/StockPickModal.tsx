@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
+import { useCopyFeedback } from "../hooks/useCopyFeedback"
 import { useDialogFocus } from "../hooks/useDialogFocus"
 import { normalizeStockCode } from "../stock"
 import type { BoardKind, StockPickRequest, StockPickResult, StockRow } from "../types"
@@ -29,8 +30,10 @@ type Props = {
 
 export function StockPickModal({ open, loading, error, source, result, onClose, onCancel, onRetry, onSettings, isWatched, onAddWatch, onInspectStock, onAnalyzeStock }: Props) {
   const panel = useRef<HTMLDivElement>(null)
+  const backdropDownRef = useRef(false)
   const closeButton = useRef<HTMLButtonElement>(null)
   const [elapsedSec, setElapsedSec] = useState(0)
+  const { copied, copy } = useCopyFeedback(1800, `${open}-${result?.createdAt ?? ""}`)
 
   useEffect(() => {
     if (!open || !loading) {
@@ -66,11 +69,29 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
   if (!open || !source) return null
   const quoteAt = source.quoteAt || source.updatedAt
 
+  function handleCopyResult() {
+    if (!result) return
+    const lines = [
+      `【AI 选股 · ${BOARD_LABELS[scene]}】（${result.candidateCount} 选 ${result.picks.length}）`,
+      result.summary,
+      "",
+      ...result.picks.map(
+        (p, i) =>
+          `${i + 1}. ${p.name}（${p.code}）相对评分 ${p.score}\n   入选理由：${p.reason}\n   主要风险：${p.risk}\n   观察条件：${p.watch}`,
+      ),
+    ]
+    void copy(lines.join("\n"))
+  }
+
   return (
     <div
       className="modal-backdrop stock-pick-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose()
+        backdropDownRef.current = event.target === event.currentTarget
+      }}
+      onClick={(event) => {
+        if (backdropDownRef.current && event.target === event.currentTarget) onClose()
+        backdropDownRef.current = false
       }}
     >
       <div
@@ -81,6 +102,7 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
         aria-labelledby="stock-pick-title"
         tabIndex={-1}
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
           if (event.key === "Escape") {
             event.stopPropagation()
             onClose()
@@ -93,6 +115,11 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
             <h2 id="stock-pick-title">AI 快速选股</h2>
           </div>
           <div style={{ display: "flex", gap: 6 }}>
+            {result && !loading ? (
+              <button type="button" className="btn" onClick={handleCopyResult}>
+                {copied ? "已复制 ✓" : "复制选股结果"}
+              </button>
+            ) : null}
             {loading && onCancel ? (
               <button type="button" className="btn" onClick={onCancel}>
                 取消选股
@@ -143,18 +170,13 @@ export function StockPickModal({ open, loading, error, source, result, onClose, 
                           {onInspectStock ? (
                             <button
                               type="button"
-                              style={{
-                                background: "none",
-                                border: 0,
-                                padding: 0,
-                                textAlign: "left",
-                                cursor: "pointer",
-                                color: "inherit",
-                              }}
+                              className="stock-pick-identity-btn"
                               onClick={() => onInspectStock(pick.code, sourceRow, scene)}
                               title="点击查看 K 线与标的详情"
                             >
-                              <h3>{pick.name}</h3>
+                              <h3>
+                                {pick.name} <em className="stock-pick-inspect-cue">↗</em>
+                              </h3>
                               <span>{pick.code}</span>
                             </button>
                           ) : (

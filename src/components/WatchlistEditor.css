@@ -6,6 +6,7 @@
   width: min(560px, calc(100vw - 32px));
   max-height: min(88vh, 820px);
   overflow: auto;
+  overscroll-behavior: contain;
   contain: layout style;
 }
 
@@ -22,6 +23,12 @@
   color: var(--text);
   outline: none;
   padding: 8px 12px;
+}
+
+.watch-editor .field input[readonly] {
+  background: var(--surface-subtle);
+  color: var(--muted);
+  cursor: not-allowed;
 }
 
 .watch-editor .field textarea {

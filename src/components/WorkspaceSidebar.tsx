@@ -28,7 +28,12 @@ type Props = {
   days: number[]
   dayCounts: Record<number, number>
   dayTotal: number
+  industryTotal?: number
+  filteredCount?: number
   industries: Array<{ name: string; count: number }>
+  totalIndustryCount?: number
+  showAllIndustries?: boolean
+  onToggleAllIndustries?: () => void
   activeMoreCount: number
   hasActiveFilters: boolean
   autoRefreshSec: AutoRefreshInterval
@@ -75,7 +80,12 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
   days,
   dayCounts,
   dayTotal,
+  industryTotal,
+  filteredCount,
   industries,
+  totalIndustryCount,
+  showAllIndustries = false,
+  onToggleAllIndustries,
   activeMoreCount,
   hasActiveFilters,
   autoRefreshSec,
@@ -98,6 +108,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
 }: Props) {
   const [creatingPreset, setCreatingPreset] = useState(false)
   const [presetName, setPresetName] = useState("")
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [dailyDraft, setDailyDraft] = useState({
     days: filters.dailyPctDays != null ? String(filters.dailyPctDays) : "",
     min: filters.dailyPctMin != null ? String(filters.dailyPctMin) : "",
@@ -159,6 +170,18 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
       : snapshot.quoteAt
     : "--"
 
+  const closeIfMobile = () => {
+    if (typeof window !== "undefined" && window.innerWidth <= 960) {
+      onCloseMobile()
+    }
+  }
+
+  const trimmedPreset = presetName.trim()
+  const duplicatePreset = Boolean(trimmedPreset && customPresets.some((p) => p.name === trimmedPreset))
+  const effectiveIndustryTotal = industryTotal ?? dayTotal
+  const hasMoreIndustries =
+    totalIndustryCount != null && totalIndustryCount > 12 && Boolean(onToggleAllIndustries)
+
   function submitPreset(e: React.FormEvent) {
     e.preventDefault()
     const clean = presetName.trim()
@@ -172,13 +195,25 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
     <>
       <div className="ws-sidebar-mask" onClick={onCloseMobile} aria-hidden="true" />
       <aside className="ws-sidebar" aria-label="筛选与控制台">
+        <div className="ws-mobile-head">
+          <strong>筛选与控制台</strong>
+          <button
+            type="button"
+            className="btn ws-mobile-close"
+            onClick={onCloseMobile}
+            aria-label="关闭筛选栏"
+          >
+            完成 ✕
+          </button>
+        </div>
+
         {/* 1. 盘面概览 (2×2 紧致微指标) */}
         <section className="ws-section">
           <div className="ws-sec-head">
             <span>盘面概览</span>
             {hasActiveFilters ? (
               <button type="button" className="ws-sec-link is-danger" onClick={onResetFilters}>
-                重置全部
+                清空筛选
               </button>
             ) : null}
           </div>
@@ -241,43 +276,54 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
             ) : null}
           </div>
           {creatingPreset ? (
-            <form className="ws-preset-form" onSubmit={submitPreset}>
-              <input
-                type="text"
-                maxLength={24}
-                placeholder="输入模板名…"
-                aria-label="模板名称"
-                autoFocus
-                value={presetName}
-                onChange={(e) => setPresetName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.stopPropagation()
+            <>
+              <form className="ws-preset-form" onSubmit={submitPreset}>
+                <input
+                  type="text"
+                  maxLength={24}
+                  placeholder="输入模板名…"
+                  aria-label="模板名称"
+                  autoFocus
+                  value={presetName}
+                  onChange={(e) => setPresetName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.stopPropagation()
+                      setCreatingPreset(false)
+                      setPresetName("")
+                    }
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="btn primary"
+                  disabled={!trimmedPreset}
+                  style={{ padding: "3px 8px", fontSize: 11.5 }}
+                >
+                  存
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "3px 6px", fontSize: 11.5 }}
+                  onClick={() => {
                     setCreatingPreset(false)
                     setPresetName("")
-                  }
-                }}
-              />
-              <button type="submit" className="btn primary" style={{ padding: "3px 8px", fontSize: 11.5 }}>
-                存
-              </button>
-              <button
-                type="button"
-                className="btn"
-                style={{ padding: "3px 6px", fontSize: 11.5 }}
-                onClick={() => {
-                  setCreatingPreset(false)
-                  setPresetName("")
-                }}
-              >
-                ✕
-              </button>
-            </form>
+                  }}
+                >
+                  ✕
+                </button>
+              </form>
+              {duplicatePreset ? (
+                <small className="ws-daily-hint is-warn">同名模板已存在，保存将覆盖原模板</small>
+              ) : null}
+            </>
           ) : null}
           {customPresets.length > 0 ? (
             <div className="ws-chip-grid">
               {customPresets.map((preset) => {
                 const active = matchesPreset(preset, filters, rule)
+                const pendingDel = confirmDeleteId === preset.id
                 return (
                   <span key={preset.id} className={`ws-preset-item${active ? " on" : ""}`}>
                     <button
@@ -285,18 +331,35 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                       className="ws-preset-btn"
                       title={preset.description || `套用「${preset.name}」`}
                       aria-pressed={active}
-                      onClick={() => onApplyPreset(preset)}
+                      onClick={() => {
+                        setConfirmDeleteId(null)
+                        onApplyPreset(preset)
+                      }}
                     >
                       {preset.name}
                     </button>
-                    <button
-                      type="button"
-                      className="ws-preset-del"
-                      aria-label={`删除模板 ${preset.name}`}
-                      onClick={() => onDeletePreset(preset.id)}
-                    >
-                      ✕
-                    </button>
+                    {pendingDel ? (
+                      <button
+                        type="button"
+                        className="ws-preset-del is-confirm"
+                        aria-label={`确认删除模板 ${preset.name}`}
+                        onClick={() => {
+                          setConfirmDeleteId(null)
+                          onDeletePreset(preset.id)
+                        }}
+                      >
+                        确认删
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ws-preset-del"
+                        aria-label={`删除模板 ${preset.name}`}
+                        onClick={() => setConfirmDeleteId(preset.id)}
+                      >
+                        ✕
+                      </button>
+                    )}
                   </span>
                 )
               })}
@@ -480,7 +543,11 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                       dailyPctMin: Object.is(parsed, -0) ? 0 : parsed,
                     })
                   } else if (raw.trim() === "") {
-                    onChangeFilters({ dailyPctMin: null })
+                    onChangeFilters(
+                      filters.dailyPctMax === null
+                        ? { dailyPctDays: null, dailyPctMin: null }
+                        : { dailyPctMin: null },
+                    )
                   }
                 }}
                 onBlur={() => {
@@ -508,7 +575,11 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                       dailyPctMax: Object.is(parsed, -0) ? 0 : parsed,
                     })
                   } else if (raw.trim() === "") {
-                    onChangeFilters({ dailyPctMax: null })
+                    onChangeFilters(
+                      filters.dailyPctMin === null
+                        ? { dailyPctDays: null, dailyPctMax: null }
+                        : { dailyPctMax: null },
+                    )
                   }
                 }}
                 onBlur={() => {
@@ -576,8 +647,15 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
         {/* 5. 行业分布 */}
         <section className="ws-section">
           <div className="ws-sec-head">
-            <span>行业板块</span>
-            <button type="button" className="ws-sec-link" onClick={onOpenSectorHeat}>
+            <span>行业板块{hasMoreIndustries && !showAllIndustries ? ` (Top ${industries.length})` : ""}</span>
+            <button
+              type="button"
+              className="ws-sec-link"
+              onClick={() => {
+                closeIfMobile()
+                onOpenSectorHeat()
+              }}
+            >
               热度透视 →
             </button>
           </div>
@@ -589,7 +667,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
               onClick={() => onChangeFilters({ industry: "all" })}
             >
               <span className="ws-rail-label">全部行业</span>
-              <span className="ws-rail-count font-mono">{dayTotal}</span>
+              <span className="ws-rail-count font-mono">{effectiveIndustryTotal}</span>
             </button>
             {industries.map((item) => {
               const on = filters.industry === item.name
@@ -606,6 +684,15 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                 </button>
               )
             })}
+            {hasMoreIndustries ? (
+              <button
+                type="button"
+                className="ws-sec-link ws-more-ind-btn"
+                onClick={onToggleAllIndustries}
+              >
+                {showAllIndustries ? "收起至 Top 12" : `展开全部 ${totalIndustryCount} 个行业`}
+              </button>
+            ) : null}
           </div>
         </section>
 
@@ -642,25 +729,57 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
 
           <div className="ws-foot-actions">
             <div className="ws-export-row">
-              <button type="button" onClick={() => onExport("html")} title="导出交互式 HTML 单页">
+              <button
+                type="button"
+                onClick={() => {
+                  closeIfMobile()
+                  onExport("html")
+                }}
+                title="导出当前榜单交互式 HTML 单页"
+              >
                 HTML
               </button>
-              <button type="button" onClick={() => onExport("csv")} title="导出 CSV 表格">
+              <button
+                type="button"
+                onClick={() => {
+                  closeIfMobile()
+                  onExport("csv")
+                }}
+                title={`导出当前筛选的 ${filteredCount ?? snapshot.count} 只股票为 CSV`}
+              >
                 CSV
               </button>
-              <button type="button" onClick={() => onExport("json")} title="导出 JSON 数据">
+              <button
+                type="button"
+                onClick={() => {
+                  closeIfMobile()
+                  onExport("json")
+                }}
+                title={`导出当前筛选的 ${filteredCount ?? snapshot.count} 只股票为 JSON`}
+              >
                 JSON
               </button>
             </div>
             <button
               type="button"
               className={`ws-log-btn${showLogBar ? " on" : ""}`}
-              onClick={onToggleLogBar}
+              onClick={() => {
+                closeIfMobile()
+                onToggleLogBar()
+              }}
             >
               {showLogBar ? "隐藏运行日志" : "显示运行日志"}
             </button>
           </div>
         </section>
+
+        {filteredCount != null ? (
+          <div className="ws-mobile-foot">
+            <button type="button" className="btn primary ws-mobile-apply" onClick={onCloseMobile}>
+              查看 {filteredCount} 只标的
+            </button>
+          </div>
+        ) : null}
       </aside>
     </>
   )

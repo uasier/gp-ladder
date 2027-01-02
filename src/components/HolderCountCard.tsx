@@ -19,7 +19,7 @@ function HolderBody({ view, onRetry }: { view: HolderPresentation; onRetry: () =
   if (view.kind === "ok") {
     return (
       <div className="modern-kv-grid">
-        <div className="kv-box">
+        <div className="kv-box full-col">
           <span className="kv-k">股东人数</span>
           <span className="kv-v font-mono">{view.value}</span>
         </div>

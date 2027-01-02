@@ -51,7 +51,8 @@ export function useLongPress(onLongPress: (x: number, y: number) => void, ms = L
     }
     return {
       onPointerDown: (e: ReactPointerEvent) => {
-        if (e.pointerType === "mouse" && e.button !== 0) return
+        // 仅在触摸/手写笔上启用长按菜单；桌面端有右键与「…」按钮，避免按住鼠标左键或慢点击误弹菜单。
+        if (e.pointerType === "mouse") return
         if (activePointerId.current != null && activePointerId.current !== e.pointerId) {
           cancel()
           return
@@ -64,6 +65,13 @@ export function useLongPress(onLongPress: (x: number, y: number) => void, ms = L
         timer.current = window.setTimeout(() => {
           timer.current = null
           consumed.current = true
+          if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+            try {
+              navigator.vibrate(12)
+            } catch {
+              // 忽略无震动权限设备
+            }
+          }
           cb.current(start.current.x, start.current.y)
         }, ms)
       },

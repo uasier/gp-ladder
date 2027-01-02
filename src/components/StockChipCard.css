@@ -8,6 +8,13 @@
   padding: 6px 2px;
 }
 
+.chip-card-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .chip-stage-badge {
   font-size: 10.5px;
   font-weight: 650;
@@ -25,9 +32,9 @@
 }
 
 .chip-stage-badge.tone-ok {
-  background: rgba(34, 197, 94, 0.14);
-  color: var(--down);
-  border: 1px solid rgba(34, 197, 94, 0.35);
+  background: var(--up-bg);
+  color: var(--up);
+  border: 1px solid var(--up-border);
 }
 
 .chip-stage-badge.tone-warn {
@@ -127,13 +134,25 @@ html[data-theme="light"] .chip-cyan {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 6px;
+  padding: 2px 7px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border);
   background: var(--surface-subtle);
   color: var(--muted);
   font-size: 10.5px;
   font-weight: 550;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.chip-check-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.chip-check-pill.is-selected {
+  box-shadow: 0 0 0 1px var(--accent);
+  border-color: var(--accent);
 }
 
 .chip-check-pill em {
@@ -146,6 +165,26 @@ html[data-theme="light"] .chip-cyan {
   background: var(--up-bg);
   color: var(--up);
   font-weight: 650;
+}
+
+.chip-check-detail {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-sub);
+  background: var(--surface-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  padding: 5px 8px;
+}
+
+.chip-check-detail strong {
+  color: var(--text);
+}
+
+html.is-mobile .chip-check-pill {
+  min-height: 28px;
+  padding: 3px 9px;
+  font-size: 11.5px;
 }
 
 .chip-levels-box {

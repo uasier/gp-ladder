@@ -33,11 +33,17 @@ import {
   groupByStrategyTier,
   type StrategyId,
 } from "../strategies"
-import type { BoardKind, HighlightRule, StockRow, ViewMode } from "../types"
+import type { BoardKind, HighlightRule, SortDir, SortKey, StockRow, ViewMode } from "../types"
 import { TonghuashunButton } from "./TonghuashunButton"
 
 const CARD_BATCH = 96
 const LIST_BATCH = 120
+
+function hasActiveTextSelection(): boolean {
+  if (typeof window === "undefined") return false
+  const sel = window.getSelection?.()
+  return Boolean(sel && !sel.isCollapsed && sel.toString().trim().length > 0)
+}
 
 type Props = {
   rows: StockRow[]
@@ -45,7 +51,12 @@ type Props = {
   viewMode: ViewMode
   rule: HighlightRule
   selectedCode: string | null
+  loading?: boolean
   refreshing: boolean
+  sortKey?: SortKey
+  sortDir?: SortDir
+  onSortColumn?: (key: SortKey) => void
+  onCopyError?: () => void
   onRefresh: () => void
   onReset: () => void
   onSelect: (code: string) => void
@@ -67,7 +78,12 @@ export const Ladder = memo(function Ladder({
   viewMode,
   rule,
   selectedCode,
+  loading = false,
   refreshing,
+  sortKey,
+  sortDir = "desc",
+  onSortColumn,
+  onCopyError,
   onRefresh,
   onReset,
   onSelect,
@@ -162,7 +178,11 @@ export const Ladder = memo(function Ladder({
   const handleCopyCode = useCallback(async (code: string) => {
     const seq = ++copySeqRef.current
     const ok = await copyText(code)
-    if (!ok || seq !== copySeqRef.current) return
+    if (seq !== copySeqRef.current) return
+    if (!ok) {
+      onCopyError?.()
+      return
+    }
     setCopiedCode(code)
     if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current)
     copyTimerRef.current = window.setTimeout(() => {
@@ -171,7 +191,7 @@ export const Ladder = memo(function Ladder({
         setCopiedCode((cur) => (cur === code ? null : cur))
       }
     }, 1200)
-  }, [])
+  }, [onCopyError])
 
   const strategyEvalOpts = useMemo(
     () => ({
@@ -194,9 +214,9 @@ export const Ladder = memo(function Ladder({
     [filtered, viewMode, recentUptrend, strategyId, strategyEvalOpts],
   )
 
-  // 当键盘切股或外部跳转选中超出当前分批渲染范围的标的时，自动扩展渲染上限确保节点可见并能 scrollIntoView。
+  // 当键盘切股或外部跳转（历史回溯/板块热度/AI选股）选中标的时，自动扩展分批上限并平滑滚入视口。
   useEffect(() => {
-    if (!selectedCode || filtered.length <= visibleLimit) return
+    if (!selectedCode) return
     let targetIdx = -1
     if (viewMode === "list") {
       targetIdx = filtered.findIndex((row) => row["股票代码"] === selectedCode)
@@ -211,9 +231,22 @@ export const Ladder = memo(function Ladder({
         offset += g.items.length
       }
     }
-    if (targetIdx >= visibleLimit) {
+    if (targetIdx < 0) return
+    if (filtered.length > visibleLimit && targetIdx >= visibleLimit) {
       const next = Math.min(filtered.length, Math.ceil((targetIdx + 1) / batchSize) * batchSize)
       setLimitState({ list: filtered, mode: viewMode, limit: next })
+    }
+    let innerFrame = 0
+    const frame = window.requestAnimationFrame(() => {
+      innerFrame = window.requestAnimationFrame(() => {
+        document
+          .querySelector<HTMLElement>(`[data-stock-code="${selectedCode}"]`)
+          ?.scrollIntoView?.({ block: "nearest" })
+      })
+    })
+    return () => {
+      window.cancelAnimationFrame(frame)
+      if (innerFrame) window.cancelAnimationFrame(innerFrame)
     }
   }, [selectedCode, filtered, groups, viewMode, visibleLimit, batchSize])
 
@@ -267,6 +300,17 @@ export const Ladder = memo(function Ladder({
   )
 
   if (!rows.length) {
+    if (loading || refreshing) {
+      return (
+        <div className="empty-state-modern ladder-loading-state" role="status" aria-live="polite">
+          <div className="empty-icon-wrap">
+            <span className="refresh-banner-spinner" aria-hidden="true" />
+          </div>
+          <h3>{refreshing ? "正在同步最新行情…" : "正在读取本地快照…"}</h3>
+          <p>请稍候，数据就绪后将立即呈现。</p>
+        </div>
+      )
+    }
     return (
       <div className="empty-state-modern">
         <div className="empty-icon-wrap">
@@ -297,18 +341,54 @@ export const Ladder = memo(function Ladder({
         <p>
           {strategyId
             ? "当前策略在当前行情与附加筛选下暂无命中标的，可切换上方策略、放宽附加条件或刷新全市场行情。"
-            : "当前筛选条件或关键词过滤了所有股票，可一键恢复默认视图。"}
+            : "当前筛选条件或关键词过滤了所有股票，可一键清空筛选查看全部标的。"}
         </p>
-        <button type="button" className="btn" onClick={onReset}>
-          重置筛选条件
+        <button type="button" className="btn primary" onClick={onReset}>
+          {strategyId ? "清空附加筛选" : "清空全部筛选"}
         </button>
       </div>
     )
   }
 
-  if (viewMode === "list") {
+  const renderSortTh = (label: string, key: SortKey, className = "num") => {
+    const active = sortKey === key
+    const ariaSort = active ? (sortDir === "asc" ? "ascending" : "descending") : "none"
+    if (!onSortColumn) {
+      return <th className={className}>{label}</th>
+    }
     return (
-      <div className="table-wrap">
+      <th className={className} aria-sort={ariaSort}>
+        <button
+          type="button"
+          className={`table-sort-btn${active ? " is-active" : ""}`}
+          onClick={() => onSortColumn(key)}
+          title={`按${label}排序（点击切换升降序）`}
+        >
+          <span>{label}</span>
+          {active ? (
+            <span className="table-sort-dir" aria-hidden="true">
+              {sortDir === "asc" ? "↑" : "↓"}
+            </span>
+          ) : null}
+        </button>
+      </th>
+    )
+  }
+
+  if (viewMode === "list") {
+    const primarySortKey: SortKey = strategyId ? "strategyScore" : "days"
+    const heroSortKey: SortKey =
+      strategyId === "jjzt-open-red"
+        ? "todayPct"
+        : strategyId
+          ? "strategyScore"
+          : recentUptrend
+            ? "trendPct"
+            : board === "jjzt"
+              ? "todayPct"
+              : "pct"
+    return (
+      <div className={`table-wrap${loading ? " is-loading-dim" : ""}`}>
         <table className="list modern-table">
           <colgroup>
             <col className="col-w-stock" />
@@ -326,9 +406,9 @@ export const Ladder = memo(function Ladder({
           <thead>
             <tr>
               <th>标的</th>
-              <th className="num">{strategyId ? "契合" : board === "lxsz" ? "连涨" : "连板"}</th>
-              <th className="num">
-                {strategyId === "jjzt-open-red"
+              {renderSortTh(strategyId ? "契合" : board === "lxsz" ? "连涨" : "连板", primarySortKey)}
+              {renderSortTh(
+                strategyId === "jjzt-open-red"
                   ? "今开"
                   : strategyId === "zt-strong-first-board"
                     ? "首封"
@@ -338,14 +418,15 @@ export const Ladder = memo(function Ladder({
                         ? "趋势"
                         : board === "jjzt"
                           ? "今开"
-                          : "累计"}
-              </th>
-              <th className="num">现价</th>
-              <th className="num">今日</th>
-              <th className="num">实体</th>
-              <th className="num">散户</th>
-              <th className="num">换手</th>
-              <th className="num">量比</th>
+                          : "累计",
+                heroSortKey,
+              )}
+              {renderSortTh("现价", "price")}
+              {renderSortTh("今日", "todayPct")}
+              {renderSortTh("实体", "bodyPct")}
+              {renderSortTh("散户", "retail")}
+              {renderSortTh("换手", "todayTurnover")}
+              {renderSortTh("量比", "volumeRatio")}
               <th>行业</th>
               <th className="col-action">操作</th>
             </tr>
@@ -365,6 +446,7 @@ export const Ladder = memo(function Ladder({
                   item={item}
                   rule={rule}
                   active={selectedCode === code}
+                  copied={copiedCode === code}
                   board={board}
                   dailyPctDays={dailyPctDays}
                   recentUptrend={recentUptrend}
@@ -373,6 +455,7 @@ export const Ladder = memo(function Ladder({
                   strategyIncludeAccel={strategyIncludeAccel}
                   isMobile={isMobile}
                   onSelect={onSelect}
+                  onCopyCode={handleCopyCode}
                   onContextStock={onContextStock}
                   consumeLongPressClick={press.consumeClick}
                   watched={checkWatched(code)}
@@ -395,7 +478,7 @@ export const Ladder = memo(function Ladder({
 
   return (
     <div
-      className="ladder-list"
+      className={`ladder-list${loading ? " is-loading-dim" : ""}`}
       onPointerDown={handleContainerPointerDown}
       onPointerMove={press.onPointerMove}
       onPointerUp={press.onPointerUp}
@@ -558,6 +641,7 @@ const StockTableRow = memo(function StockTableRow({
   item,
   rule,
   active,
+  copied,
   board,
   dailyPctDays,
   recentUptrend,
@@ -566,6 +650,7 @@ const StockTableRow = memo(function StockTableRow({
   strategyIncludeAccel,
   isMobile,
   onSelect,
+  onCopyCode,
   onContextStock,
   consumeLongPressClick,
   watched = false,
@@ -574,6 +659,7 @@ const StockTableRow = memo(function StockTableRow({
   item: StockRow
   rule: HighlightRule
   active: boolean
+  copied: boolean
   board: BoardKind
   dailyPctDays?: number | null
   recentUptrend?: boolean
@@ -582,6 +668,7 @@ const StockTableRow = memo(function StockTableRow({
   strategyIncludeAccel?: boolean
   isMobile: boolean
   onSelect: (code: string) => void
+  onCopyCode: (code: string) => void
   onContextStock: (item: StockRow, x: number, y: number) => void
   consumeLongPressClick: (e: SyntheticEvent) => boolean
   watched?: boolean
@@ -668,7 +755,7 @@ const StockTableRow = memo(function StockTableRow({
         }
       }}
       onClick={(e) => {
-        if (consumeLongPressClick(e)) return
+        if (consumeLongPressClick(e) || hasActiveTextSelection()) return
         onSelect(code)
       }}
       onContextMenu={(e) => {
@@ -679,8 +766,19 @@ const StockTableRow = memo(function StockTableRow({
       <td>
         <div className="table-stock-cell">
           {hl ? <span className="hl-dot" title="满足精选规则" /> : null}
-          <span className="table-stock-name">{item["股票简称"]}</span>
-          <span className="table-stock-code">{code}</span>
+          <span className="table-stock-name" title={item["股票简称"]}>{item["股票简称"]}</span>
+          <button
+            type="button"
+            className={`code-copy-inline${copied ? " copied" : ""}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              onCopyCode(code)
+            }}
+            title="点击复制股票代码"
+          >
+            {copied ? "已复制" : code}
+          </button>
           {stratEval && stratTel?.conc70 != null ? (
             <span className="table-trend-tag" title={`${stratEval.stageLabel} · ${stratEval.summaryBadge}`}>
               集中{stratTel.conc70.toFixed(1)}%
@@ -878,7 +976,7 @@ const StockCard = memo(function StockCard({
         }
       }}
       onClick={(e) => {
-        if (consumeLongPressClick(e)) return
+        if (consumeLongPressClick(e) || hasActiveTextSelection()) return
         onSelect(code)
       }}
       onContextMenu={(e) => {

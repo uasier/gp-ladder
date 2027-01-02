@@ -64,6 +64,34 @@
   color: var(--accent);
 }
 
+.ctx-menu .ths-open-btn {
+  height: auto;
+  min-height: 0;
+  width: 100%;
+  justify-content: flex-start;
+  background: transparent;
+  border: 0;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-weight: inherit;
+  color: var(--text);
+}
+
+.ctx-menu .ths-open-btn:hover,
+.ctx-menu .ths-open-btn:focus-visible {
+  background: var(--surface-card-hover);
+  color: var(--accent);
+}
+
+.ctx-cancel-btn {
+  margin-top: 4px;
+  border-top: 1px solid var(--border) !important;
+  border-radius: 0 0 var(--radius-md, 12px) var(--radius-md, 12px) !important;
+  justify-content: center;
+  color: var(--muted) !important;
+  font-weight: 600 !important;
+}
+
 html.is-mobile .ctx-mask {
   background: rgba(0, 0, 0, 0.5);
 }
@@ -100,6 +128,7 @@ html.is-mobile .ctx-menu button {
 
 html.is-mobile .ctx-menu .ths-open-btn {
   width: 100%;
+  height: auto;
   justify-content: flex-start;
   min-height: 48px;
   padding: 12px 14px;

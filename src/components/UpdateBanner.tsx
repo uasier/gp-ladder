@@ -7,6 +7,7 @@ type Props = {
   onView: () => void
   onInstall: () => void
   onLater: () => void
+  onSkipVersion?: () => void
 }
 
 export const UpdateBanner = memo(function UpdateBanner({
@@ -15,6 +16,7 @@ export const UpdateBanner = memo(function UpdateBanner({
   onView,
   onInstall,
   onLater,
+  onSkipVersion,
 }: Props) {
   if (!info?.available) return null
   return (
@@ -30,9 +32,19 @@ export const UpdateBanner = memo(function UpdateBanner({
         <button type="button" className="btn primary" disabled={installing} onClick={onInstall}>
           {installing ? "正在下载…" : info.assetUrl ? "下载安装包" : "打开发布页"}
         </button>
-        <button type="button" className="btn" onClick={onLater}>
+        <button type="button" className="btn" onClick={onLater} title="本次会话暂不提示，下次启动再提醒">
           稍后
         </button>
+        {onSkipVersion ? (
+          <button
+            type="button"
+            className="btn"
+            onClick={onSkipVersion}
+            title={`不再提示 v${info.latestVersion} 更新`}
+          >
+            跳过此版
+          </button>
+        ) : null}
       </span>
     </div>
   )

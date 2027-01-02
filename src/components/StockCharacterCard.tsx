@@ -39,9 +39,12 @@ function CharacterBody({ view, onRetry }: { view: CharacterPresentation; onRetry
             <span className="kv-v font-mono">{row.value}</span>
           </div>
         ))}
-        <p className="character-note">{view.message}</p>
-        <p className="character-note">{view.ruleNote}</p>
-        <p className="character-source">来源：{view.source}</p>
+        <details className="character-details">
+          <summary>查看股性说明与评分细则</summary>
+          <p className="character-note">{view.message}</p>
+          <p className="character-note">{view.ruleNote}</p>
+          <p className="character-source">来源：{view.source}</p>
+        </details>
       </div>
     )
   }

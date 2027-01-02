@@ -72,8 +72,17 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   contain: layout style;
-  padding: 12px 20px 18px;
+  padding: 0 20px 18px;
+}
+
+.sector-heat-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding-top: 24px;
 }
 
 .sector-heat-table {
@@ -82,12 +91,19 @@
   font-size: 12.5px;
 }
 
+.sector-heat-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+}
+
 .sector-heat-table th {
   text-align: left;
   color: var(--muted);
   font-size: 11.5px;
   font-weight: 650;
-  padding: 8px 10px;
+  padding: 10px;
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
@@ -180,11 +196,13 @@
   background: var(--surface-subtle);
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 @media (max-width: 680px) {
   .sector-heat-body {
-    padding: 8px 12px 16px;
+    padding: 0 12px 16px;
   }
   .sector-hide-sm {
     display: none;
@@ -196,6 +214,9 @@ html.is-mobile .sector-heat-modal {
   max-width: 100%;
   max-height: 92dvh;
   border-radius: 20px 20px 0 0;
-  padding-bottom: env(safe-area-inset-bottom);
   animation: mobile-sheet-slide-up 0.24s var(--ease-spring);
+}
+
+html.is-mobile .sector-heat-modal > footer {
+  padding-bottom: calc(10px + env(safe-area-inset-bottom));
 }

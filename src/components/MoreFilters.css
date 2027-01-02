@@ -46,7 +46,9 @@
 
 .more-filters-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   contain: layout style;
   padding: 18px 20px;
 }
@@ -88,6 +90,32 @@
 .filters input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-bg);
+}
+
+.filters input[aria-invalid="true"] {
+  border-color: var(--up);
+}
+
+.range-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.range-swap-btn {
+  padding: 1px 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.range-swap-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-light, var(--accent));
 }
 
 .filter-item {
@@ -208,6 +236,9 @@ html.is-mobile .more-filters-modal {
   border-left: 0;
   border-right: 0;
   border-bottom: 0;
-  padding-bottom: env(safe-area-inset-bottom);
   animation: mobile-sheet-slide-up 0.24s var(--ease-spring);
+}
+
+html.is-mobile .more-filters-modal .modal-footer {
+  padding-bottom: calc(12px + env(safe-area-inset-bottom));
 }

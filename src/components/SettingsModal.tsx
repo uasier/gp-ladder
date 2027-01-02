@@ -76,7 +76,11 @@ export function SettingsModal({
   const [tab, setTab] = useState<Tab>("crawl")
   const [backupBusy, setBackupBusy] = useState(false)
   const [backupFeedback, setBackupFeedback] = useState<{ ok: boolean; message: string } | null>(null)
+  const [pendingBackup, setPendingBackup] = useState<{ raw: string; summary: string } | null>(null)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const [confirmResetAll, setConfirmResetAll] = useState(false)
   const backupFileRef = useRef<HTMLInputElement>(null)
+  const backdropDownRef = useRef(false)
   const [maxPagesText, setMaxPagesText] = useState("0")
   const [apiKey, setApiKey] = useState("")
   const [clearSavedKey, setClearSavedKey] = useState(false)
@@ -152,6 +156,9 @@ export function SettingsModal({
     setTestResult(null)
     setSaveError(null)
     setBackupFeedback(null)
+    setPendingBackup(null)
+    setConfirmDiscard(false)
+    setConfirmResetAll(false)
     setTab(initialTab)
     setActiveScene(initialPromptScene)
     setActiveKind("analysis")
@@ -278,6 +285,32 @@ export function SettingsModal({
   const deepseekReady = isDeepseekConfigured(settings)
   const parsedMaxPages = Math.max(0, Math.floor(Number(maxPagesText.trim()) || 0))
   const tabOrder: Tab[] = ["crawl", "deepseek", "about"]
+  const sceneOrder: PromptEditorScene[] = [...(Object.keys(SCENE_CONFIGS) as PromptScene[]), "pick"]
+
+  const isDirty = Boolean(
+    settings &&
+      (parsedMaxPages !== Math.max(0, Math.floor(settings.maxPages || 0)) ||
+        apiKey.trim() !== "" ||
+        clearSavedKey ||
+        baseUrl.trim() !== (settings.deepseekBaseUrl || "https://api.deepseek.com").trim() ||
+        model.trim() !== (settings.deepseekModel || "deepseek-chat").trim() ||
+        prompts.lxszAnalysis !== (settings.analysisPrompt || DEFAULT_ANALYSIS_PROMPT) ||
+        prompts.lxszScore !== (settings.scorePrompt || DEFAULT_SCORE_PROMPT) ||
+        prompts.ztAnalysis !== (settings.ztAnalysisPrompt || DEFAULT_ZT_ANALYSIS_PROMPT) ||
+        prompts.ztScore !== (settings.ztScorePrompt || DEFAULT_ZT_SCORE_PROMPT) ||
+        prompts.jjztAnalysis !== (settings.jjztAnalysisPrompt || DEFAULT_JJZT_ANALYSIS_PROMPT) ||
+        prompts.jjztScore !== (settings.jjztScorePrompt || DEFAULT_JJZT_SCORE_PROMPT) ||
+        prompts.stockPick !== (settings.stockPickPrompt || DEFAULT_STOCK_PICK_PROMPT)),
+  )
+
+  function requestClose() {
+    if (saving) return
+    if (isDirty) {
+      setConfirmDiscard(true)
+      return
+    }
+    onClose()
+  }
 
   function handleTabKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return
@@ -295,11 +328,34 @@ export function SettingsModal({
     })
   }
 
+  function handleSceneTabKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return
+    e.preventDefault()
+    const idx = sceneOrder.indexOf(activeScene)
+    const nextScene =
+      e.key === "Home"
+        ? sceneOrder[0]
+        : e.key === "End"
+          ? sceneOrder[sceneOrder.length - 1]
+          : sceneOrder[(idx + (e.key === "ArrowRight" ? 1 : -1) + sceneOrder.length) % sceneOrder.length]
+    setActiveScene(nextScene)
+    if (nextScene === "pick") setActiveKind("analysis")
+    window.requestAnimationFrame(() => {
+      document.getElementById(`settings-scene-tab-${nextScene}`)?.focus()
+    })
+  }
+
   return (
     <div
       className="modal-backdrop"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !saving) onClose()
+        backdropDownRef.current = e.target === e.currentTarget
+      }}
+      onClick={(e) => {
+        if (backdropDownRef.current && e.target === e.currentTarget) {
+          requestClose()
+        }
+        backdropDownRef.current = false
       }}
     >
       <div
@@ -307,22 +363,58 @@ export function SettingsModal({
         className="modal settings-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="设置与算法配置"
+        aria-labelledby="settings-modal-title"
         tabIndex={-1}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+            e.stopPropagation()
+            if (confirmDiscard) {
+              setConfirmDiscard(false)
+            } else {
+              requestClose()
+            }
+          }
+        }}
       >
         <header>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <h2>系统偏好与算法配置</h2>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <h2 id="settings-modal-title">系统偏好与算法配置</h2>
             {deepseekReady ? (
               <span className="badge" style={{ fontSize: 11, background: "var(--accent-bg)", color: "var(--accent)" }}>
                 AI 就绪
               </span>
             ) : null}
+            {isDirty ? (
+              <span className="settings-dirty-pill" role="status">
+                未保存修改
+              </span>
+            ) : null}
           </div>
-          <button ref={closeBtnRef} type="button" className="btn" onClick={onClose} disabled={saving} aria-label="关闭设置 (Esc)">
+          <button ref={closeBtnRef} type="button" className="btn" onClick={requestClose} disabled={saving} aria-label="关闭设置 (Esc)">
             关闭
           </button>
         </header>
+
+        {confirmDiscard ? (
+          <div className="settings-confirm-bar" role="alertdialog" aria-label="确认放弃未保存修改">
+            <span>当前有未保存的配置修改，确定放弃并关闭吗？</span>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button type="button" className="btn" onClick={() => setConfirmDiscard(false)}>
+                继续编辑
+              </button>
+              <button
+                type="button"
+                className="btn danger"
+                onClick={() => {
+                  setConfirmDiscard(false)
+                  onClose()
+                }}
+              >
+                放弃并关闭
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         <div className="settings-tabs" role="tablist" aria-label="设置分类" onKeyDown={handleTabKeyDown}>
           <button
@@ -439,11 +531,60 @@ export function SettingsModal({
                           const file = e.target.files?.[0]
                           e.target.value = ""
                           if (!file) return
-                          setBackupBusy(true)
                           setBackupFeedback(null)
                           void file
                             .text()
-                            .then((raw) => onImportBackup(raw))
+                            .then(async (raw) => {
+                              const { parseBackupPayload } = await import("../backup")
+                              const parsed = parseBackupPayload(raw)
+                              const promptCount = Object.values(parsed.prompts ?? {}).filter(
+                                (v) => typeof v === "string" && v.trim() !== "",
+                              ).length
+                              const aiCount = (parsed.aiAnalyzeHistory?.length ?? 0) + (parsed.aiPickHistory?.length ?? 0)
+                              const summary = `识别到 ${parsed.watchlist.length} 只自选、${parsed.customPresets.length} 套模板、${aiCount} 条 AI 档案${promptCount > 0 ? `，以及 ${promptCount} 项自定义提示词（将覆盖现有提示词）` : ""}。确认恢复？`
+                              if (mountedRef.current) setPendingBackup({ raw, summary })
+                            })
+                            .catch((err) => {
+                              if (mountedRef.current) {
+                                setPendingBackup(null)
+                                setBackupFeedback({ ok: false, message: errorMessage(err, "备份文件无法解析") })
+                              }
+                            })
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={backupBusy}
+                        onClick={() => backupFileRef.current?.click()}
+                      >
+                        {backupBusy ? "处理中…" : "导入恢复 (.json)"}
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+                {pendingBackup ? (
+                  <div className="settings-inline-confirm" role="alertdialog" aria-label="确认导入恢复备份">
+                    <span>{pendingBackup.summary}</span>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={backupBusy}
+                        onClick={() => setPendingBackup(null)}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        className="btn primary"
+                        disabled={backupBusy}
+                        onClick={() => {
+                          if (!onImportBackup) return
+                          const raw = pendingBackup.raw
+                          setBackupBusy(true)
+                          setBackupFeedback(null)
+                          void onImportBackup(raw)
                             .then((res) => {
                               if (!mountedRef.current) return
                               const msg = typeof res === "string" ? res : res.message
@@ -459,27 +600,24 @@ export function SettingsModal({
                                   stockPick: nextView.stockPickPrompt || DEFAULT_STOCK_PICK_PROMPT,
                                 })
                               }
+                              setPendingBackup(null)
                               setBackupFeedback({ ok: true, message: msg })
                             })
                             .catch((err) => {
-                              if (mountedRef.current) setBackupFeedback({ ok: false, message: errorMessage(err, "恢复备份失败") })
+                              if (mountedRef.current) {
+                                setBackupFeedback({ ok: false, message: errorMessage(err, "恢复备份失败") })
+                              }
                             })
                             .finally(() => {
                               if (mountedRef.current) setBackupBusy(false)
                             })
                         }}
-                      />
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={backupBusy}
-                        onClick={() => backupFileRef.current?.click()}
                       >
-                        {backupBusy ? "处理中…" : "导入恢复 (.json)"}
+                        {backupBusy ? "恢复中…" : "确认恢复"}
                       </button>
-                    </>
-                  ) : null}
-                </div>
+                    </div>
+                  </div>
+                ) : null}
                 {backupFeedback ? (
                   <p
                     className={backupFeedback.ok ? "muted" : "up"}
@@ -507,10 +645,11 @@ export function SettingsModal({
                 </span>
               </div>
 
-              <label className="field">
-                <span>API Key（支持 DeepSeek / OpenAI 兼容接口）</span>
+              <div className="field">
+                <label htmlFor="settings-api-key">API Key（支持 DeepSeek / OpenAI 兼容接口）</label>
                 <div className="field-inline">
                   <input
+                    id="settings-api-key"
                     type={showKey ? "text" : "password"}
                     autoComplete="off"
                     value={apiKey}
@@ -542,6 +681,15 @@ export function SettingsModal({
                     >
                       清除
                     </button>
+                  ) : clearSavedKey && settings?.hasDeepseekKey && !apiKey.trim() ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setClearSavedKey(false)}
+                      title="保留原已保存的 API Key"
+                    >
+                      撤销清除
+                    </button>
                   ) : null}
                   <button
                     type="button"
@@ -553,7 +701,7 @@ export function SettingsModal({
                     {testing ? "测试中…" : "测试连接"}
                   </button>
                 </div>
-              </label>
+              </div>
 
               {testResult ? (
                 <div
@@ -605,6 +753,7 @@ export function SettingsModal({
                   onClick={() => {
                     setModel("deepseek-chat")
                     setBaseUrl("https://api.deepseek.com")
+                    setClearSavedKey(false)
                   }}
                   title="DeepSeek V3 通用高速对话模型"
                 >
@@ -617,6 +766,7 @@ export function SettingsModal({
                   onClick={() => {
                     setModel("deepseek-reasoner")
                     setBaseUrl("https://api.deepseek.com")
+                    setClearSavedKey(false)
                   }}
                   title="DeepSeek R1 深度思考推理模型"
                 >
@@ -636,6 +786,11 @@ export function SettingsModal({
                   本机 Ollama
                 </button>
               </div>
+              {clearSavedKey && settings?.hasDeepseekKey && !apiKey.trim() ? (
+                <p className="up" style={{ margin: "6px 0 0", fontSize: 11.5 }} role="status">
+                  将在点击「保存配置」后清除本机已保存的 API Key（如需保留请点上方「撤销清除」）。
+                </p>
+              ) : null}
             </div>
 
             {/* 模块2: 分场景提示词展示与编辑逻辑 */}
@@ -657,20 +812,44 @@ export function SettingsModal({
                   >
                     恢复该场景默认
                   </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ fontSize: 11, padding: "3px 8px" }}
-                    onClick={handleResetAllScenes}
-                    title="恢复全部榜单及 AI 选股的默认提示词"
-                  >
-                    恢复全部默认
-                  </button>
+                  {confirmResetAll ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn danger"
+                        style={{ fontSize: 11, padding: "3px 8px" }}
+                        onClick={() => {
+                          handleResetAllScenes()
+                          setConfirmResetAll(false)
+                        }}
+                      >
+                        确认恢复全部？
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ fontSize: 11, padding: "3px 8px" }}
+                        onClick={() => setConfirmResetAll(false)}
+                      >
+                        取消
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ fontSize: 11, padding: "3px 8px" }}
+                      onClick={() => setConfirmResetAll(true)}
+                      title="恢复全部榜单及 AI 选股的默认提示词"
+                    >
+                      恢复全部默认
+                    </button>
+                  )}
                 </div>
               </div>
 
               {/* 场景选择切换器 */}
-              <div className="prompt-scene-tabs" role="tablist" aria-label="提示词场景切换">
+              <div className="prompt-scene-tabs" role="tablist" aria-label="提示词场景切换" onKeyDown={handleSceneTabKeyDown}>
                 {(Object.keys(SCENE_CONFIGS) as PromptScene[]).map((key) => {
                   const cfg = SCENE_CONFIGS[key]
                   const isActive = activeScene === key
@@ -680,6 +859,7 @@ export function SettingsModal({
                   return (
                     <button
                       key={key}
+                      id={`settings-scene-tab-${key}`}
                       type="button"
                       role="tab"
                       aria-selected={isActive}
@@ -692,6 +872,7 @@ export function SettingsModal({
                   )
                 })}
                 <button
+                  id="settings-scene-tab-pick"
                   type="button"
                   role="tab"
                   aria-selected={activeScene === "pick"}
@@ -829,12 +1010,6 @@ export function SettingsModal({
                   value={currentPromptText}
                   onChange={(e) => updateCurrentPrompt(e.target.value)}
                   placeholder="在此编辑提示词..."
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 12.5,
-                    lineHeight: 1.55,
-                    width: "100%",
-                  }}
                 />
               </label>
             </div>
@@ -967,10 +1142,10 @@ export function SettingsModal({
                   : "配置修改后点击保存立即生效"}
           </span>
           <div style={{ display: "flex", gap: 10 }}>
-            <button type="button" className="btn" onClick={onClose} disabled={saving}>
-              {tab === "about" ? "关闭" : "取消"}
+            <button type="button" className="btn" onClick={requestClose} disabled={saving}>
+              {tab === "about" && !isDirty ? "关闭" : "取消"}
             </button>
-            {tab !== "about" ? (
+            {tab !== "about" || isDirty ? (
               <button
                 type="button"
                 className="btn primary"
@@ -978,10 +1153,12 @@ export function SettingsModal({
                 onClick={() => {
                   const cleanUrl = baseUrl.trim()
                   if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
+                    setTab("deepseek")
                     setSaveError("API 接口地址需以 http:// 或 https:// 开头")
                     return
                   }
                   setSaveError(null)
+                  setConfirmDiscard(false)
                   const nextKeyPatch = apiKey.trim()
                     ? { deepseekApiKey: apiKey.trim() }
                     : clearSavedKey

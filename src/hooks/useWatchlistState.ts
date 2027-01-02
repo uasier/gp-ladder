@@ -30,9 +30,32 @@ type Params = {
   pageRef: React.MutableRefObject<AppPage>
   boardRef: React.MutableRefObject<BoardKind>
   unmountedRef: React.MutableRefObject<boolean>
-  showBanner: (text: string, tone: "busy" | "success" | "error") => void
+  showBanner: (
+    text: string,
+    tone: "busy" | "success" | "error",
+    action?: { label: string; onClick: () => void },
+  ) => void
   safeLog: (level: "info" | "warn" | "error", source: string, message: string) => void
   onCloseMenu: () => void
+}
+
+function entryToRestoreInput(entry: WatchEntry): WatchInput {
+  const source =
+    entry.source === "lxsz" || entry.source === "zt" || entry.source === "jjzt"
+      ? entry.source
+      : "manual"
+  return {
+    code: entry.code,
+    name: entry.name,
+    industry: entry.industry,
+    addedDate: entry.addedDate,
+    addedPrice: entry.addedPrice,
+    reason: entry.reason,
+    source,
+    group: entry.group ?? "",
+    targetPrice: entry.targetPrice ?? null,
+    stopPrice: entry.stopPrice ?? null,
+  }
 }
 
 export function useWatchlistState({
@@ -331,6 +354,7 @@ export function useWatchlistState({
   const removeWatch = useCallback(
     async (code: string) => {
       const normalized = normalizeStockCode(code) || code
+      const removedEntry = watchlistRef.current.find((item) => item.code === normalized) ?? null
       try {
         const view = await removeWatchlist(normalized)
         if (unmountedRef.current) return
@@ -341,7 +365,26 @@ export function useWatchlistState({
           return next
         })
         setWatchSelectedCode((cur) => (cur === normalized ? null : cur))
-        showBanner("已移出自选", "success")
+        showBanner(
+          removedEntry ? `已移出自选 ${removedEntry.name}` : "已移出自选",
+          "success",
+          removedEntry
+            ? {
+                label: "撤销",
+                onClick: () => {
+                  void addWatchlist(entryToRestoreInput(removedEntry))
+                    .then((restored) => {
+                      if (unmountedRef.current) return
+                      setWatchlist(restored.items)
+                      showBanner(`已恢复自选 ${removedEntry.name}`, "success")
+                    })
+                    .catch((err) => {
+                      if (!unmountedRef.current) showBanner(errorMessage(err, "撤销恢复失败"), "error")
+                    })
+                },
+              }
+            : undefined,
+        )
       } catch (error) {
         if (!unmountedRef.current) showBanner(errorMessage(error, "移出自选失败"), "error")
         throw error
@@ -368,18 +411,39 @@ export function useWatchlistState({
 
   const handleBatchRemoveWatch = useCallback(
     async (codes: string[]) => {
+      const codeSet = new Set(codes)
+      const removedEntries = watchlistRef.current.filter((item) => codeSet.has(item.code))
       try {
         const view = await batchRemoveWatchlist(codes)
         if (unmountedRef.current) return
-        const removedSet = new Set(codes)
         setWatchlist(view.items)
         setWatchQuotes((current) => {
           const next = { ...current }
-          for (const code of removedSet) delete next[code]
+          for (const code of codeSet) delete next[code]
           return next
         })
-        setWatchSelectedCode((cur) => (cur && removedSet.has(cur) ? null : cur))
-        showBanner(`已批量移除 ${codes.length} 只自选`, "success")
+        setWatchSelectedCode((cur) => (cur && codeSet.has(cur) ? null : cur))
+        showBanner(
+          `已批量移除 ${codes.length} 只自选`,
+          "success",
+          removedEntries.length > 0
+            ? {
+                label: "撤销",
+                onClick: () => {
+                  void batchAddWatchlist(removedEntries.map(entryToRestoreInput))
+                    .then((res) => {
+                      if (unmountedRef.current) return
+                      prevWatchCountRef.current = res.view.items.length
+                      setWatchlist(res.view.items)
+                      showBanner(`已恢复 ${res.added} 只自选`, "success")
+                    })
+                    .catch((err) => {
+                      if (!unmountedRef.current) showBanner(errorMessage(err, "撤销恢复失败"), "error")
+                    })
+                },
+              }
+            : undefined,
+        )
       } catch (error) {
         if (!unmountedRef.current) showBanner(errorMessage(error, "批量移除失败"), "error")
         throw error

@@ -3,6 +3,7 @@ import { copyText } from "../clipboard"
 
 export function useCopyFeedback(timeoutMs = 1800, resetKey?: string | null) {
   const [copied, setCopied] = useState(false)
+  const [failed, setFailed] = useState(false)
   const mountedRef = useRef(true)
   const seqRef = useRef(0)
   const timerRef = useRef<number | null>(null)
@@ -27,15 +28,26 @@ export function useCopyFeedback(timeoutMs = 1800, resetKey?: string | null) {
     seqRef.current += 1
     clearTimer()
     setCopied(false)
+    setFailed(false)
   }, [resetKey, clearTimer])
 
   const copy = useCallback(
     async (text: string) => {
       const seq = ++seqRef.current
       const ok = await copyText(text)
-      if (!mountedRef.current || seq !== seqRef.current || !ok) return false
-      setCopied(true)
+      if (!mountedRef.current || seq !== seqRef.current) return false
       clearTimer()
+      if (!ok) {
+        setCopied(false)
+        setFailed(true)
+        timerRef.current = window.setTimeout(() => {
+          timerRef.current = null
+          if (mountedRef.current && seq === seqRef.current) setFailed(false)
+        }, timeoutMs)
+        return false
+      }
+      setFailed(false)
+      setCopied(true)
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null
         if (mountedRef.current && seq === seqRef.current) {
@@ -47,5 +59,5 @@ export function useCopyFeedback(timeoutMs = 1800, resetKey?: string | null) {
     [timeoutMs, clearTimer],
   )
 
-  return { copied, copy }
+  return { copied, failed, copy }
 }

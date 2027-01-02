@@ -1,13 +1,15 @@
-import { memo, useMemo } from "react"
+import { memo, useEffect, useMemo, useState } from "react"
 import "./StockChipCard.css"
 import { analyzeStockChips } from "../chipAnalysis"
-import { useAsyncStockResource } from "../hooks/useAsyncStockResource"
+import { useAsyncStockResource, type AsyncResourcePhase } from "../hooks/useAsyncStockResource"
 import { clearStockKline, loadStockKline } from "../kline"
-import type { StockRow } from "../types"
+import type { StockKlineView, StockRow } from "../types"
 
 type Props = {
   code: string
   item?: StockRow | null
+  klinePhase?: AsyncResourcePhase<StockKlineView>
+  onRetryKline?: () => void
 }
 
 function fmtSigned(v: number | null, suffix = "%"): string {
@@ -15,8 +17,41 @@ function fmtSigned(v: number | null, suffix = "%"): string {
   return `${v > 0 ? "+" : ""}${v.toFixed(1)}${suffix}`
 }
 
-export const StockChipCard = memo(function StockChipCard({ code, item = null }: Props) {
-  const { phase } = useAsyncStockResource(code, loadStockKline, clearStockKline, "筹码分析暂不可用")
+export const StockChipCard = memo(function StockChipCard(props: Props) {
+  if (props.klinePhase) {
+    return (
+      <StockChipCardView
+        code={props.code}
+        item={props.item ?? null}
+        phase={props.klinePhase}
+        onRetry={props.onRetryKline}
+      />
+    )
+  }
+  return <StockChipCardSelfLoad code={props.code} item={props.item ?? null} />
+})
+
+function StockChipCardSelfLoad({ code, item }: { code: string; item: StockRow | null }) {
+  const { phase, retry } = useAsyncStockResource(code, loadStockKline, clearStockKline, "筹码分析暂不可用")
+  return <StockChipCardView code={code} item={item} phase={phase} onRetry={retry} />
+}
+
+function StockChipCardView({
+  code,
+  item,
+  phase,
+  onRetry,
+}: {
+  code: string
+  item: StockRow | null
+  phase: AsyncResourcePhase<StockKlineView>
+  onRetry?: () => void
+}) {
+  const [selectedCheckId, setSelectedCheckId] = useState<string | null>(null)
+
+  useEffect(() => {
+    setSelectedCheckId(null)
+  }, [code])
 
   const analysis = useMemo(() => {
     if (phase.kind !== "ok" || phase.data.bars.length < 10) return null
@@ -34,11 +69,42 @@ export const StockChipCard = memo(function StockChipCard({ code, item = null }: 
     )
   }
 
-  if (!analysis) return null
+  if (phase.kind === "error") {
+    return (
+      <div className="drawer-card-group">
+        <div className="drawer-group-title">
+          <span>筹码结构与蓄势诊断</span>
+        </div>
+        <div className="chip-card-status chip-card-status-row">
+          <span>{phase.message || "筹码分析暂不可用"}</span>
+          {onRetry ? (
+            <button type="button" className="btn" onClick={onRetry}>
+              重试
+            </button>
+          ) : null}
+        </div>
+      </div>
+    )
+  }
+
+  if (!analysis) {
+    const count = phase.data.bars.length
+    return (
+      <div className="drawer-card-group">
+        <div className="drawer-group-title">
+          <span>筹码结构与蓄势诊断</span>
+        </div>
+        <div className="chip-card-status">
+          日 K 样本不足（当前 {count} 日，至少需要 10 日），暂无法计算 CYQ 筹码峰。
+        </div>
+      </div>
+    )
+  }
 
   const profitPct = Math.max(0, Math.min(100, analysis.profitRatio))
   const overheadPct = Math.max(0, Math.min(100, analysis.overheadTotal))
   const highBiasWarn = analysis.biasMa5 != null && analysis.biasMa5 > 10
+  const selectedCheck = analysis.checks.find((c) => c.id === selectedCheckId) ?? null
 
   return (
     <div className="drawer-card-group chip-diag-card">
@@ -96,19 +162,31 @@ export const StockChipCard = memo(function StockChipCard({ code, item = null }: 
         </div>
       </div>
 
-      {/* 4 组「筹码轻·蓄势突破」硬规则逐项核验 */}
+      {/* 4 组「筹码轻·蓄势突破」硬规则逐项核验（支持点击/点按展开明细） */}
       <div className="chip-checks-row" aria-label="蓄势突破四维体检">
-        {analysis.checks.map((chk) => (
-          <span
-            key={chk.id}
-            className={`chip-check-pill${chk.passed ? " is-pass" : ""}`}
-            title={chk.detail}
-          >
-            <em>{chk.passed ? "✓" : "·"}</em>
-            {chk.label}
-          </span>
-        ))}
+        {analysis.checks.map((chk) => {
+          const isSelected = selectedCheckId === chk.id
+          return (
+            <button
+              key={chk.id}
+              type="button"
+              className={`chip-check-pill${chk.passed ? " is-pass" : ""}${isSelected ? " is-selected" : ""}`}
+              aria-pressed={isSelected}
+              title={`${chk.detail}（点击展开详情）`}
+              onClick={() => setSelectedCheckId((cur) => (cur === chk.id ? null : chk.id))}
+            >
+              <em>{chk.passed ? "✓" : "·"}</em>
+              {chk.label}
+            </button>
+          )
+        })}
       </div>
+      {selectedCheck ? (
+        <div className="chip-check-detail font-mono" role="note">
+          <strong>{selectedCheck.label}：</strong>
+          {selectedCheck.detail}
+        </div>
+      ) : null}
 
       {/* 关键支撑阻力位 */}
       <div className="chip-levels-box">
@@ -129,4 +207,4 @@ export const StockChipCard = memo(function StockChipCard({ code, item = null }: 
       </div>
     </div>
   )
-})
+}

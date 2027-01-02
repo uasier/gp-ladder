@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from "react"
 
 type Props = {
   label: string
+  modal?: boolean
   onReset?: () => void
   children: ReactNode
 }
@@ -27,17 +28,39 @@ export class FeatureErrorBoundary extends Component<Props, State> {
     this.props.onReset?.()
   }
 
+  private handleReload = () => {
+    if (typeof window !== "undefined") window.location.reload()
+  }
+
   render() {
     if (this.state.error) {
-      return (
-        <div className="empty-state-modern" role="alert">
-          <h3>{this.props.label}加载失败</h3>
-          <p>{this.state.error}</p>
-          <button type="button" className="btn primary" onClick={this.handleReset}>
-            重试 / 关闭
-          </button>
+      const card = (
+        <div className={this.props.modal ? "modal" : "empty-state-modern"} role="alert">
+          <h3 style={{ margin: "0 0 8px" }}>{this.props.label}加载失败</h3>
+          <p className="muted" style={{ margin: "0 0 14px", fontSize: 12.5 }}>{this.state.error}</p>
+          <div style={{ display: "flex", gap: 8, justifyContent: this.props.modal ? "flex-end" : "center" }}>
+            <button type="button" className="btn" onClick={this.handleReload}>
+              刷新页面
+            </button>
+            <button type="button" className="btn primary" onClick={this.handleReset}>
+              重试 / 关闭
+            </button>
+          </div>
         </div>
       )
+      if (this.props.modal) {
+        return (
+          <div
+            className="modal-backdrop"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) this.handleReset()
+            }}
+          >
+            {card}
+          </div>
+        )
+      }
+      return card
     }
     return this.props.children
   }

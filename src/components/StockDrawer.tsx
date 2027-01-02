@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react"
 import "./StockDrawer.css"
 import { isTauri } from "../api"
+import { useAsyncStockResource } from "../hooks/useAsyncStockResource"
 import { useCopyFeedback } from "../hooks/useCopyFeedback"
 import { useDialogFocus } from "../hooks/useDialogFocus"
 import { useIsMobile } from "../hooks/useIsMobile"
+import { clearStockKline, loadStockKline } from "../kline"
 import { HolderCountCard } from "./HolderCountCard"
 import { StockCharacterCard } from "./StockCharacterCard"
 import { StockChipCard } from "./StockChipCard"
@@ -49,9 +51,17 @@ type Props = {
   onRemoveWatch?: () => void
   lastAiRecord?: { score: number | null; scoreLabel?: string; createdAt: string } | null
   onOpenAiHistory?: (code: string) => void
+  onPrev?: () => void
+  onNext?: () => void
+  positionLabel?: string
 }
 
-export function StockDrawer({
+export function StockDrawer(props: Props) {
+  if (!props.item) return null
+  return <StockDrawerContent {...props} item={props.item} />
+}
+
+function StockDrawerContent({
   item,
   rule,
   inline = false,
@@ -65,22 +75,64 @@ export function StockDrawer({
   onRemoveWatch,
   lastAiRecord = null,
   onOpenAiHistory,
-}: Props) {
+  onPrev,
+  onNext,
+  positionLabel,
+}: Omit<Props, "item"> & { item: StockRow }) {
   const [confirmRemove, setConfirmRemove] = useState(false)
+  const [dragY, setDragY] = useState(0)
   const isMobile = useIsMobile()
   const panelRef = useRef<HTMLElement>(null)
+  const bodyScrollRef = useRef<HTMLDivElement>(null)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
-  const itemCode = item?.["股票代码"]
-  const { copied, copy } = useCopyFeedback(1600, itemCode ?? null)
+  const swipeStartRef = useRef<{ y: number; at: number } | null>(null)
+  const itemCode = item["股票代码"]
+  const { copied, copy } = useCopyFeedback(1600, itemCode)
+  const { phase: klinePhase, retry: retryKline } = useAsyncStockResource(
+    itemCode,
+    loadStockKline,
+    clearStockKline,
+    "日 K 数据暂时不可用",
+  )
 
   useEffect(() => {
     setConfirmRemove(false)
+    setDragY(0)
+    if (bodyScrollRef.current) {
+      bodyScrollRef.current.scrollTop = 0
+    }
   }, [itemCode, watchEntry?.code])
 
   // 仅在浮层抽屉模式下捕获对话框焦点；宽屏内嵌分屏模式允许自由点选左侧榜单与方向键切股
   useDialogFocus(Boolean(itemCode) && !inline, panelRef, closeBtnRef)
 
-  if (!item) return null
+  function handleSwipeStart(e: React.TouchEvent) {
+    if (inline || !isMobile) return
+    const touch = e.touches[0]
+    if (!touch) return
+    swipeStartRef.current = { y: touch.clientY, at: Date.now() }
+  }
+
+  function handleSwipeMove(e: React.TouchEvent) {
+    if (!swipeStartRef.current) return
+    const touch = e.touches[0]
+    if (!touch) return
+    const dy = touch.clientY - swipeStartRef.current.y
+    if (dy > 0) setDragY(Math.min(dy, 320))
+  }
+
+  function handleSwipeEnd() {
+    if (!swipeStartRef.current) return
+    const elapsed = Math.max(1, Date.now() - swipeStartRef.current.at)
+    const fastSwipe = dragY > 45 && elapsed < 260
+    swipeStartRef.current = null
+    if (dragY > 85 || fastSwipe) {
+      setDragY(0)
+      onClose()
+      return
+    }
+    setDragY(0)
+  }
   const hasStreak = Boolean(item["连板天数"] || item["连涨天数"])
   const streakDays = Number(item["连板天数"] || item["连涨天数"]) || 0
   const hasStreakPct =
@@ -141,25 +193,47 @@ export function StockDrawer({
       <aside
         ref={panelRef}
         className={inline ? "inspector-pane" : "drawer open modern-drawer"}
+        style={
+          !inline && isMobile && dragY > 0
+            ? { transform: `translateY(${dragY}px)`, transition: "none" }
+            : undefined
+        }
+        data-stock-drawer="true"
         role={inline ? "complementary" : "dialog"}
         aria-modal={inline ? undefined : "true"}
         aria-label={`${item["股票简称"] || code} 标的详情`}
         tabIndex={-1}
       >
-        {!inline ? <div className="drawer-handle" /> : null}
+        {!inline ? (
+          <div
+            className="drawer-handle-area"
+            onTouchStart={handleSwipeStart}
+            onTouchMove={handleSwipeMove}
+            onTouchEnd={handleSwipeEnd}
+            onTouchCancel={handleSwipeEnd}
+          >
+            <div className="drawer-handle" />
+          </div>
+        ) : null}
 
         {/* 顶部标头 */}
-        <div className="inspector-head">
+        <div
+          className="inspector-head"
+          onTouchStart={handleSwipeStart}
+          onTouchMove={handleSwipeMove}
+          onTouchEnd={handleSwipeEnd}
+          onTouchCancel={handleSwipeEnd}
+        >
           <div className="inspector-title-col">
             <div className="inspector-name-line">
               <h2>{item["股票简称"]}</h2>
               <button
                 type="button"
-                className="inspector-code-btn font-mono"
+                className={`inspector-code-btn font-mono${copied ? " copied" : ""}`}
                 onClick={() => void copy(code)}
                 title="点击复制股票代码"
               >
-                {copied ? "已复制" : code}
+                {copied ? "已复制 ✓" : code}
               </button>
             </div>
             <div className="drawer-tag-row">
@@ -192,20 +266,49 @@ export function StockDrawer({
             </div>
           </div>
 
-          <button
-            ref={closeBtnRef}
-            type="button"
-            className="drawer-close-btn"
-            onClick={onClose}
-            title="关闭详情 (Esc)"
-            aria-label="关闭详情"
-          >
-            ✕
-          </button>
+          <div className="inspector-head-actions">
+            {onPrev || onNext ? (
+              <div className="drawer-nav-group" role="group" aria-label="切换上下标的">
+                <button
+                  type="button"
+                  className="drawer-nav-btn"
+                  onClick={onPrev}
+                  disabled={!onPrev}
+                  title="上一只 (↑ / k)"
+                  aria-label="上一只标的"
+                >
+                  ‹
+                </button>
+                {positionLabel ? (
+                  <span className="drawer-nav-pos font-mono">{positionLabel}</span>
+                ) : null}
+                <button
+                  type="button"
+                  className="drawer-nav-btn"
+                  onClick={onNext}
+                  disabled={!onNext}
+                  title="下一只 (↓ / j)"
+                  aria-label="下一只标的"
+                >
+                  ›
+                </button>
+              </div>
+            ) : null}
+            <button
+              ref={closeBtnRef}
+              type="button"
+              className="drawer-close-btn"
+              onClick={onClose}
+              title="关闭详情 (Esc)"
+              aria-label="关闭详情"
+            >
+              ✕
+            </button>
+          </div>
         </div>
 
         {/* 滚动主体 */}
-        <div className="drawer-body-scroll">
+        <div ref={bodyScrollRef} className="drawer-body-scroll">
           {/* TradingView 风格实时报价带 */}
           <div className="inspector-quote-hero">
             <div className="inspector-quote-main">
@@ -227,11 +330,21 @@ export function StockDrawer({
             </div>
           </div>
 
-          {/* 可切周期 20/45/90 日 SVG K 线迷你图 + 右侧 CYQ 筹码峰 + 自选参考线 */}
-          <StockKlineCard code={code} watchEntry={watchEntry} />
+          {/* 可切周期 20/45/90/260 日 SVG K 线迷你图 + 右侧 CYQ 筹码峰 + 自选参考线 */}
+          <StockKlineCard
+            code={code}
+            watchEntry={watchEntry}
+            klinePhase={klinePhase}
+            onRetryKline={retryKline}
+          />
 
-          {/* 筹码结构与蓄势诊断卡（共用 K 线缓存，零额外网络请求） */}
-          <StockChipCard code={code} item={item} />
+          {/* 筹码结构与蓄势诊断卡（与 K 线共享同一次异步加载与重试） */}
+          <StockChipCard
+            code={code}
+            item={item}
+            klinePhase={klinePhase}
+            onRetryKline={retryKline}
+          />
 
           {/* 自选记录卡 */}
           {watchEntry ? (
@@ -422,9 +535,9 @@ export function StockDrawer({
 
         {/* 底部精简动作条 */}
         <div className="modern-drawer-actions">
-          {!watchEntry && onWatch ? (
+          {onWatch ? (
             <button type="button" className="btn" onClick={onWatch}>
-              + 自选
+              {watchEntry ? "编辑自选" : "+ 自选"}
             </button>
           ) : null}
           {onAnalyze ? (

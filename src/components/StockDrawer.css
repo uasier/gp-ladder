@@ -89,6 +89,60 @@
   color: var(--text);
 }
 
+.inspector-code-btn.copied {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-light);
+}
+
+.inspector-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.drawer-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--surface-input);
+}
+
+.drawer-nav-btn {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-sub);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.drawer-nav-btn:hover:not(:disabled) {
+  background: var(--surface-subtle-hover);
+  color: var(--text);
+}
+
+.drawer-nav-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.drawer-nav-pos {
+  font-size: 10px;
+  color: var(--muted);
+  padding: 0 3px;
+  white-space: nowrap;
+}
+
 .drawer-tag-row {
   display: flex;
   align-items: center;
@@ -136,6 +190,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   contain: layout style;
   padding: 12px 14px 16px;
   display: flex;
@@ -254,6 +309,41 @@
   justify-self: start;
 }
 
+.character-details {
+  grid-column: 1 / -1;
+  background: var(--surface-card);
+}
+
+.character-details summary {
+  cursor: pointer;
+  padding: 6px 9px;
+  font-size: 11px;
+  color: var(--muted);
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.character-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.character-details summary::after {
+  content: "▾";
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.character-details[open] summary::after {
+  content: "▴";
+}
+
+.character-details summary:hover {
+  color: var(--text);
+}
+
 .kv-k {
   font-size: 10.5px;
   color: var(--muted);
@@ -347,12 +437,36 @@ html.is-mobile .drawer {
   animation: mobile-sheet-slide-up 0.22s var(--ease-spring);
 }
 
+html.is-mobile .drawer-handle-area {
+  padding: 8px 0 4px;
+  touch-action: none;
+  cursor: grab;
+}
+
 html.is-mobile .drawer-handle {
   width: 36px;
   height: 4px;
   border-radius: 99px;
   background: var(--border-strong);
-  margin: 8px auto 0;
+  margin: 0 auto;
+}
+
+html.is-mobile .inspector-code-btn {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+html.is-mobile .drawer-nav-btn {
+  width: 30px;
+  height: 30px;
+  font-size: 16px;
+}
+
+html.is-mobile .drawer-close-btn {
+  width: 34px;
+  height: 34px;
+  font-size: 14px;
 }
 
 html.is-mobile .modern-drawer-actions {

@@ -33,8 +33,45 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   contain: layout style;
   padding: 16px 20px;
+}
+.settings-dirty-pill {
+  font-size: 11px;
+  font-weight: 650;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--gold);
+  background: var(--gold-bg);
+  border: 1px solid var(--gold-border);
+}
+.settings-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 20px;
+  background: var(--up-bg);
+  border-bottom: 1px solid var(--up-border);
+  color: var(--text);
+  font-size: 12px;
+}
+.settings-inline-confirm {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--gold-border);
+  background: var(--gold-bg);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .settings-modal > footer {
   padding: 12px 20px;
@@ -373,6 +410,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
@@ -428,9 +466,13 @@ html.is-mobile .settings-modal {
   border-right: 0 !important;
   border-bottom: 0 !important;
   margin-top: 0 !important;
-  padding-bottom: calc(16px + env(safe-area-inset-bottom)) !important;
+  padding-bottom: 0 !important;
   box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.5) !important;
   animation: mobile-sheet-slide-up 0.24s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1)) !important;
+}
+
+html.is-mobile .settings-modal > footer {
+  padding-bottom: calc(14px + env(safe-area-inset-bottom));
 }
 
 html.is-mobile .settings-tabs {

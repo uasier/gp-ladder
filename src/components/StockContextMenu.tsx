@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import "./StockContextMenu.css"
+import { useIsMobile } from "../hooks/useIsMobile"
 import { TonghuashunButton } from "./TonghuashunButton"
 
 type Props = {
@@ -15,6 +16,8 @@ type Props = {
   onClose: () => void
 }
 
+const MASK_DISMISS_GRACE_MS = 360
+
 export function StockContextMenu({
   x,
   y,
@@ -27,7 +30,9 @@ export function StockContextMenu({
   onDetail,
   onClose,
 }: Props) {
+  const isMobile = useIsMobile()
   const menuRef = useRef<HTMLDivElement>(null)
+  const mountedAtRef = useRef(Date.now())
   const [pos, setPos] = useState(() => ({
     left: Math.max(8, Math.min(x, window.innerWidth - 220)),
     top: Math.max(8, Math.min(y, window.innerHeight - 240)),
@@ -47,11 +52,17 @@ export function StockContextMenu({
     const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])].filter(
       (el) => el.offsetParent !== null,
     )
-    items[0]?.focus()
+    items[0]?.focus({ preventScroll: true })
     return () => {
-      if (previous?.isConnected) previous.focus()
+      if (previous?.isConnected) previous.focus({ preventScroll: true })
     }
   }, [])
+
+  function handleMaskDismiss() {
+    // 移动端长按 480ms 弹出菜单后，浏览器可能滞后 20–150ms 补发原生 contextmenu/click，避免误关菜单
+    if (Date.now() - mountedAtRef.current < MASK_DISMISS_GRACE_MS) return
+    onClose()
+  }
 
   function handleMenuKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
     const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])].filter(
@@ -86,10 +97,10 @@ export function StockContextMenu({
     <>
       <div
         className="ctx-mask"
-        onClick={onClose}
+        onClick={handleMaskDismiss}
         onContextMenu={(e) => {
           e.preventDefault()
-          onClose()
+          handleMaskDismiss()
         }}
       />
       <div
@@ -127,6 +138,11 @@ export function StockContextMenu({
           </svg>
           查看标的详情
         </button>
+        {isMobile ? (
+          <button type="button" role="menuitem" className="ctx-cancel-btn" onClick={onClose}>
+            取消
+          </button>
+        ) : null}
       </div>
     </>
   )

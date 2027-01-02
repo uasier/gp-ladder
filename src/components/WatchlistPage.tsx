@@ -23,6 +23,7 @@ import {
   watchGroupOptions,
   watchIndustryOptions,
   watchMarketOptions,
+  type WatchAlertFilter,
   type WatchColumnId,
   type WatchPrefs,
   type WatchQuery,
@@ -62,6 +63,8 @@ type Props = {
   error: string | null
   refreshing: boolean
   quoteError: string | null
+  selectedCode?: string | null
+  requestedAlertFilter?: { filter: WatchAlertFilter; nonce: number } | null
   searchRef?: RefObject<HTMLInputElement | null>
   onAdd: () => void
   onEdit: (entry: WatchEntry) => void
@@ -73,6 +76,7 @@ type Props = {
   onRefresh: () => void
   onRetry: () => void
   onOpenPage: (page: BoardKind) => void
+  onVisibleCodesChange?: (codes: string[]) => void
 }
 
 const SORTS: Array<[string, string]> = [
@@ -127,6 +131,8 @@ export function WatchlistPage({
   error,
   refreshing,
   quoteError,
+  selectedCode = null,
+  requestedAlertFilter = null,
   searchRef,
   onAdd,
   onEdit,
@@ -138,6 +144,7 @@ export function WatchlistPage({
   onRefresh,
   onRetry,
   onOpenPage,
+  onVisibleCodesChange,
 }: Props) {
   const [initialState] = useState(readStoredPrefs)
   const [prefs, setPrefs] = useState<WatchPrefs>(initialState.prefs)
@@ -205,6 +212,23 @@ export function WatchlistPage({
 
   const alerts = useMemo(() => countWatchAlerts(items, quotes), [items, quotes])
 
+  const activeAlertFilter: WatchAlertFilter =
+    query.alertFilter || (query.onlyAlerts ? "all" : "")
+
+  useEffect(() => {
+    if (!requestedAlertFilter?.nonce) return
+    setQuery((prev) => ({
+      ...prev,
+      alertFilter: requestedAlertFilter.filter,
+      onlyAlerts: requestedAlertFilter.filter === "all",
+    }))
+  }, [requestedAlertFilter])
+
+  useEffect(() => {
+    if (!onVisibleCodesChange) return
+    onVisibleCodesChange(visible.map((item) => item.code))
+  }, [visible, onVisibleCodesChange])
+
   useEffect(() => {
     setQuery((prev) => {
       let changed = false
@@ -224,13 +248,19 @@ export function WatchlistPage({
         next.market = ""
         changed = true
       }
-      if (prev.onlyAlerts && alerts.total === 0) {
+      const curAlert: WatchAlertFilter = prev.alertFilter || (prev.onlyAlerts ? "all" : "")
+      if (
+        (curAlert === "all" && alerts.total === 0) ||
+        (curAlert === "hit-target" && alerts.target === 0) ||
+        (curAlert === "hit-stop" && alerts.stop === 0)
+      ) {
+        next.alertFilter = ""
         next.onlyAlerts = false
         changed = true
       }
       return changed ? next : prev
     })
-  }, [groups, hasUngrouped, industries, markets, alerts.total])
+  }, [groups, hasUngrouped, industries, markets, alerts.total, alerts.target, alerts.stop])
   const { above, below, avgReturn, winRate, avgToday } = useMemo(() => {
     let upCount = 0
     let downCount = 0
@@ -262,6 +292,11 @@ export function WatchlistPage({
   }, [items, quotes])
   const effectiveExportScope = exportScope === "filtered" && visible.length === 0 ? "all" : exportScope
   const exportCount = effectiveExportScope === "all" ? items.length : visible.length
+  const activeRangeCount = useMemo(
+    () =>
+      Object.values(query.ranges).filter((r) => Boolean(r && (r.min.trim() || r.max.trim()))).length,
+    [query.ranges],
+  )
   const hasWatchFilter = useMemo(
     () =>
       Boolean(
@@ -269,13 +304,45 @@ export function WatchlistPage({
           query.market ||
           query.industry ||
           query.group ||
-          query.onlyAlerts ||
-          Object.values(query.ranges).some((r) => Boolean(r && (r.min.trim() || r.max.trim()))),
+          activeAlertFilter ||
+          activeRangeCount > 0,
       ),
-    [query],
+    [query.keyword, query.market, query.industry, query.group, activeAlertFilter, activeRangeCount],
   )
+  const visibleCodeSet = useMemo(() => new Set(visible.map((item) => item.code)), [visible])
+  const visibleSelectedCodes = useMemo(
+    () => [...selectedCodes].filter((code) => visibleCodeSet.has(code)),
+    [selectedCodes, visibleCodeSet],
+  )
+  const hiddenSelectedCount = selectedCodes.size - visibleSelectedCodes.length
   const allVisibleSelected =
     visible.length > 0 && visible.every((item) => selectedCodes.has(item.code))
+
+  function toggleAlertFilter(target: Exclude<WatchAlertFilter, "">) {
+    setQuery((prev) => {
+      const cur: WatchAlertFilter = prev.alertFilter || (prev.onlyAlerts ? "all" : "")
+      const next: WatchAlertFilter = cur === target ? "" : target
+      return { ...prev, alertFilter: next, onlyAlerts: next === "all" }
+    })
+  }
+
+  function togglePanel(which: "filters" | "columns" | "export") {
+    if (which === "filters") {
+      setFiltersOpen((v) => !v)
+      setColumnsOpen(false)
+      setExportOpen(false)
+    } else if (which === "columns") {
+      setColumnsOpen((v) => !v)
+      setFiltersOpen(false)
+      setExportOpen(false)
+    } else {
+      setExportNote(null)
+      setExportScope(visible.length === 0 ? "all" : "filtered")
+      setExportOpen((v) => !v)
+      setFiltersOpen(false)
+      setColumnsOpen(false)
+    }
+  }
   const sortValue = watchSortValue(sortKey, sortDir)
   const sortOptions = SORTS.some(([value]) => value === sortValue)
     ? SORTS
@@ -337,13 +404,19 @@ export function WatchlistPage({
   }, [visible])
 
   async function runBatchGroup(groupName: string) {
-    if (!onBatchGroup || selectedCodes.size === 0 || batchBusy) return
+    if (!onBatchGroup || visibleSelectedCodes.length === 0 || batchBusy) return
+    const targetCodes = [...visibleSelectedCodes]
     setBatchBusy(true)
     try {
-      await onBatchGroup([...selectedCodes], groupName.trim())
+      await onBatchGroup(targetCodes, groupName.trim())
       if (mountedRef.current) {
         setBatchGroupDraft("")
-        setSelectedCodes(new Set())
+        const done = new Set(targetCodes)
+        setSelectedCodes((prev) => {
+          const next = new Set(prev)
+          for (const c of done) next.delete(c)
+          return next
+        })
       }
     } catch {
       /* 上层已通过 banner 提示失败 */
@@ -353,12 +426,18 @@ export function WatchlistPage({
   }
 
   async function runBatchRemove() {
-    if (!onBatchRemove || selectedCodes.size === 0 || batchBusy) return
+    if (!onBatchRemove || visibleSelectedCodes.length === 0 || batchBusy) return
+    const targetCodes = [...visibleSelectedCodes]
     setBatchBusy(true)
     try {
-      await onBatchRemove([...selectedCodes])
+      await onBatchRemove(targetCodes)
       if (mountedRef.current) {
-        setSelectedCodes(new Set())
+        const done = new Set(targetCodes)
+        setSelectedCodes((prev) => {
+          const next = new Set(prev)
+          for (const c of done) next.delete(c)
+          return next
+        })
         setBatchConfirmRemove(false)
       }
     } catch {
@@ -451,9 +530,10 @@ export function WatchlistPage({
         {alerts.target > 0 ? (
           <button
             type="button"
-            className="watch-alert-summary is-target"
-            onClick={() => setQuery((prev) => ({ ...prev, onlyAlerts: !prev.onlyAlerts }))}
-            title="点击筛选已触发价格提醒的自选"
+            className={`watch-alert-summary is-target${activeAlertFilter === "hit-target" ? " on" : ""}`}
+            aria-pressed={activeAlertFilter === "hit-target"}
+            onClick={() => toggleAlertFilter("hit-target")}
+            title="点击仅看已达到目标价的自选"
           >
             达目标 {alerts.target}
           </button>
@@ -461,9 +541,10 @@ export function WatchlistPage({
         {alerts.stop > 0 ? (
           <button
             type="button"
-            className="watch-alert-summary is-stop"
-            onClick={() => setQuery((prev) => ({ ...prev, onlyAlerts: !prev.onlyAlerts }))}
-            title="点击筛选已触发价格提醒的自选"
+            className={`watch-alert-summary is-stop${activeAlertFilter === "hit-stop" ? " on" : ""}`}
+            aria-pressed={activeAlertFilter === "hit-stop"}
+            onClick={() => toggleAlertFilter("hit-stop")}
+            title="点击仅看已触及止损价的自选"
           >
             触止损 {alerts.stop}
           </button>
@@ -475,8 +556,8 @@ export function WatchlistPage({
         <div className="watch-group-bar" role="region" aria-label="自选分组与提醒筛选">
           <button
             type="button"
-            className={`watch-group-pill${!query.group && !query.onlyAlerts ? " on" : ""}`}
-            onClick={() => setQuery((prev) => ({ ...prev, group: "", onlyAlerts: false }))}
+            className={`watch-group-pill${!query.group && !activeAlertFilter ? " on" : ""}`}
+            onClick={() => setQuery((prev) => ({ ...prev, group: "", alertFilter: "", onlyAlerts: false }))}
           >
             全部 ({items.length})
           </button>
@@ -509,8 +590,9 @@ export function WatchlistPage({
           {alerts.total > 0 ? (
             <button
               type="button"
-              className={`watch-group-pill is-alert${query.onlyAlerts ? " on" : ""}`}
-              onClick={() => setQuery((prev) => ({ ...prev, onlyAlerts: !prev.onlyAlerts }))}
+              className={`watch-group-pill is-alert${activeAlertFilter === "all" ? " on" : ""}`}
+              aria-pressed={activeAlertFilter === "all"}
+              onClick={() => toggleAlertFilter("all")}
             >
               仅看触发提醒 ({alerts.total})
             </button>
@@ -583,18 +665,29 @@ export function WatchlistPage({
                 {sortOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </label>
-            <button type="button" className={`btn${filtersOpen ? " primary" : ""}`} aria-expanded={filtersOpen} onClick={() => setFiltersOpen((open) => !open)}>区间筛选</button>
-            <button type="button" className={`btn${columnsOpen ? " primary" : ""}`} aria-expanded={columnsOpen} onClick={() => setColumnsOpen((open) => !open)}>展示字段</button>
             <button
               type="button"
-              className="btn"
+              className={`btn${filtersOpen ? " primary" : ""}`}
+              aria-expanded={filtersOpen}
+              onClick={() => togglePanel("filters")}
+            >
+              区间筛选{activeRangeCount > 0 ? ` (${activeRangeCount})` : ""}
+            </button>
+            <button
+              type="button"
+              className={`btn${columnsOpen ? " primary" : ""}`}
+              aria-expanded={columnsOpen}
+              onClick={() => togglePanel("columns")}
+            >
+              展示字段
+            </button>
+            <button
+              type="button"
+              className={`btn${exportOpen ? " primary" : ""}`}
+              aria-expanded={exportOpen}
               disabled={items.length === 0}
               title={items.length === 0 ? "没有可导出的自选" : "导出 Excel"}
-              onClick={() => {
-                setExportNote(null)
-                setExportScope(visible.length === 0 ? "all" : "filtered")
-                setExportOpen((open) => !open)
-              }}
+              onClick={() => togglePanel("export")}
             >
               导出 Excel
             </button>
@@ -740,7 +833,12 @@ export function WatchlistPage({
           {selectedCodes.size > 0 && (onBatchGroup || onBatchRemove) ? (
             <div className="watch-batch-bar" role="region" aria-label="批量操作">
               <div className="watch-batch-bar-left">
-                <strong>已选 {selectedCodes.size} 只</strong>
+                <strong>当前已选 {visibleSelectedCodes.length} 只</strong>
+                {hiddenSelectedCount > 0 ? (
+                  <span className="watch-batch-hidden-note">
+                    另有 {hiddenSelectedCount} 只在当前筛选外（不参与本次批量操作）
+                  </span>
+                ) : null}
                 <button type="button" className="btn" onClick={toggleSelectAllVisible} disabled={batchBusy}>
                   {allVisibleSelected ? "取消全选当前" : `全选当前 (${visible.length})`}
                 </button>
@@ -758,7 +856,13 @@ export function WatchlistPage({
               </div>
               <div className="watch-batch-bar-right">
                 {onBatchGroup ? (
-                  <div className="watch-batch-group-form">
+                  <form
+                    className="watch-batch-group-form"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      void runBatchGroup(batchGroupDraft)
+                    }}
+                  >
                     <input
                       type="text"
                       maxLength={WATCH_GROUP_MAX}
@@ -774,14 +878,13 @@ export function WatchlistPage({
                       ))}
                     </datalist>
                     <button
-                      type="button"
+                      type="submit"
                       className="btn"
-                      disabled={batchBusy}
-                      onClick={() => void runBatchGroup(batchGroupDraft)}
+                      disabled={batchBusy || visibleSelectedCodes.length === 0}
                     >
                       {batchGroupDraft.trim() ? "应用分组" : "清除分组"}
                     </button>
-                  </div>
+                  </form>
                 ) : null}
                 {onBatchRemove ? (
                   batchConfirmRemove ? (
@@ -789,10 +892,10 @@ export function WatchlistPage({
                       <button
                         type="button"
                         className="btn danger"
-                        disabled={batchBusy}
+                        disabled={batchBusy || visibleSelectedCodes.length === 0}
                         onClick={() => void runBatchRemove()}
                       >
-                        {batchBusy ? "处理中…" : `确认移除 ${selectedCodes.size} 只`}
+                        {batchBusy ? "处理中…" : `确认移除 ${visibleSelectedCodes.length} 只`}
                       </button>
                       <button
                         type="button"
@@ -807,7 +910,7 @@ export function WatchlistPage({
                     <button
                       type="button"
                       className="btn danger"
-                      disabled={batchBusy}
+                      disabled={batchBusy || visibleSelectedCodes.length === 0}
                       onClick={() => setBatchConfirmRemove(true)}
                     >
                       批量移除
@@ -821,7 +924,12 @@ export function WatchlistPage({
           {visible.length === 0 ? (
             <div className="empty-state-modern">
               <h3>没有符合筛选条件的自选</h3>
-              <button type="button" className="btn" onClick={resetQuery}>重置筛选</button>
+              <p>
+                {filtered.errors.length > 0
+                  ? `筛选区间存在问题：${filtered.errors.join("；")}`
+                  : `当前已筛选条件过滤掉了全部 ${items.length} 只自选，可重置筛选查看全部。`}
+              </p>
+              <button type="button" className="btn primary" onClick={resetQuery}>重置筛选</button>
             </div>
           ) : prefs.view === "list" ? (
             <div className="watch-table-wrap">
@@ -869,6 +977,7 @@ export function WatchlistPage({
                       columns={columns}
                       selectable={Boolean(onBatchGroup || onBatchRemove)}
                       selected={selectedCodes.has(item.code)}
+                      active={selectedCode === item.code}
                       onToggleSelect={toggleSelectCode}
                       pending={pendingCode === item.code}
                       removing={removing}
@@ -891,6 +1000,7 @@ export function WatchlistPage({
                   quote={quotes[item.code]}
                   selectable={Boolean(onBatchGroup || onBatchRemove)}
                   selected={selectedCodes.has(item.code)}
+                  active={selectedCode === item.code}
                   onToggleSelect={toggleSelectCode}
                   pending={pendingCode === item.code}
                   removing={removing}
@@ -940,6 +1050,7 @@ const WatchTableRow = memo(function WatchTableRow({
   columns,
   selectable,
   selected,
+  active,
   onToggleSelect,
   pending,
   removing,
@@ -952,14 +1063,23 @@ const WatchTableRow = memo(function WatchTableRow({
   columns: WatchColumnId[]
   selectable: boolean
   selected: boolean
+  active: boolean
   onToggleSelect: (code: string) => void
   onOpen: (entry: WatchEntry) => void
 }) {
   const alertStatus = watchAlertStatus(item, quote)
   return (
-    <tr className={`${pending ? "is-pending" : ""} ${selected ? "is-selected" : ""}`.trim()}>
+    <tr
+      className={`${pending ? "is-pending" : ""} ${selected ? "is-selected" : ""} ${active ? "is-active" : ""}`.trim()}
+      onClick={(e) => {
+        const target = e.target as HTMLElement | null
+        if (target?.closest("button, a, input, label, select")) return
+        if (window.getSelection?.()?.toString().trim()) return
+        onOpen(item)
+      }}
+    >
       {selectable ? (
-        <td className="watch-check-col">
+        <td className="watch-check-col" onClick={(e) => e.stopPropagation()}>
           <input
             type="checkbox"
             aria-label={`选择 ${item.name} ${item.code}`}
@@ -1027,12 +1147,14 @@ const WatchCard = memo(function WatchCard({
   quote,
   selectable,
   selected,
+  active,
   onToggleSelect,
   onOpen,
   ...actions
 }: RowProps & {
   selectable: boolean
   selected: boolean
+  active: boolean
   onToggleSelect: (code: string) => void
   onOpen: (entry: WatchEntry) => void
 }) {
@@ -1040,7 +1162,9 @@ const WatchCard = memo(function WatchCard({
   const alertStatus = watchAlertStatus(item, quote)
   const alertSummary = formatAlertSummary(item, quote)
   return (
-    <article className={`watch-card ${actions.pending ? "is-pending" : ""} ${selected ? "is-selected" : ""}`.trim()}>
+    <article
+      className={`watch-card ${actions.pending ? "is-pending" : ""} ${selected ? "is-selected" : ""} ${active ? "is-active" : ""}`.trim()}
+    >
       <div className="watch-card-top">
         {selectable ? (
           <input
@@ -1106,7 +1230,7 @@ type RowProps = {
 function RowActions({ item, pending, removing, onEdit, onAskRemove, onCancelRemove, onConfirmRemove }: Omit<RowProps, "quote">) {
   return (
     <div className="watch-actions">
-      <TonghuashunButton code={item.code} name={item.name} />
+      <TonghuashunButton code={item.code} name={item.name} className="btn" />
       <button type="button" className="btn" aria-label={`编辑 ${item.name} ${item.code}`} onClick={() => onEdit(item)}>编辑</button>
       {pending ? (
         <>
