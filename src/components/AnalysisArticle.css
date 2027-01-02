@@ -34,8 +34,13 @@
 .an-focus {
   padding: 12px 14px;
   border-radius: var(--radius-md, 12px);
-  background: rgba(245, 158, 11, 0.07);
+  background: var(--gold-bg);
   border: 1px solid var(--gold-border);
+  border-left: 3px solid var(--gold);
+}
+
+.an-focus .an-kicker {
+  color: var(--gold);
 }
 
 .an-focus ol,
@@ -72,7 +77,8 @@
   border-bottom: 1px dashed var(--border);
 }
 
-.an-item:last-of-type {
+.an-item:last-of-type,
+.an-item:has(+ .an-h) {
   border-bottom: 0;
 }
 
@@ -113,27 +119,28 @@
   font-weight: 700;
 }
 
-html[data-theme="dark"] .an-item-text strong,
-html[data-theme="dark"] .an-lead strong,
-html[data-theme="dark"] .an-focus strong,
-html[data-theme="dark"] .an-plan strong,
-html[data-theme="dark"] .an-risk strong,
-html[data-theme="dark"] .an-p strong {
-  color: var(--gold);
-}
-
 .an-plan {
   padding: 12px 14px;
   border-radius: var(--radius-md, 12px);
-  background: rgba(16, 185, 129, 0.07);
+  background: var(--down-bg);
   border: 1px solid var(--down-border);
+  border-left: 3px solid var(--down);
+}
+
+.an-plan .an-kicker {
+  color: var(--down);
 }
 
 .an-risk {
   padding: 12px 14px;
   border-radius: var(--radius-md, 12px);
-  background: rgba(239, 68, 68, 0.07);
+  background: var(--up-bg);
   border: 1px solid var(--up-border);
+  border-left: 3px solid var(--up);
+}
+
+.an-risk .an-kicker {
+  color: var(--up);
 }
 
 .an-table-wrap {

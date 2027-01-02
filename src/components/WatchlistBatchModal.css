@@ -3,11 +3,18 @@
 .watch-batch-modal {
   width: min(580px, calc(100vw - 32px));
   max-height: min(88vh, 780px);
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   overscroll-behavior: contain;
   border: 1px solid var(--border);
   background: var(--surface);
   contain: layout style;
+}
+
+.watch-batch-modal header {
+  flex: 0 0 auto;
+  align-items: flex-start;
 }
 
 .watch-batch-modal textarea {
@@ -59,9 +66,10 @@
   margin: 8px 0 0;
   padding: 8px 10px;
   border-radius: var(--radius-sm);
+  border: 1px solid var(--down-border);
   background: var(--down-bg);
-  color: var(--text);
-  font-size: 13px;
+  color: var(--down-text, var(--text));
+  font-size: 12.5px;
 }
 
 .watch-batch-overflow {
@@ -78,9 +86,10 @@ html.is-mobile .watch-batch-modal {
   width: 100%;
   max-width: 100%;
   max-height: 90dvh;
-  border-radius: 16px 16px 0 0;
+  border-radius: 18px 18px 0 0;
   border-left: 0;
   border-right: 0;
   border-bottom: 0;
   padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  animation: mobile-sheet-slide-up 0.24s var(--ease-spring);
 }

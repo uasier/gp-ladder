@@ -7,6 +7,7 @@ import {
   adjacentMobilePage,
   dampedOffset,
   hasHorizontalScrollAncestor,
+  hasScrolledHorizontalOrInputAncestor,
   hasScrolledVerticalAncestor,
   isInteractiveTouchTarget,
   shouldDismissSheet,
@@ -31,7 +32,13 @@ export function useSheetSwipeClose({
 }: SheetSwipeOptions) {
   const [dragY, setDragY] = useState(0)
   const dragYRef = useRef(0)
-  const startRef = useRef<{ x: number; y: number; at: number; locked: "pending" | "vertical" | "ignore" } | null>(null)
+  const startRef = useRef<{
+    x: number
+    y: number
+    at: number
+    locked: "pending" | "vertical" | "ignore"
+    peakDy: number
+  } | null>(null)
   const optsRef = useRef({ enabled, canDismiss, onDismiss, onBlocked })
   optsRef.current = { enabled, canDismiss, onDismiss, onBlocked }
 
@@ -57,7 +64,7 @@ export function useSheetSwipeClose({
         const t = e.touches[0]
         if (!t) return
         dragYRef.current = 0
-        startRef.current = { x: t.clientX, y: t.clientY, at: Date.now(), locked: "pending" }
+        startRef.current = { x: t.clientX, y: t.clientY, at: Date.now(), locked: "pending", peakDy: 0 }
       },
       onTouchMove: (e: ReactTouchEvent) => {
         const s = startRef.current
@@ -84,6 +91,7 @@ export function useSheetSwipeClose({
         const next = optsRef.current.canDismiss
           ? Math.max(0, Math.min(dy, maxDrag))
           : dampedOffset(dy, maxDrag)
+        if (next > s.peakDy) s.peakDy = next
         dragYRef.current = next
         setDragY(next)
       },
@@ -91,8 +99,9 @@ export function useSheetSwipeClose({
         const s = startRef.current
         if (!s) return
         const endTouch = e.changedTouches[0]
-        const rawDy = endTouch ? Math.max(0, endTouch.clientY - s.y) : 0
-        const finalDy = s.locked === "vertical" ? Math.max(dragYRef.current, Math.min(rawDy, 320)) : dragYRef.current
+        const rawDy = endTouch ? Math.max(0, endTouch.clientY - s.y) : dragYRef.current
+        const draggingBack = Boolean(endTouch && rawDy < s.peakDy - 12)
+        const finalDy = s.locked === "vertical" ? Math.min(rawDy, 320) : 0
         const elapsed = Math.max(1, Date.now() - s.at)
         const wasVertical = s.locked === "vertical"
         startRef.current = null
@@ -100,10 +109,10 @@ export function useSheetSwipeClose({
         setDragY(0)
         if (!wasVertical || finalDy <= 0) return
         if (!optsRef.current.canDismiss) {
-          if (rawDy >= 40) optsRef.current.onBlocked?.()
+          if (rawDy >= 40 && !draggingBack) optsRef.current.onBlocked?.()
           return
         }
-        if (shouldDismissSheet(finalDy, elapsed)) {
+        if (shouldDismissSheet(finalDy, draggingBack ? 9999 : elapsed)) {
           triggerHaptic(8)
           optsRef.current.onDismiss()
         }
@@ -121,8 +130,12 @@ export function useSheetSwipeClose({
     enabled && dragY > 0
       ? { transform: `translateY(${dragY}px)`, transition: "none" }
       : undefined
+  const maskStyle: CSSProperties | undefined =
+    enabled && dragY > 0
+      ? { opacity: Math.max(0.1, 1 - dragY / 320), transition: "none" }
+      : undefined
 
-  return { dragY, dragging: dragY > 0, sheetStyle, handleTouchProps: handlers }
+  return { dragY, dragging: dragY > 0, sheetStyle, maskStyle, handleTouchProps: handlers }
 }
 
 export type PullToRefreshOptions = {
@@ -211,8 +224,10 @@ export function usePullToRefresh({
       } else if (next < PULL_REFRESH_THRESHOLD_PX - 6) {
         hapticFiredRef.current = false
       }
-      pullYRef.current = next
-      setPullY(next)
+      if (next !== pullYRef.current) {
+        pullYRef.current = next
+        setPullY(next)
+      }
     }
 
     const onTouchEnd = () => {
@@ -316,6 +331,10 @@ export function useWorkspaceSwipe({
       startAt = Date.now()
       hapticFired = false
       if (startX <= EDGE_SWIPE_ZONE_PX && stateRef.current.canOpenSidebar) {
+        if (hasScrolledHorizontalOrInputAncestor(e.target, el)) {
+          mode = "ignore"
+          return
+        }
         mode = "edge-sidebar"
         return
       }
@@ -386,6 +405,7 @@ export function useWorkspaceSwipe({
 
     const onTouchEnd = (e: TouchEvent) => {
       const curMode = mode
+      const alreadyBuzzed = hapticFired
       const endTouch = e.changedTouches[0]
       const dx = endTouch ? endTouch.clientX - startX : 0
       const dy = endTouch ? endTouch.clientY - startY : 0
@@ -394,7 +414,7 @@ export function useWorkspaceSwipe({
 
       if (curMode === "edge-sidebar") {
         if (dx >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25 && stateRef.current.canOpenSidebar) {
-          if (!hapticFired) triggerHaptic(8)
+          if (!alreadyBuzzed) triggerHaptic(8)
           stateRef.current.onOpenSidebar()
         }
         return
@@ -404,7 +424,7 @@ export function useWorkspaceSwipe({
         if (!dir) return
         const target = adjacentMobilePage(stateRef.current.page, dir)
         if (target) {
-          if (!hapticFired) triggerHaptic(8)
+          if (!alreadyBuzzed) triggerHaptic(8)
           stateRef.current.onChangePage(target)
         }
       }

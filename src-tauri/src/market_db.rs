@@ -12,9 +12,10 @@ use chrono::{Datelike, Duration, NaiveDate, Weekday};
 use serde::{Deserialize, Serialize};
 use std::borrow::{Borrow, Cow};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration as StdDuration;
 
@@ -27,12 +28,56 @@ const RECENT_PRIORITY_DAYS: usize = 5;
 const PROGRESSIVE_BACKFILL_BATCH: usize = 6;
 const MAX_DAY_CACHE: usize = 132;
 const MAX_STRATEGY_TRADING_DAYS: usize = 125;
+const MAX_INTERNED_BAR_STRINGS: usize = 24_000;
 pub(crate) const MAX_RECENT_DAILY_PCTS: usize = 15;
 pub(crate) const CHIP_METRICS_VERSION: &str = "2";
+
+static DAY_CACHE_TICK: AtomicU64 = AtomicU64::new(1);
+
+fn next_day_cache_tick() -> u64 {
+    DAY_CACHE_TICK.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(crate) fn empty_arc_str() -> Arc<str> {
+    static EMPTY: OnceLock<Arc<str>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from("")))
+}
+
+/// 跨 125 个交易日复用股票代码/简称/行业的 `Arc<str>` 驻留池（消除 ~200 万次重复堆分配并节省 ~65 MB RSS）。
+pub(crate) fn bar_str_pool() -> &'static Mutex<HashSet<Arc<str>>> {
+    static POOL: OnceLock<Mutex<HashSet<Arc<str>>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashSet::with_capacity(12_000)))
+}
+
+pub(crate) fn intern_bar_str_in(pool: &mut HashSet<Arc<str>>, s: &str) -> Arc<str> {
+    if s.is_empty() {
+        return empty_arc_str();
+    }
+    if let Some(existing) = pool.get(s) {
+        return Arc::clone(existing);
+    }
+    if pool.len() >= MAX_INTERNED_BAR_STRINGS {
+        pool.retain(|item| Arc::strong_count(item) > 1);
+    }
+    let arc: Arc<str> = Arc::from(s);
+    if pool.len() < MAX_INTERNED_BAR_STRINGS {
+        pool.insert(Arc::clone(&arc));
+    }
+    arc
+}
+
+pub(crate) fn intern_bar_str(s: &str) -> Arc<str> {
+    if s.is_empty() {
+        return empty_arc_str();
+    }
+    let mut pool = bar_str_pool().lock().unwrap_or_else(|e| e.into_inner());
+    intern_bar_str_in(&mut pool, s)
+}
 
 struct CachedDayEntry {
     day: Arc<DayFile>,
     sorted_by_code: bool,
+    last_used: u64,
 }
 
 fn day_cache() -> &'static Mutex<HashMap<(PathBuf, String), CachedDayEntry>> {
@@ -40,20 +85,29 @@ fn day_cache() -> &'static Mutex<HashMap<(PathBuf, String), CachedDayEntry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// 将内存日行情缓存裁剪到最近 N 条，控制常驻内存占用。
+fn evict_lru_day_entry(cache: &mut HashMap<(PathBuf, String), CachedDayEntry>) {
+    let Some(victim) = cache
+        .iter()
+        .min_by(|(ka, va), (kb, vb)| {
+            va.last_used
+                .cmp(&vb.last_used)
+                .then_with(|| ka.1.cmp(&kb.1))
+                .then_with(|| ka.0.cmp(&kb.0))
+        })
+        .map(|(k, _)| k.clone())
+    else {
+        return;
+    };
+    cache.remove(&victim);
+}
+
+/// 将内存日行情缓存按 LRU 裁剪到最近 N 条，控制常驻内存占用并保留刚访问的历史回溯窗口。
 pub fn trim_day_cache(max_entries: usize) {
     let Ok(mut cache) = day_cache().lock() else {
         return;
     };
     while cache.len() > max_entries {
-        let Some(oldest) = cache
-            .keys()
-            .min_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
-            .cloned()
-        else {
-            break;
-        };
-        cache.remove(&oldest);
+        evict_lru_day_entry(&mut cache);
     }
 }
 
@@ -64,11 +118,11 @@ fn is_sorted_by_code(rows: &[StoredBar]) -> bool {
 fn find_bar<'a>(day: &'a DayFile, sorted: bool, code: &str) -> Option<&'a StoredBar> {
     if sorted {
         day.rows
-            .binary_search_by(|bar| bar.code.as_str().cmp(code))
+            .binary_search_by(|bar| bar.code.as_ref().cmp(code))
             .ok()
             .map(|idx| &day.rows[idx])
     } else {
-        day.rows.iter().find(|bar| bar.code == code)
+        day.rows.iter().find(|bar| bar.code.as_ref() == code)
     }
 }
 
@@ -117,8 +171,9 @@ pub fn snapshot_for_date(dir: &Path, board: BoardKind, date: &str) -> Result<Sna
     if days.is_empty() {
         return Err(format!("本地行情库中 {target} 数据不可用"));
     }
+    let holidays = load_holidays(dir);
     let mut rows = match board {
-        BoardKind::Lxsz => ladder_from_days(&days),
+        BoardKind::Lxsz => ladder_from_days_with_holidays(&days, Some(&holidays)),
         BoardKind::Zt => limit_up_from_days(&days),
         BoardKind::Jjzt => Vec::new(),
     };
@@ -133,6 +188,19 @@ pub fn snapshot_for_date(dir: &Path, board: BoardKind, date: &str) -> Result<Sna
                 }
                 if let Some(turn) = bar.turnover {
                     row.insert("今日换手率".into(), format!("{turn:.2}%"));
+                }
+                if let Some(open) = bar.open {
+                    row.insert("今开".into(), format_price(Some(open)));
+                    if let Some(prev) = bar.prev_close.filter(|v| v.is_finite() && *v > 0.0) {
+                        row.insert(
+                            "今开涨幅".into(),
+                            format_signed_percent(Some((open - prev) / prev * 100.0)),
+                        );
+                        row.insert(
+                            "实体涨幅".into(),
+                            format_signed_percent(Some((bar.close - open) / prev * 100.0)),
+                        );
+                    }
                 }
                 if let Some(high) = bar.high {
                     row.insert("今高".into(), format_price(Some(high)));
@@ -160,9 +228,86 @@ pub fn snapshot_for_date(dir: &Path, board: BoardKind, date: &str) -> Result<Sna
     Ok(snap)
 }
 
-/// 离线回退：通过 SQLite `(code, trade_date)` 索引直接提取单股最近 N 个交易日走势（< 1ms）。
+/// 离线回退：通过 SQLite `(code, trade_date)` 索引直接提取单股最近 N 个交易日走势（< 1ms），并做前复权校准。
 pub fn local_kline_view(dir: &Path, code: &str, limit: usize) -> Option<StockKlineView> {
-    market_sqlite::query_stock_kline(dir, code, limit)
+    let trimmed = code.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (mut view, prev_closes) = market_sqlite::query_stock_kline_with_prev(dir, trimmed, limit)?;
+    let holidays = load_holidays(dir);
+    let trade_days = stored_dates(dir);
+    forward_adjust_kline_bars_with_calendar(
+        &mut view.bars,
+        &prev_closes,
+        Some(&holidays),
+        Some(&trade_days),
+    );
+    Some(view)
+}
+
+/// 对本地 SQLite 提取的未复权 K 线做逆序前复权校准（跳过本地缺口日，避免把缺失日波动误判为除权）。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn forward_adjust_kline_bars(
+    bars: &mut [crate::stock_character::KlineBar],
+    prev_closes: &[Option<f64>],
+    holidays: Option<&HashSet<String>>,
+) {
+    forward_adjust_kline_bars_with_calendar(bars, prev_closes, holidays, None);
+}
+
+pub(crate) fn forward_adjust_kline_bars_with_calendar(
+    bars: &mut [crate::stock_character::KlineBar],
+    prev_closes: &[Option<f64>],
+    holidays: Option<&HashSet<String>>,
+    known_trade_days: Option<&HashSet<String>>,
+) {
+    let n = bars.len();
+    if n < 2 || prev_closes.len() != n {
+        return;
+    }
+    let mut factors = vec![1.0f64; n];
+    let mut factor = 1.0f64;
+    for i in (1..n).rev() {
+        factors[i] = factor;
+        let prev_close_bar = bars[i - 1].close;
+        if let Some(ip) = ex_rights_implied_prev(
+            bars[i].close,
+            prev_closes[i],
+            bars[i].change_pct,
+            prev_close_bar,
+        ) {
+            if !has_unrecorded_gap_between_with_calendar(
+                &bars[i - 1].date,
+                &bars[i].date,
+                holidays,
+                known_trade_days,
+                None,
+            ) {
+                factor *= ip / prev_close_bar;
+            }
+        }
+    }
+    factors[0] = factor;
+    if (factor - 1.0).abs() < 1e-9 && factors.iter().all(|f| (*f - 1.0).abs() < 1e-9) {
+        return;
+    }
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
+    for (bar, &f) in bars.iter_mut().zip(factors.iter()) {
+        if (f - 1.0).abs() < 1e-9 {
+            continue;
+        }
+        bar.open = round2(bar.open * f);
+        bar.high = round2(bar.high * f);
+        bar.low = round2(bar.low * f);
+        bar.close = round2(bar.close * f);
+        if bar.high < bar.open.max(bar.close) {
+            bar.high = bar.open.max(bar.close);
+        }
+        if bar.low > bar.open.min(bar.close) {
+            bar.low = bar.open.min(bar.close);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -176,11 +321,11 @@ pub(crate) struct DayFile {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StoredBar {
-    pub(crate) code: String,
+    pub(crate) code: Arc<str>,
     #[serde(default)]
-    pub(crate) name: String,
+    pub(crate) name: Arc<str>,
     #[serde(default)]
-    pub(crate) industry: String,
+    pub(crate) industry: Arc<str>,
     #[serde(default)]
     pub(crate) open: Option<f64>,
     pub(crate) close: f64,
@@ -240,6 +385,87 @@ pub fn trade_date_from_quote(quote_at: &str) -> String {
     last_weekday(shanghai_today()).format("%Y-%m-%d").to_string()
 }
 
+/// 当本机最新落盘日 `db_last` 与当日 `target_date` 之间存在未落盘的非休市工作日时，向临时日历插入占位日期，
+/// 防止多日缺口被误拼为连续交易日导致连涨/连板/近日涨幅失真。
+fn insert_missing_weekdays_between(
+    calendar_set: &mut BTreeSet<String>,
+    holidays: &HashSet<String>,
+    db_last: Option<&str>,
+    target_date: &str,
+) {
+    let (Some(start_str), Ok(end)) = (db_last, NaiveDate::parse_from_str(target_date, "%Y-%m-%d")) else {
+        return;
+    };
+    let Ok(start) = NaiveDate::parse_from_str(start_str, "%Y-%m-%d") else {
+        return;
+    };
+    if end <= start {
+        return;
+    }
+    let span = (end - start).num_days().min(45);
+    for offset in 1..span {
+        let d = start + Duration::days(offset);
+        if matches!(d.weekday(), Weekday::Sat | Weekday::Sun) {
+            continue;
+        }
+        let ds = d.format("%Y-%m-%d").to_string();
+        if !holidays.contains(&ds) {
+            calendar_set.insert(ds);
+        }
+    }
+}
+
+/// 检查两个相邻本地交易日之间是否存在未记录的缺口工作日（用于除权判断避免误把缺失日的价格波动当成除权）。
+/// 若中间工作日已在本地交易日历（`known_trade_days` / `calendar_index`）中存在，说明当日市场正常交易而仅该股停牌，不属于缺口日。
+#[cfg(test)]
+fn has_unrecorded_gap_between(
+    prev_date: &str,
+    cur_date: &str,
+    holidays: Option<&HashSet<String>>,
+) -> bool {
+    has_unrecorded_gap_between_with_calendar(prev_date, cur_date, holidays, None, None)
+}
+
+fn has_unrecorded_gap_between_with_calendar(
+    prev_date: &str,
+    cur_date: &str,
+    holidays: Option<&HashSet<String>>,
+    known_trade_days: Option<&HashSet<String>>,
+    calendar_index: Option<&HashMap<&str, usize>>,
+) -> bool {
+    let (Ok(start), Ok(end)) = (
+        NaiveDate::parse_from_str(prev_date, "%Y-%m-%d"),
+        NaiveDate::parse_from_str(cur_date, "%Y-%m-%d"),
+    ) else {
+        return false;
+    };
+    let span = (end - start).num_days();
+    if span <= 1 {
+        return false;
+    }
+    if span > 180 {
+        return true;
+    }
+    for offset in 1..span {
+        let d = start + Duration::days(offset);
+        if matches!(d.weekday(), Weekday::Sat | Weekday::Sun) {
+            continue;
+        }
+        let ds = d.format("%Y-%m-%d").to_string();
+        if holidays.is_some_and(|hset| hset.contains(&ds)) {
+            continue;
+        }
+        if known_trade_days.is_some_and(|tset| tset.contains(&ds)) {
+            continue;
+        }
+        if calendar_index.is_some_and(|cidx| cidx.contains_key(ds.as_str())) {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 /// 只读已有行情库（通过 SQLite 索引仅加载目标股票），并把当日行情接在后面。不联网补历史。
 pub fn moves_for_codes(dir: &Path, live: &[LivePoint]) -> HashMap<String, LocalMove> {
     if live.is_empty() {
@@ -254,6 +480,8 @@ pub fn moves_for_codes(dir: &Path, live: &[LivePoint]) -> HashMap<String, LocalM
         .to_string();
     let (cal_from_db, hist_from_db) = market_sqlite::query_codes_history(dir, &wanted_codes, &min_date)
         .unwrap_or_default();
+    let db_last = cal_from_db.last().cloned();
+    let holidays = load_holidays(dir);
 
     let mut calendar_set: BTreeSet<String> = cal_from_db.into_iter().collect();
     let mut by_code: HashMap<String, Vec<(String, Cow<'_, StoredBar>)>> =
@@ -271,11 +499,12 @@ pub fn moves_for_codes(dir: &Path, live: &[LivePoint]) -> HashMap<String, LocalM
         if !is_iso_date(&point.date) || point.close <= 0.0 {
             continue;
         }
+        insert_missing_weekdays_between(&mut calendar_set, &holidays, db_last.as_deref(), &point.date);
         calendar_set.insert(point.date.clone());
         let bar = StoredBar {
-            code: point.code.clone(),
-            name: point.name.clone(),
-            industry: String::new(),
+            code: intern_bar_str(&point.code),
+            name: intern_bar_str(&point.name),
+            industry: empty_arc_str(),
             open: None,
             close: point.close,
             high: point.high,
@@ -329,20 +558,44 @@ fn build_calendar_index<'a>(calendar: &[&'a str]) -> HashMap<&'a str, usize> {
         .collect()
 }
 
+const LIMIT_STAT_WINDOW: usize = 20;
+
 fn move_of(
     bars: &[(&str, &StoredBar)],
     calendar: &[&str],
     calendar_index: &HashMap<&str, usize>,
 ) -> Option<LocalMove> {
-    let streak = streak_of(bars.last()?.1.code.as_str(), bars, calendar, calendar_index);
-    let limit_days = consecutive_limits(bars, calendar, calendar_index) as i64;
-    let hits = bars
+    let last_bar = bars.last()?;
+    let industry = bars
         .iter()
-        .enumerate()
-        .filter(|(index, (_, bar))| {
+        .rev()
+        .find_map(|(_, bar)| {
+            let industry = bar.industry.trim();
+            (!industry.is_empty()).then(|| industry.to_string())
+        })
+        .unwrap_or_default();
+    // 若该股在最新交易日无有效报价（当日停牌），连涨/连板状态清零，避免把停牌前的旧连涨展示为当日有效连涨。
+    if calendar.last().is_some_and(|&latest| last_bar.0 != latest) {
+        return Some(LocalMove {
+            rise_days: 0,
+            rise_pct: 0.0,
+            rise_turnover: None,
+            limit_days: 0,
+            limit_pct: 0.0,
+            limit_turnover: None,
+            limit_stat: String::new(),
+            industry,
+        });
+    }
+    let streak = streak_of(last_bar.1.code.as_ref(), bars, calendar, calendar_index);
+    let limit_days = consecutive_limits(bars, calendar, calendar_index) as i64;
+    let stat_start = bars.len().saturating_sub(LIMIT_STAT_WINDOW);
+    let stat_len = bars.len() - stat_start;
+    let hits = (stat_start..bars.len())
+        .filter(|&index| {
             is_limit_up(
-                bar,
-                previous_trading_close(bars, *index, calendar, calendar_index),
+                bars[index].1,
+                previous_trading_close(bars, index, calendar, calendar_index),
             )
         })
         .count();
@@ -355,14 +608,6 @@ fn move_of(
     } else {
         (0.0, None)
     };
-    let industry = bars
-        .iter()
-        .rev()
-        .find_map(|(_, bar)| {
-            let industry = bar.industry.trim();
-            (!industry.is_empty()).then(|| industry.to_string())
-        })
-        .unwrap_or_default();
     Some(LocalMove {
         rise_days: streak.as_ref().map(|item| item.days).unwrap_or(0),
         rise_pct: streak.as_ref().map(|item| item.pct).unwrap_or(0.0),
@@ -373,7 +618,7 @@ fn move_of(
         limit_stat: if hits == 0 {
             String::new()
         } else {
-            format!("{}天{hits}板", bars.len())
+            format!("{stat_len}天{hits}板")
         },
         industry,
     })
@@ -465,7 +710,8 @@ pub(crate) fn build_ladder_incremental(
         "正在根据 {} 个交易日计算全市场连涨与策略指标",
         prepared.days.len()
     ));
-    let rows = ladder_from_days(&prepared.days);
+    let holidays = load_holidays(dir);
+    let rows = ladder_from_days_with_holidays(&prepared.days, Some(&holidays));
     if rows.is_empty() {
         return Err("本地行情里暂无可用股票数据".into());
     }
@@ -552,6 +798,9 @@ pub(crate) fn enrich_zt_rows_from_local(dir: &Path, rows: &mut [StockRow], targe
         .into_iter()
         .filter(|d| d.as_str() <= target_date)
         .collect();
+    let db_last = calendar_set.iter().next_back().cloned();
+    let holidays = load_holidays(dir);
+    insert_missing_weekdays_between(&mut calendar_set, &holidays, db_last.as_deref(), target_date);
     calendar_set.insert(target_date.to_string());
     let calendar_owned: Vec<String> = calendar_set.into_iter().collect();
     let calendar: Vec<&str> = calendar_owned.iter().map(String::as_str).collect();
@@ -579,9 +828,9 @@ pub(crate) fn enrich_zt_rows_from_local(dir: &Path, rows: &mut [StockRow], targe
             .and_then(|v| to_optional_float(v))
             .filter(|v| v.is_finite() && *v >= 0.0);
         let live_bar = StoredBar {
-            code: code.to_string(),
-            name: row.get("股票简称").cloned().unwrap_or_default(),
-            industry: row.get("所属行业").cloned().unwrap_or_default(),
+            code: intern_bar_str(code),
+            name: intern_bar_str(row.get("股票简称").map(String::as_str).unwrap_or("")),
+            industry: intern_bar_str(row.get("所属行业").map(String::as_str).unwrap_or("")),
             open: row.get("今开").and_then(|v| to_optional_float(v)),
             close,
             high: row.get("今高").and_then(|v| to_optional_float(v)),
@@ -623,11 +872,18 @@ pub(crate) fn enrich_zt_rows_from_local(dir: &Path, rows: &mut [StockRow], targe
         row.insert("连涨天数".into(), effective_lbc.to_string());
         if effective_lbc > 1 && bars.len() >= effective_lbc {
             let start = bars.len() - effective_lbc;
-            if let Some(cum_pct) = cumulative_pct_dated(&bars, start) {
-                row.insert("连续涨跌幅".into(), format_signed_percent(Some(cum_pct)));
-            }
-            if let Some(cum_turn) = sum_turnover_dated(&bars[start..]) {
-                row.insert("累计换手率".into(), format!("{cum_turn:.2}%"));
+            // 仅当区间内所有本地日线在交易日历上严格连续时，才写入累计涨跌幅与累计换手率，避免跨缺口日拼接失真。
+            let contiguous = (start + 1..bars.len()).all(|i| {
+                previous_calendar_date(&calendar, &calendar_index, bars[i].0)
+                    == Some(bars[i - 1].0)
+            });
+            if contiguous {
+                if let Some(cum_pct) = cumulative_pct_dated(&bars, start) {
+                    row.insert("连续涨跌幅".into(), format_signed_percent(Some(cum_pct)));
+                }
+                if let Some(cum_turn) = sum_turnover_dated(&bars[start..]) {
+                    row.insert("累计换手率".into(), format!("{cum_turn:.2}%"));
+                }
             }
         }
         if row
@@ -642,6 +898,26 @@ pub(crate) fn enrich_zt_rows_from_local(dir: &Path, rows: &mut [StockRow], targe
                 row.insert("所属行业".into(), ind);
             }
         }
+    }
+
+    // 校准连板数后按连板天数降序、首次封板升序、代码升序重排并重编序号，保证与涨停主路径顺序一致。
+    rows.sort_by(|a, b| {
+        let la = a
+            .get("连板天数")
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(1);
+        let lb = b
+            .get("连板天数")
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(1);
+        let sa = a.get("首次封板").map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("99:99:99");
+        let sb = b.get("首次封板").map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("99:99:99");
+        let ca = a.get("股票代码").map(String::as_str).unwrap_or("");
+        let cb = b.get("股票代码").map(String::as_str).unwrap_or("");
+        lb.cmp(&la).then_with(|| sa.cmp(sb)).then_with(|| ca.cmp(cb))
+    });
+    for (idx, row) in rows.iter_mut().enumerate() {
+        row.insert("序号".into(), (idx + 1).to_string());
     }
 }
 
@@ -668,6 +944,10 @@ fn merge_with_existing_day(mut incoming: DayFile, existing: Option<DayFile>) -> 
     if is_partial_source(&incoming.source) && !is_partial_source(&existing.source) {
         return None;
     }
+    if is_final_historical_source(&existing.source) && !is_final_historical_source(&incoming.source)
+    {
+        return None;
+    }
     if existing.source == "eastmoney-close"
         && matches!(incoming.source.as_str(), "eastmoney" | "eastmoney-val")
     {
@@ -682,10 +962,10 @@ fn merge_with_existing_day(mut incoming: DayFile, existing: Option<DayFile>) -> 
         let prev_by_code: HashMap<&str, &StoredBar> = existing
             .rows
             .iter()
-            .map(|r| (r.code.as_str(), r))
+            .map(|r| (r.code.as_ref(), r))
             .collect();
         for row in &mut incoming.rows {
-            let Some(old) = prev_by_code.get(row.code.as_str()) else {
+            let Some(old) = prev_by_code.get(row.code.as_ref()) else {
                 continue;
             };
             if row.prev_close.is_none() {
@@ -703,6 +983,9 @@ fn merge_with_existing_day(mut incoming: DayFile, existing: Option<DayFile>) -> 
                 }
                 if row.volume.is_none() {
                     row.volume = old.volume;
+                }
+                if row.turnover.is_none() {
+                    row.turnover = old.turnover;
                 }
             }
         }
@@ -820,9 +1103,16 @@ fn prepare_days_incremental(
         .and_then(|c| NaiveDate::parse_from_str(&c.date, "%Y-%m-%d").ok())
         .map(|d| d.min(today))
         .unwrap_or(today);
-    let holiday_guard_cutoff = (effective_today - Duration::days(2))
-        .format("%Y-%m-%d")
-        .to_string();
+    let live_date_str = clock.as_ref().map(|c| c.date.as_str());
+    let live_finalized = clock.as_ref().is_some_and(|c| c.finalized_close);
+    // 盘后定稿时，严格早于最新收盘交易日的无数据日均可安全记为休市日（修复周四休市、周五收盘后周末反复重查的问题）。
+    let holiday_guard_cutoff = if live_finalized {
+        effective_today.format("%Y-%m-%d").to_string()
+    } else {
+        (effective_today - Duration::days(2))
+            .format("%Y-%m-%d")
+            .to_string()
+    };
     let candidates = lookback_dates(effective_today);
     let holidays = load_holidays(dir);
     let day_sources = market_sqlite::stored_day_sources(dir);
@@ -833,8 +1123,6 @@ fn prepare_days_incremental(
         .map(|(date, _)| date.clone())
         .collect();
 
-    let live_date_str = clock.as_ref().map(|c| c.date.as_str());
-    let live_finalized = clock.as_ref().is_some_and(|c| c.finalized_close);
     let plan = select_incremental_plan(
         &candidates,
         live_date_str,
@@ -883,8 +1171,11 @@ fn prepare_days_incremental(
                 return Err("已取消".into());
             }
             let mut known_codes = market_sqlite::latest_universe_codes(dir);
-            // 每个新交易日首次拉取时顺带用 2 页极轻量代码表并集刷新一次股票池，确保新上市个股永不遗漏。
-            if !day_sources.contains_key(&clk.date) && known_codes.len() >= 3_000 {
+            // 仅在盘后定稿且当日尚未终态落盘时顺带刷新一次全市场代码表并集（盘中免去估值表请求），确保当日新股及时纳入。
+            if clk.finalized_close
+                && !finalized_stored.contains(&clk.date)
+                && known_codes.len() >= 3_000
+            {
                 if let Ok(fresh_codes) =
                     daily_quotes::discover_universe_codes_via_valuation(&clk.date, Some(cancel))
                 {
@@ -1120,7 +1411,13 @@ fn is_closed_day(err: &str) -> bool {
 }
 
 fn day_from_quotes(quotes: &DailyQuotes) -> DayFile {
-    let mut rows = quotes.rows.iter().filter_map(stored_from_quote).collect::<Vec<_>>();
+    let mut pool = bar_str_pool().lock().unwrap_or_else(|e| e.into_inner());
+    let mut rows = quotes
+        .rows
+        .iter()
+        .filter_map(|quote| stored_from_quote(quote, &mut pool))
+        .collect::<Vec<_>>();
+    drop(pool);
     rows.sort_by(|left, right| left.code.cmp(&right.code));
     DayFile {
         date: quotes.date.clone(),
@@ -1129,15 +1426,15 @@ fn day_from_quotes(quotes: &DailyQuotes) -> DayFile {
     }
 }
 
-fn stored_from_quote(quote: &DailyQuote) -> Option<StoredBar> {
+fn stored_from_quote(quote: &DailyQuote, pool: &mut HashSet<Arc<str>>) -> Option<StoredBar> {
     let close = quote.close?;
     if !close.is_finite() || close <= 0.0 {
         return None;
     }
     Some(StoredBar {
-        code: quote.code.clone(),
-        name: quote.name.clone(),
-        industry: quote.industry.clone(),
+        code: intern_bar_str_in(pool, &quote.code),
+        name: intern_bar_str_in(pool, &quote.name),
+        industry: intern_bar_str_in(pool, &quote.industry),
         open: quote.open.filter(|value| value.is_finite() && *value > 0.0),
         close,
         high: quote.high.filter(|value| value.is_finite() && *value > 0.0),
@@ -1158,19 +1455,14 @@ fn save_day(dir: &Path, day: &DayFile) -> Result<(), String> {
     let key = (dir.to_path_buf(), day.date.clone());
     if let Ok(mut cache) = day_cache().lock() {
         if cache.len() >= MAX_DAY_CACHE && !cache.contains_key(&key) {
-            if let Some(oldest) = cache
-                .keys()
-                .min_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
-                .cloned()
-            {
-                cache.remove(&oldest);
-            }
+            evict_lru_day_entry(&mut cache);
         }
         cache.insert(
             key,
             CachedDayEntry {
                 day: Arc::new(day.clone()),
                 sorted_by_code: sorted,
+                last_used: next_day_cache_tick(),
             },
         );
     }
@@ -1195,11 +1487,12 @@ fn load_days(dir: &Path, candidates: &[String]) -> Vec<DayFile> {
 fn load_days_cached_with_meta(dir: &Path, dates: &[String]) -> Vec<(Arc<DayFile>, bool)> {
     let mut days = Vec::with_capacity(dates.len());
     let mut missing = Vec::new();
-    if let Ok(cache) = day_cache().lock() {
+    if let Ok(mut cache) = day_cache().lock() {
         for date in dates {
             let key = (dir.to_path_buf(), date.clone());
-            if let Some(entry) = cache.get(&key) {
+            if let Some(entry) = cache.get_mut(&key) {
                 if entry.day.date == *date && !entry.day.rows.is_empty() {
+                    entry.last_used = next_day_cache_tick();
                     days.push((Arc::clone(&entry.day), entry.sorted_by_code));
                 }
             } else {
@@ -1222,19 +1515,14 @@ fn load_days_cached_with_meta(dir: &Path, dates: &[String]) -> Vec<(Arc<DayFile>
             if let Some(cache) = cache_guard.as_mut() {
                 let key = (dir.to_path_buf(), date_key);
                 if cache.len() >= MAX_DAY_CACHE && !cache.contains_key(&key) {
-                    if let Some(oldest) = cache
-                        .keys()
-                        .min_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
-                        .cloned()
-                    {
-                        cache.remove(&oldest);
-                    }
+                    evict_lru_day_entry(cache);
                 }
                 cache.insert(
                     key,
                     CachedDayEntry {
                         day: Arc::clone(&arc),
                         sorted_by_code: sorted,
+                        last_used: next_day_cache_tick(),
                     },
                 );
             }
@@ -1272,41 +1560,86 @@ fn collect_candidate_histories<'a, D: Borrow<DayFile>>(
     days: &'a [D],
     candidates: &[&'a str],
 ) -> HashMap<&'a str, Vec<(&'a str, &'a StoredBar)>> {
-    let mut by_code: HashMap<&'a str, Vec<(&'a str, &'a StoredBar)>> =
-        HashMap::with_capacity(candidates.len());
     if candidates.is_empty() {
-        return by_code;
+        return HashMap::new();
     }
-    let candidate_set: HashSet<&'a str> = candidates.iter().copied().collect();
     let last_len = days.last().map(|d| d.borrow().rows.len()).unwrap_or(0);
     let use_binary = candidates.len().saturating_mul(16) < last_len;
+
+    // 当候选股占全市场大半且各日行按 code 有序（SQLite ORDER BY code ASC），用零哈希双指针归并省去 ~67 万次 SipHash。
+    if !use_binary && days.iter().all(|d| is_sorted_by_code(&d.borrow().rows)) {
+        let mut sorted_codes: Vec<&'a str> = candidates.to_vec();
+        if !sorted_codes.windows(2).all(|w| w[0] < w[1]) {
+            sorted_codes.sort_unstable();
+            sorted_codes.dedup();
+        }
+        let mut buckets: Vec<Vec<(&'a str, &'a StoredBar)>> = (0..sorted_codes.len())
+            .map(|_| Vec::with_capacity(days.len()))
+            .collect();
+        for day_item in days {
+            let day = day_item.borrow();
+            let date = day.date.as_str();
+            let rows = &day.rows;
+            let mut ci = 0usize;
+            let mut ri = 0usize;
+            while ci < sorted_codes.len() && ri < rows.len() {
+                match sorted_codes[ci].cmp(rows[ri].code.as_ref()) {
+                    std::cmp::Ordering::Equal => {
+                        buckets[ci].push((date, &rows[ri]));
+                        ci += 1;
+                        ri += 1;
+                    }
+                    std::cmp::Ordering::Less => ci += 1,
+                    std::cmp::Ordering::Greater => ri += 1,
+                }
+            }
+        }
+        let mut by_code = HashMap::with_capacity(sorted_codes.len());
+        for (code, series) in sorted_codes.into_iter().zip(buckets) {
+            if !series.is_empty() {
+                by_code.insert(code, series);
+            }
+        }
+        return by_code;
+    }
+
+    let mut by_code: HashMap<&'a str, Vec<(&'a str, &'a StoredBar)>> =
+        HashMap::with_capacity(candidates.len());
+    for &code in candidates {
+        by_code
+            .entry(code)
+            .or_insert_with(|| Vec::with_capacity(days.len()));
+    }
     for day_item in days {
         let day = day_item.borrow();
         let date = day.date.as_str();
         if use_binary && is_sorted_by_code(&day.rows) {
-            for &code in candidates {
+            for (&code, series) in by_code.iter_mut() {
                 if let Some(bar) = find_bar(day, true, code) {
-                    by_code
-                        .entry(code)
-                        .or_insert_with(|| Vec::with_capacity(days.len()))
-                        .push((date, bar));
+                    series.push((date, bar));
                 }
             }
         } else {
             for bar in &day.rows {
-                if let Some(&code) = candidate_set.get(bar.code.as_str()) {
-                    by_code
-                        .entry(code)
-                        .or_insert_with(|| Vec::with_capacity(days.len()))
-                        .push((date, bar));
+                if let Some(series) = by_code.get_mut(bar.code.as_ref()) {
+                    series.push((date, bar));
                 }
             }
         }
     }
+    by_code.retain(|_, v| !v.is_empty());
     by_code
 }
 
+#[cfg(test)]
 fn ladder_from_days<D: Borrow<DayFile>>(days: &[D]) -> Vec<StockRow> {
+    ladder_from_days_with_holidays(days, None)
+}
+
+fn ladder_from_days_with_holidays<D: Borrow<DayFile>>(
+    days: &[D],
+    holidays: Option<&HashSet<String>>,
+) -> Vec<StockRow> {
     let calendar: Vec<&str> = days.iter().map(|day| day.borrow().date.as_str()).collect();
     let calendar_index = build_calendar_index(&calendar);
     let Some(last_day) = days.last().map(Borrow::borrow) else {
@@ -1316,21 +1649,60 @@ fn ladder_from_days<D: Borrow<DayFile>>(days: &[D]) -> Vec<StockRow> {
     let mut candidates: Vec<&str> = Vec::with_capacity(last_day.rows.len());
     for bar in &last_day.rows {
         if bar.close.is_finite() && bar.close > 0.0 {
-            candidates.push(bar.code.as_str());
+            candidates.push(bar.code.as_ref());
         }
     }
     let strictly_ordered = calendar.windows(2).all(|w| w[0] < w[1]);
     let by_code = collect_candidate_histories(days, &candidates);
-    let mut ranked = Vec::with_capacity(by_code.len());
-    for (code, mut bars) in by_code {
-        if !strictly_ordered {
-            bars.sort_by(|left, right| left.0.cmp(right.0));
-            bars.dedup_by(|left, right| left.0 == right.0);
+    let mut items: Vec<(&str, Vec<(&str, &StoredBar)>)> = by_code.into_iter().collect();
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(1, 6);
+    let mut ranked = if items.len() >= 256 && workers > 1 {
+        let chunk_size = items.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for chunk in items.chunks_mut(chunk_size) {
+                let calendar = &calendar;
+                let calendar_index = &calendar_index;
+                handles.push(scope.spawn(move || {
+                    let mut local = Vec::with_capacity(chunk.len());
+                    for (code, bars) in chunk.iter_mut() {
+                        if !strictly_ordered {
+                            bars.sort_by(|left, right| left.0.cmp(right.0));
+                            bars.dedup_by(|left, right| left.0 == right.0);
+                        }
+                        if let Some(entry) =
+                            market_row_of(code, bars, calendar, calendar_index, holidays)
+                        {
+                            local.push(entry);
+                        }
+                    }
+                    local
+                }));
+            }
+            let mut merged = Vec::with_capacity(candidates.len());
+            for handle in handles {
+                if let Ok(part) = handle.join() {
+                    merged.extend(part);
+                }
+            }
+            merged
+        })
+    } else {
+        let mut local = Vec::with_capacity(items.len());
+        for (code, mut bars) in items {
+            if !strictly_ordered {
+                bars.sort_by(|left, right| left.0.cmp(right.0));
+                bars.dedup_by(|left, right| left.0 == right.0);
+            }
+            if let Some(entry) = market_row_of(code, &bars, &calendar, &calendar_index, holidays) {
+                local.push(entry);
+            }
         }
-        if let Some(entry) = market_row_of(code, &bars, &calendar, &calendar_index) {
-            ranked.push(entry);
-        }
-    }
+        local
+    };
     ranked.sort_by(|left, right| {
         right
             .days
@@ -1420,7 +1792,11 @@ fn cyq_quantile(lo: f64, step: f64, dist: &[f64], q: f64) -> f64 {
 }
 
 /// 基于本机行情序列计算前复权 CYQ 筹码分布、多周期均线、阶段高点与阳阴量比，用于全市场策略板块筛选。
-fn compute_chip_strategy_metrics(bars: &[(&str, &StoredBar)]) -> Option<ChipStrategyMetrics> {
+fn compute_chip_strategy_metrics(
+    bars: &[(&str, &StoredBar)],
+    holidays: Option<&HashSet<String>>,
+    calendar_index: Option<&HashMap<&str, usize>>,
+) -> Option<ChipStrategyMetrics> {
     let n = bars.len();
     if n < 5 {
         return None;
@@ -1430,14 +1806,24 @@ fn compute_chip_strategy_metrics(bars: &[(&str, &StoredBar)]) -> Option<ChipStra
         return None;
     }
 
-    // 1. 逆序构建前复权因子（处理分红送转除权缺口），保证 CYQ 成本峰与均线不被除权扭曲。
+    // 1. 逆序构建前复权因子（处理分红送转除权缺口），跳过本机缺口日以防把缺失日的正常波动误判为除权。
     let mut factors = vec![1.0f64; n];
     let mut factor = 1.0f64;
     for i in (1..n).rev() {
         factors[i] = factor;
         let cur = bars[i].1;
         let prev = bars[i - 1].1;
-        if prev.close.is_finite() && prev.close > 0.0 && is_ex_rights_discontinuity(cur, prev.close) {
+        if prev.close.is_finite()
+            && prev.close > 0.0
+            && is_ex_rights_discontinuity(cur, prev.close)
+            && !has_unrecorded_gap_between_with_calendar(
+                bars[i - 1].0,
+                bars[i].0,
+                holidays,
+                None,
+                calendar_index,
+            )
+        {
             let implied_prev = cur
                 .prev_close
                 .filter(|v| v.is_finite() && *v > 0.0)
@@ -1721,9 +2107,29 @@ fn compute_chip_strategy_metrics(bars: &[(&str, &StoredBar)]) -> Option<ChipStra
 }
 
 /// 为升级前的旧快照从本机 SQLite 行情库无感回填全市场筹码与均线策略指标（零外网请求）。
-pub fn backfill_chip_strategy_metrics(dir: &Path, rows: &mut [StockRow], ref_time: Option<&str>) {
+/// 返回是否实际写入了更新（供上层决定是否写回磁盘避免重复回填）。
+pub fn backfill_chip_strategy_metrics(dir: &Path, rows: &mut [StockRow], ref_time: Option<&str>) -> bool {
     if rows.is_empty() || !dir.is_dir() {
-        return;
+        return false;
+    }
+    // 先筛选真正缺失/旧版本的股票代码，若全部已齐直接返回，避免无谓加载 125 日全市场行情。
+    let need_codes: Vec<String> = rows
+        .iter()
+        .filter(|r| {
+            let version_ok =
+                r.get("筹码算法版本").map(String::as_str) == Some(CHIP_METRICS_VERSION);
+            let has_profit = r.get("筹码获利盘").is_some_and(|v| !v.trim().is_empty());
+            let short_history_ok = r
+                .get("筹码样本日")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .is_some_and(|d| (5..10).contains(&d));
+            !(version_ok && (has_profit || short_history_ok))
+        })
+        .filter_map(|r| r.get("股票代码").map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if need_codes.is_empty() {
+        return false;
     }
     let snap_date = ref_time
         .map(str::trim)
@@ -1734,7 +2140,7 @@ pub fn backfill_chip_strategy_metrics(dir: &Path, rows: &mut [StockRow], ref_tim
         .filter(|d| snap_date.is_none_or(|sd| d.as_str() <= sd))
         .collect();
     if dates.len() < 5 {
-        return;
+        return false;
     }
     dates.sort();
     if dates.len() > MAX_STRATEGY_TRADING_DAYS {
@@ -1743,27 +2149,19 @@ pub fn backfill_chip_strategy_metrics(dir: &Path, rows: &mut [StockRow], ref_tim
     let db_latest = dates.last().map(String::as_str).unwrap_or("");
     if let Some(sd) = snap_date {
         if db_latest != sd {
-            return;
+            return false;
         }
     }
     let days = load_days_cached(dir, &dates);
     if days.len() < 5 {
-        return;
+        return false;
     }
-    let need_codes: Vec<String> = rows
-        .iter()
-        .filter(|r| {
-            !r.get("筹码获利盘").is_some_and(|v| !v.trim().is_empty())
-                || r.get("筹码算法版本").map(String::as_str) != Some(CHIP_METRICS_VERSION)
-        })
-        .filter_map(|r| r.get("股票代码").map(|s| s.trim().to_string()))
-        .filter(|s| !s.is_empty())
-        .collect();
-    if need_codes.is_empty() {
-        return;
-    }
+    let holidays = load_holidays(dir);
+    let calendar: Vec<&str> = days.iter().map(|d| d.date.as_str()).collect();
+    let calendar_index = build_calendar_index(&calendar);
     let code_refs: Vec<&str> = need_codes.iter().map(String::as_str).collect();
     let by_code = collect_candidate_histories(&days, &code_refs);
+    let mut updated = false;
     for row in rows.iter_mut() {
         if row.get("筹码获利盘").is_some_and(|v| !v.trim().is_empty())
             && row.get("筹码算法版本").map(String::as_str) == Some(CHIP_METRICS_VERSION)
@@ -1777,10 +2175,14 @@ pub fn backfill_chip_strategy_metrics(dir: &Path, rows: &mut [StockRow], ref_tim
         if bars.last().map(|(d, _)| *d) != Some(db_latest) {
             continue;
         }
-        if let Some(metrics) = compute_chip_strategy_metrics(bars) {
+        if let Some(metrics) =
+            compute_chip_strategy_metrics(bars, Some(&holidays), Some(&calendar_index))
+        {
             metrics.write_to_row(row);
+            updated = true;
         }
     }
+    updated
 }
 
 struct Streak {
@@ -1817,7 +2219,7 @@ fn recent_daily_pcts(
     if bars.is_empty() {
         return String::new();
     }
-    let mut rev: Vec<String> = Vec::with_capacity(bars.len().min(MAX_RECENT_DAILY_PCTS));
+    let mut rev: Vec<f64> = Vec::with_capacity(bars.len().min(MAX_RECENT_DAILY_PCTS));
     for index in (0..bars.len()).rev() {
         if rev.len() >= MAX_RECENT_DAILY_PCTS {
             break;
@@ -1832,10 +2234,20 @@ fn recent_daily_pcts(
         let Some(pct) = bar_daily_pct(bars[index].1, previous) else {
             break;
         };
-        rev.push(format!("{pct:.2}"));
+        rev.push(pct);
+    }
+    if rev.is_empty() {
+        return String::new();
     }
     rev.reverse();
-    rev.join(",")
+    let mut out = String::with_capacity(rev.len() * 7);
+    for (idx, pct) in rev.into_iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(&mut out, "{pct:.2}");
+    }
+    out
 }
 
 /// 将实时接口返回的最新单日涨幅同步进 `近日涨幅`（同日替换末项，跨日追加末项并截断至最近 15 日）。
@@ -1866,14 +2278,24 @@ pub(crate) fn sync_recent_pct_with_live(existing: &str, live_pct: f64, append: b
 }
 
 /// 为旧快照或昨日涨停池从本机行情库回填 `近日涨幅`（零外网请求，严格按交易日对齐）。
+/// 返回是否实际写入了更新；当缺口标的 ≤ 200 只（如昨日涨停/涨停池）时直走 SQLite 索引，避免加载 16 日全市场 8.6 万行。
 pub fn backfill_recent_daily_pcts(
     dir: &Path,
     rows: &mut [StockRow],
     ref_time: Option<&str>,
     allow_append_live: bool,
-) {
+) -> bool {
     if rows.is_empty() || !dir.is_dir() {
-        return;
+        return false;
+    }
+    let mut need_codes: Vec<String> = rows
+        .iter()
+        .filter(|r| !r.get("近日涨幅").is_some_and(|v| !v.trim().is_empty()))
+        .filter_map(|r| r.get("股票代码").map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if need_codes.is_empty() {
+        return false;
     }
     let snap_date = ref_time
         .map(str::trim)
@@ -1884,7 +2306,7 @@ pub fn backfill_recent_daily_pcts(
         .filter(|d| snap_date.is_none_or(|sd| d.as_str() <= sd))
         .collect();
     if dates.is_empty() {
-        return;
+        return false;
     }
     dates.sort();
     let keep = MAX_RECENT_DAILY_PCTS + 1;
@@ -1892,6 +2314,7 @@ pub fn backfill_recent_daily_pcts(
         dates = dates.split_off(dates.len() - keep);
     }
     let db_latest = dates.last().map(String::as_str).unwrap_or("");
+    let min_date = dates.first().map(String::as_str).unwrap_or("");
     let append_live = match snap_date {
         Some(sd) if db_latest == sd => false,
         Some(sd) if allow_append_live && db_latest < sd => {
@@ -1900,16 +2323,66 @@ pub fn backfill_recent_daily_pcts(
                 NaiveDate::parse_from_str(db_latest, "%Y-%m-%d"),
             ) {
                 (Ok(a), Ok(b)) if (a - b).num_days() <= 14 => true,
-                _ => return,
+                _ => return false,
             }
         }
-        Some(_) => return,
+        Some(_) => return false,
         None => false,
     };
 
+    let mut updated = false;
+    need_codes.sort();
+    need_codes.dedup();
+    if need_codes.len() <= 200 {
+        let code_refs: Vec<&str> = need_codes.iter().map(String::as_str).collect();
+        let Some((cal_all, hist_map)) = market_sqlite::query_codes_history(dir, &code_refs, min_date)
+        else {
+            return false;
+        };
+        let calendar_owned: Vec<String> = cal_all
+            .into_iter()
+            .filter(|d| d.as_str() <= db_latest)
+            .collect();
+        let calendar: Vec<&str> = calendar_owned.iter().map(String::as_str).collect();
+        let calendar_index = build_calendar_index(&calendar);
+        for row in rows.iter_mut() {
+            if row.get("近日涨幅").is_some_and(|v| !v.trim().is_empty()) {
+                continue;
+            }
+            let code = row.get("股票代码").map(String::as_str).unwrap_or("").trim();
+            let Some(entries) = hist_map.get(code) else {
+                continue;
+            };
+            let bars: Vec<(&str, &StoredBar)> = entries
+                .iter()
+                .filter(|(d, _)| d.as_str() <= db_latest)
+                .map(|(d, b)| (d.as_str(), b))
+                .collect();
+            if bars.last().map(|(d, _)| *d) != Some(db_latest) {
+                continue;
+            }
+            let mut seq = recent_daily_pcts(&bars, &calendar, &calendar_index);
+            if seq.is_empty() {
+                continue;
+            }
+            if let Some(today_pct) = row
+                .get("今日涨跌幅")
+                .and_then(|raw| to_optional_float(raw))
+                .filter(|v| v.is_finite())
+            {
+                seq = sync_recent_pct_with_live(&seq, today_pct, append_live);
+            }
+            if !seq.is_empty() {
+                row.insert("近日涨幅".into(), seq);
+                updated = true;
+            }
+        }
+        return updated;
+    }
+
     let days = load_days_cached(dir, &dates);
     if days.is_empty() {
-        return;
+        return false;
     }
     let calendar: Vec<&str> = days.iter().map(|d| d.date.as_str()).collect();
     let calendar_index = build_calendar_index(&calendar);
@@ -1949,8 +2422,10 @@ pub fn backfill_recent_daily_pcts(
         }
         if !seq.is_empty() {
             row.insert("近日涨幅".into(), seq);
+            updated = true;
         }
     }
+    updated
 }
 
 fn build_streak_entry(
@@ -1959,6 +2434,7 @@ fn build_streak_entry(
     calendar: &[&str],
     calendar_index: &HashMap<&str, usize>,
     include_non_rising: bool,
+    holidays: Option<&HashSet<String>>,
 ) -> Option<Streak> {
     if bars.is_empty() {
         return None;
@@ -1997,7 +2473,7 @@ fn build_streak_entry(
     };
     let recent_pcts = recent_daily_pcts(bars, calendar, calendar_index);
     let chip_metrics = include_non_rising
-        .then(|| compute_chip_strategy_metrics(bars))
+        .then(|| compute_chip_strategy_metrics(bars, holidays, Some(calendar_index)))
         .flatten();
     let name = bars.iter().rev().find_map(|(_, bar)| {
         let name = bar.name.trim();
@@ -2034,7 +2510,7 @@ fn streak_of(
     calendar: &[&str],
     calendar_index: &HashMap<&str, usize>,
 ) -> Option<Streak> {
-    build_streak_entry(code, bars, calendar, calendar_index, false)
+    build_streak_entry(code, bars, calendar, calendar_index, false, None)
 }
 
 fn market_row_of(
@@ -2042,33 +2518,42 @@ fn market_row_of(
     bars: &[(&str, &StoredBar)],
     calendar: &[&str],
     calendar_index: &HashMap<&str, usize>,
+    holidays: Option<&HashSet<String>>,
 ) -> Option<Streak> {
-    build_streak_entry(code, bars, calendar, calendar_index, true)
+    build_streak_entry(code, bars, calendar, calendar_index, true, holidays)
 }
 
-fn is_ex_rights_discontinuity(bar: &StoredBar, previous_close: f64) -> bool {
-    if previous_close <= 0.0 {
-        return false;
+fn ex_rights_implied_prev(
+    close: f64,
+    prev_close: Option<f64>,
+    change_pct: Option<f64>,
+    previous_close: f64,
+) -> Option<f64> {
+    if !previous_close.is_finite() || previous_close <= 0.0 || !close.is_finite() || close <= 0.0 {
+        return None;
     }
-    if let Some(prev) = bar.prev_close.filter(|v| v.is_finite() && *v > 0.0) {
-        return (previous_close - prev).abs() > (prev * 0.005).max(0.02);
+    if let Some(prev) = prev_close.filter(|v| v.is_finite() && *v > 0.0) {
+        // 交易所下发的昨收价精确到分，与前一日实际收盘相差 >= 0.5 分即可确认除权除息（覆盖 0.1%–0.4% 小额现金分红）。
+        return ((previous_close - prev).abs() >= 0.005).then_some(prev);
     }
-    let Some(pct) = bar.change_pct.filter(|v| v.is_finite() && *v > -99.0) else {
-        return false;
-    };
-    // 方向冲突直接判定除权除息（如小额现金分红导致未复权价下跌但官方涨幅为正）
-    if (pct > 0.05 && bar.close + 0.001 < previous_close)
-        || (pct < -0.05 && bar.close > previous_close + 0.001)
-    {
-        return true;
-    }
-    let implied_prev = bar.close / (1.0 + pct / 100.0);
+    let pct = change_pct.filter(|v| v.is_finite() && *v > -99.0)?;
+    let implied_prev = close / (1.0 + pct / 100.0);
     if !implied_prev.is_finite() || implied_prev <= 0.0 {
-        return false;
+        return None;
+    }
+    // 方向冲突直接判定除权除息（如小额现金分红导致未复权价下跌但官方涨幅为正）
+    if (pct > 0.05 && close + 0.001 < previous_close)
+        || (pct < -0.05 && close > previous_close + 0.001)
+    {
+        return Some(implied_prev);
     }
     let diff = (previous_close - implied_prev).abs();
     // 兼顾官方两位小数涨幅的 ±0.005% 量化误差与小额现金分红（>0.1% 或 >1.5 分）
-    diff > (implied_prev * 0.001).max(0.015)
+    (diff > (implied_prev * 0.001).max(0.015)).then_some(implied_prev)
+}
+
+fn is_ex_rights_discontinuity(bar: &StoredBar, previous_close: f64) -> bool {
+    ex_rights_implied_prev(bar.close, bar.prev_close, bar.change_pct, previous_close).is_some()
 }
 
 fn effective_prev_close(bar: &StoredBar, previous_close: Option<f64>) -> Option<f64> {
@@ -2180,7 +2665,7 @@ fn limit_up_from_days<D: Borrow<DayFile>>(days: &[D]) -> Vec<StockRow> {
     let prev_map: Option<HashMap<&str, f64>> = prev_day.filter(|_| !prev_sorted).map(|prev| {
         let mut map = HashMap::with_capacity(prev.rows.len());
         for bar in &prev.rows {
-            map.insert(bar.code.as_str(), bar.close);
+            map.insert(bar.code.as_ref(), bar.close);
         }
         map
     });
@@ -2189,17 +2674,17 @@ fn limit_up_from_days<D: Borrow<DayFile>>(days: &[D]) -> Vec<StockRow> {
     for bar in &last_day.rows {
         let prev_close = if let Some(prev) = prev_day {
             if prev_sorted {
-                find_bar(prev, true, bar.code.as_str()).map(|b| b.close)
+                find_bar(prev, true, bar.code.as_ref()).map(|b| b.close)
             } else {
                 prev_map
                     .as_ref()
-                    .and_then(|map| map.get(bar.code.as_str()).copied())
+                    .and_then(|map| map.get(bar.code.as_ref()).copied())
             }
         } else {
             None
         };
         if is_limit_up(bar, prev_close) {
-            candidates.push(bar.code.as_str());
+            candidates.push(bar.code.as_ref());
         }
     }
     let strictly_ordered = calendar.windows(2).all(|w| w[0] < w[1]);
@@ -2271,13 +2756,13 @@ fn limit_board_of(
             (!industry.is_empty()).then(|| industry.to_string())
         })
         .unwrap_or_default();
-    let hits = bars
-        .iter()
-        .enumerate()
-        .filter(|(index, (_, bar))| {
+    let stat_start = bars.len().saturating_sub(LIMIT_STAT_WINDOW);
+    let stat_len = bars.len() - stat_start;
+    let hits = (stat_start..bars.len())
+        .filter(|&index| {
             is_limit_up(
-                bar,
-                previous_trading_close(bars, *index, calendar, calendar_index),
+                bars[index].1,
+                previous_trading_close(bars, index, calendar, calendar_index),
             )
         })
         .count();
@@ -2293,7 +2778,7 @@ fn limit_board_of(
         close: last.close,
         high: last.high,
         low: last.low,
-        stat: format!("{}天{hits}板", bars.len()),
+        stat: format!("{stat_len}天{hits}板"),
         recent_pcts,
     })
 }
@@ -2569,7 +3054,7 @@ mod tests {
     #[test]
     fn missing_turnover_stays_blank_and_single_up_day_uses_change() {
         let mut only = bar("600000", 10.2, 10.0, None);
-        only.industry.clear();
+        only.industry = empty_arc_str();
         let rows = ladder_from_days(&[day("2026-11-10", vec![only])]);
         assert_eq!(rows[0]["连涨天数"], "1");
         assert_eq!(rows[0]["累计换手率"], "");
@@ -2603,7 +3088,7 @@ mod tests {
         save_day(&dir, &day).unwrap();
         let loaded = load_days(&dir, &["2026-11-10".into(), "2026-11-07".into()]);
         assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].rows[0].code, "000001");
+        assert_eq!(loaded[0].rows[0].code.as_ref(), "000001");
         assert_eq!(loaded[0].rows[0].turnover, Some(1.5));
         remember_holiday(&dir, "2026-11-08").unwrap();
         assert!(load_holidays(&dir).contains("2026-11-08"));
@@ -3341,5 +3826,141 @@ mod tests {
         em_day.source = "eastmoney".into();
         assert!(merge_with_existing_day(val_day, Some(em_day)).is_none());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn db_gap_guards_break_false_streaks_preserve_holidays_and_block_false_ex_rights() {
+        // 1. 周末与登记节假日不视为缺口，未登记的工作日缺口则会被插入临时日历
+        let mut cal = BTreeSet::from(["2026-11-06".to_string()]); // 周五
+        let no_holidays = HashSet::new();
+        insert_missing_weekdays_between(&mut cal, &no_holidays, Some("2026-11-06"), "2026-11-09"); // 周一
+        assert_eq!(cal.len(), 1, "weekend gap must not inject synthetic weekday");
+
+        let holiday_mon = HashSet::from(["2026-11-09".to_string()]);
+        insert_missing_weekdays_between(&mut cal, &holiday_mon, Some("2026-11-06"), "2026-11-10"); // 周二
+        assert_eq!(cal.len(), 1, "known holiday must not inject synthetic weekday");
+        assert!(!has_unrecorded_gap_between("2026-11-06", "2026-11-10", Some(&holiday_mon)));
+
+        insert_missing_weekdays_between(&mut cal, &no_holidays, Some("2026-11-06"), "2026-11-11"); // 缺周一、周二
+        assert!(cal.contains("2026-11-09"));
+        assert!(cal.contains("2026-11-10"));
+        assert!(has_unrecorded_gap_between("2026-11-06", "2026-11-11", Some(&no_holidays)));
+
+        // 2. enrich_zt_rows_from_local 在多日缺口时不误拼连板，并按连板降序重排重编序号
+        let dir = std::env::temp_dir().join(format!("gp-zt-gap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // 仅落盘 2026-11-06（周五），缺失 11-09（周一）
+        save_day(
+            &dir,
+            &day(
+                "2026-11-06",
+                vec![
+                    named("000001", "缺口股", 11.0, 10.0),
+                    named("000002", "二板股", 11.0, 10.0),
+                ],
+            ),
+        )
+        .unwrap();
+
+        let mut zt_rows = vec![
+            StockRow::from([
+                ("序号".into(), "1".into()),
+                ("股票代码".into(), "000001".into()),
+                ("股票简称".into(), "缺口股".into()),
+                ("连板天数".into(), "1".into()),
+                ("连涨天数".into(), "1".into()),
+                ("首次封板".into(), "10:15:00".into()),
+                ("现价".into(), "12.10".into()),
+                ("今日涨跌幅".into(), "10.00%".into()),
+            ]),
+            StockRow::from([
+                ("序号".into(), "2".into()),
+                ("股票代码".into(), "000002".into()),
+                ("股票简称".into(), "二板股".into()),
+                ("连板天数".into(), "2".into()),
+                ("连涨天数".into(), "2".into()),
+                ("首次封板".into(), "09:35:00".into()),
+                ("现价".into(), "13.31".into()),
+                ("今日涨跌幅".into(), "10.00%".into()),
+            ]),
+        ];
+        enrich_zt_rows_from_local(&dir, &mut zt_rows, "2026-11-10");
+        // 缺口股不得因 11-06 涨停被误拼接成 2 连板；二板股应重排到序号 1，且跨缺口不得写出失真累计涨跌幅
+        assert_eq!(zt_rows[0]["股票代码"], "000002");
+        assert_eq!(zt_rows[0]["序号"], "1");
+        assert!(
+            !zt_rows[0].contains_key("连续涨跌幅"),
+            "gapped 2-board row must not stitch bogus cumulative pct across missing day"
+        );
+        assert_eq!(zt_rows[1]["股票代码"], "000001");
+        assert_eq!(zt_rows[1]["序号"], "2");
+        assert_eq!(zt_rows[1]["连板天数"], "1");
+        let _ = fs::remove_dir_all(&dir);
+
+        // 3. merge_with_existing_day 保留同收盘价的收盘换手率，且禁止 live 覆盖终态
+        let mut live_day = day("2026-11-06", vec![named("600000", "甲", 11.0, 10.0)]);
+        live_day.source = "eastmoney-live".into();
+        live_day.rows[0].turnover = Some(6.42);
+        let mut val_day = day("2026-11-06", vec![named("600000", "甲", 11.0, 10.0)]);
+        val_day.source = "eastmoney-val".into();
+        val_day.rows[0].turnover = None;
+        let upgraded = merge_with_existing_day(val_day, Some(live_day.clone())).unwrap();
+        assert_eq!(upgraded.rows[0].turnover, Some(6.42));
+        assert!(merge_with_existing_day(live_day, Some(upgraded)).is_none());
+
+        // 4. 离线本地 K 线前复权校准（10送10除权：前日收 20.0 -> 除权日 prev_close 10.0、收 10.5）
+        let mut kbars = vec![
+            crate::stock_character::KlineBar {
+                date: "2026-11-05".into(),
+                open: 19.6,
+                high: 20.4,
+                low: 19.2,
+                close: 20.0,
+                volume: 1000.0,
+                change_pct: Some(2.0),
+                turnover: Some(3.0),
+            },
+            crate::stock_character::KlineBar {
+                date: "2026-11-06".into(),
+                open: 10.0,
+                high: 10.6,
+                low: 9.9,
+                close: 10.5,
+                volume: 2000.0,
+                change_pct: Some(5.0),
+                turnover: Some(4.0),
+            },
+        ];
+        forward_adjust_kline_bars(&mut kbars, &[Some(19.6), Some(10.0)], Some(&no_holidays));
+        assert!((kbars[0].close - 10.0).abs() < 0.02, "expected forward-adjusted close 10.0, got {}", kbars[0].close);
+        assert!((kbars[1].close - 10.5).abs() < 0.01);
+
+        // 5. 小额 0.3% 现金分红（20.00 -> prev_close 19.94）应被识别为除权；停牌复牌若中间日已在交易日历中则不视为库缺口
+        assert_eq!(ex_rights_implied_prev(20.10, Some(19.94), Some(0.80), 20.00), Some(19.94));
+        assert_eq!(ex_rights_implied_prev(20.10, Some(20.00), Some(0.50), 20.00), None);
+        let known_days = HashSet::from(["2026-11-09".to_string()]);
+        assert!(!has_unrecorded_gap_between_with_calendar(
+            "2026-11-06",
+            "2026-11-10",
+            Some(&no_holidays),
+            Some(&known_days),
+            None,
+        ));
+
+        // 6. 停牌股（缺失最新交易日）在 move_of 中清零旧连涨但保留行业；涨停统计窗口限制在近 20 日
+        let cal = vec!["2026-11-05", "2026-11-06", "2026-11-09"];
+        let cal_idx = build_calendar_index(&cal);
+        let b1 = named("000001", "停牌股", 11.0, 10.0);
+        let b2 = named("000001", "停牌股", 12.1, 11.0);
+        let mv = move_of(&[("2026-11-05", &b1), ("2026-11-06", &b2)], &cal, &cal_idx).unwrap();
+        assert_eq!(mv.rise_days, 0);
+        assert_eq!(mv.limit_days, 0);
+        assert_eq!(mv.industry, "银行");
+
+        // 7. Arc<str> 驻留池跨日复用同一底层分配
+        let s1 = intern_bar_str("600519");
+        let s2 = intern_bar_str("600519");
+        assert!(Arc::ptr_eq(&s1, &s2));
     }
 }

@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest"
-import { buildKlineGeometry, computeMovingAverage } from "./kline"
-import type { KlineBar } from "./types"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import * as api from "./api"
+import {
+  buildKlineGeometry,
+  clearStockKline,
+  computeMovingAverage,
+  loadStockKline,
+  peekStockKline,
+} from "./kline"
+import type { KlineBar, StockKlineView } from "./types"
 
 function sampleBars(count: number, withVolume = true): KlineBar[] {
   return Array.from({ length: count }, (_, idx) => {
@@ -79,5 +86,45 @@ describe("kline math and geometry", () => {
     const step = (geom.plotRight - geom.plotLeft) / 260
     expect(geom.candles[0].width).toBeLessThan(step)
     expect(geom.candles[0].width).toBeGreaterThanOrEqual(0.65)
+  })
+})
+
+describe("kline synchronous cache peek", () => {
+  afterEach(() => {
+    clearStockKline()
+    vi.restoreAllMocks()
+  })
+
+  it("returns cached kline synchronously via peekStockKline after loadStockKline", async () => {
+    const view: StockKlineView = {
+      code: "000555",
+      name: "神州信息",
+      source: "eastmoney",
+      bars: sampleBars(15, true),
+    }
+    const spy = vi.spyOn(api, "getStockKline").mockResolvedValue(view)
+
+    expect(peekStockKline("000555")).toBeUndefined()
+    const loaded = await loadStockKline("000555")
+    expect(loaded).toBe(view)
+    expect(peekStockKline("000555")).toBe(view)
+    expect(peekStockKline(" 000555 ")).toBe(view)
+    expect(spy).toHaveBeenCalledTimes(1)
+
+    clearStockKline("000555")
+    expect(peekStockKline("000555")).toBeUndefined()
+  })
+
+  it("recovers moving average cleanly after a NaN close without permanent poisoning", async () => {
+    const { computeMovingAverage } = await import("./kline")
+    const bars = sampleBars(8, true)
+    bars[2] = { ...bars[2], close: Number.NaN }
+    const ma3 = computeMovingAverage(bars, 3)
+    expect(ma3[2]).toBeNull()
+    expect(ma3[3]).toBeNull()
+    expect(ma3[4]).toBeNull()
+    // 窗口滑过 index 2 后（index 5 覆盖 3,4,5）应恢复有限均值
+    expect(ma3[5]).not.toBeNull()
+    expect(Number.isFinite(ma3[5]!)).toBe(true)
   })
 })

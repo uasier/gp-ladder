@@ -199,7 +199,8 @@ export const Toolbar = memo(function Toolbar({
         {!isWatch && onPickStocks ? (
           <button
             type="button"
-            className="nav-tool-btn is-ai"
+            className={`nav-tool-btn is-ai${pickLoading ? " is-loading" : ""}`}
+            aria-busy={pickLoading || undefined}
             disabled={!pickLoading && pickCandidateCount === 0}
             onClick={onPickStocks}
             title={
@@ -252,9 +253,13 @@ export const Toolbar = memo(function Toolbar({
               <circle cx="12" cy="12" r="9" />
               <polyline points="12 7 12 12 15 14" />
             </svg>
-            <span className="nav-tool-label-hide-md">
-              {historyLoading && !historyDate ? "加载中" : historyDate ? historyDate.slice(5) : "回溯"}
-            </span>
+            {historyDate ? (
+              <span className="font-mono">{historyDate.slice(5)}</span>
+            ) : (
+              <span className="nav-tool-label-hide-md">
+                {historyLoading ? "加载中" : "回溯"}
+              </span>
+            )}
           </button>
         ) : null}
 

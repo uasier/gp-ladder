@@ -3,6 +3,7 @@ import { useCopyFeedback } from "../hooks/useCopyFeedback"
 import { useDialogFocus } from "../hooks/useDialogFocus"
 import { useIsMobile } from "../hooks/useIsMobile"
 import { useSheetSwipeClose } from "../hooks/useMobileGestures"
+import { getPrice, getTodayPct, pctClass } from "../stock"
 import type { BoardKind, StockPickRequest, StockPickResult, StockRow } from "../types"
 import { resolveStockPickWatch, type ResolvedStockPickWatch } from "../stockPickWatch"
 import "./StockPickModal.css"
@@ -108,6 +109,7 @@ export function StockPickModal({
   return (
     <div
       className="modal-backdrop stock-pick-backdrop"
+      style={sheetSwipe.maskStyle}
       onMouseDown={(event) => {
         backdropDownRef.current = event.target === event.currentTarget
       }}
@@ -149,9 +151,22 @@ export function StockPickModal({
                 取消选股
               </button>
             ) : null}
-            <button ref={closeButton} type="button" className="btn" onClick={onClose}>
-              {loading ? "收起" : "关闭"}
-            </button>
+            {loading ? (
+              <button ref={closeButton} type="button" className="btn" onClick={onClose}>
+                收起
+              </button>
+            ) : (
+              <button
+                ref={closeButton}
+                type="button"
+                className="modal-close"
+                onClick={onClose}
+                aria-label="关闭"
+                title="关闭 (Esc)"
+              >
+                ✕
+              </button>
+            )}
           </div>
         </header>
         <div className="stock-pick-context">
@@ -165,6 +180,20 @@ export function StockPickModal({
               <strong>正在比较 {count} 只候选股票…{elapsedSec > 0 ? ` (${elapsedSec}s)` : ""}</strong>
               <p>将选出最多 4 只，并说明入选理由与主要风险。</p>
               <span>收起后可从顶部「选股中…」重新打开查看进度。</span>
+              <div className="stock-pick-grid stock-pick-skeleton-grid" aria-hidden="true">
+                {Array.from({ length: 4 }, (_, idx) => (
+                  <div key={idx} className="stock-pick-card stock-pick-skeleton-card">
+                    <div className="stock-pick-skeleton-head">
+                      <span className="skeleton-block" style={{ width: 22, height: 16 }} />
+                      <span className="skeleton-block" style={{ width: "44%", height: 16 }} />
+                      <span className="skeleton-block" style={{ width: 34, height: 22, marginLeft: "auto" }} />
+                    </div>
+                    <span className="skeleton-block" style={{ width: "68%", height: 12 }} />
+                    <span className="skeleton-block" style={{ width: "100%", height: 34 }} />
+                    <span className="skeleton-block" style={{ width: "86%", height: 28 }} />
+                  </div>
+                ))}
+              </div>
             </div>
           ) : error ? (
             <div className="stock-pick-error" role="alert">
@@ -184,6 +213,12 @@ export function StockPickModal({
                   const sourceRow = resolved.ok ? resolved.row : null
                   const inspectCode = resolved.ok ? resolved.code : null
                   const hasAnalyzeFacts = sourceRow != null && Object.keys(sourceRow).length > 2
+                  const priceVal = sourceRow ? getPrice(sourceRow) : null
+                  const todayPctVal = sourceRow ? getTodayPct(sourceRow) : null
+                  const daysVal = sourceRow ? Number(sourceRow["连板天数"] || sourceRow["连涨天数"]) || 0 : 0
+                  const industryVal = sourceRow?.["所属行业"]?.trim() || ""
+                  const hasQuoteStrip =
+                    priceVal != null || todayPctVal != null || daysVal > 0 || industryVal !== ""
                   return (
                     <article className="stock-pick-card" key={`${pick.code}-${index}`}>
                       <div className="stock-pick-card-heading">
@@ -208,8 +243,30 @@ export function StockPickModal({
                             </>
                           )}
                         </div>
-                        <div className="stock-pick-side">
-                          <div className="stock-pick-score"><strong>{pick.score}</strong><span>相对评分</span></div>
+                        <div className="stock-pick-score"><strong className="font-mono">{pick.score}</strong><span>相对评分</span></div>
+                      </div>
+                      {hasQuoteStrip ? (
+                        <div className="stock-pick-telemetry font-mono">
+                          {priceVal != null ? <span>现价 {priceVal.toFixed(2)}</span> : null}
+                          {todayPctVal != null ? (
+                            <span className={pctClass(todayPctVal)}>
+                              今日 {todayPctVal > 0 ? "+" : ""}{todayPctVal.toFixed(2)}%
+                            </span>
+                          ) : null}
+                          {daysVal > 0 ? (
+                            <span>{daysVal}{scene === "lxsz" ? "天" : "板"}</span>
+                          ) : null}
+                          {industryVal ? <span className="stock-pick-ind">{industryVal}</span> : null}
+                        </div>
+                      ) : null}
+                      {onAddWatch && !resolved.ok ? <p className="stock-pick-watch-note">{resolved.message}</p> : null}
+                      <dl>
+                        <div><dt>入选理由</dt><dd>{pick.reason}</dd></div>
+                        <div className="stock-pick-risk"><dt>主要风险</dt><dd>{pick.risk}</dd></div>
+                        <div><dt>观察条件</dt><dd>{pick.watch}</dd></div>
+                      </dl>
+                      {(onAnalyzeStock && sourceRow && hasAnalyzeFacts) || onAddWatch ? (
+                        <div className="stock-pick-actions-row">
                           {onAnalyzeStock && sourceRow && hasAnalyzeFacts ? (
                             <button
                               type="button"
@@ -240,13 +297,7 @@ export function StockPickModal({
                             )
                           ) : null}
                         </div>
-                      </div>
-                      {onAddWatch && !resolved.ok ? <p className="stock-pick-watch-note">{resolved.message}</p> : null}
-                      <dl>
-                        <div><dt>入选理由</dt><dd>{pick.reason}</dd></div>
-                        <div className="stock-pick-risk"><dt>主要风险</dt><dd>{pick.risk}</dd></div>
-                        <div><dt>观察条件</dt><dd>{pick.watch}</dd></div>
-                      </dl>
+                      ) : null}
                     </article>
                   )
                 })}

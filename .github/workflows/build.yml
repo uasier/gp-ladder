@@ -134,14 +134,15 @@ jobs:
       - name: Test Rust desktop backend
         run: npm run test:rust
 
-      # 在同一台 macOS runner 上串行打包 arm64 + x64，macOS 并发减半消除 15 分钟队列超时，并复用前端与宿主机 proc-macro 编译结果。
+      # 在同一台 macOS runner 上先构建一次共享前端 dist，再串行打包 arm64 + x64，省去重复 Vite 编译并复用宿主机 proc-macro 结果。
       - name: Build macOS arm64 & x64 bundles
         env:
           GP_LOCAL_BUILD: "1"
         run: |
           set -euo pipefail
-          npm run tauri -- build --target aarch64-apple-darwin --bundles app,dmg
-          npm run tauri -- build --target x86_64-apple-darwin --bundles app,dmg
+          TAURI_ENV_PLATFORM=darwin npm run build
+          npm run tauri -- build --target aarch64-apple-darwin --bundles app,dmg --config '{"build":{"beforeBuildCommand":""}}'
+          npm run tauri -- build --target x86_64-apple-darwin --bundles app,dmg --config '{"build":{"beforeBuildCommand":""}}'
 
       # 必须先完成双架构临时签名与资源密封校验，通过后才允许上传至 Release，避免未密封包覆盖线上版本。
       - name: Verify macOS ad-hoc signatures and stage release assets

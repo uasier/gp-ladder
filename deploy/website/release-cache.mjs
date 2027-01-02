@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { lstat, mkdir, readdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, rename, rm, unlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -96,18 +96,85 @@ async function pruneUnreferencedAssets(dataDir, activeFiles) {
   }
 }
 
-async function sweepTempFiles(dir) {
+const SYNC_LOCK_STALE_MS = 5 * 60 * 1000;
+const SYNC_LOCK_HEARTBEAT_MS = 30 * 1000;
+const TEMP_SWEEP_GRACE_MS = 10 * 60 * 1000;
+
+function filterMirroredReleases(releases) {
+  return releases.map((release) => ({
+    ...release,
+    assets: (release.assets || []).filter((asset) => !/\.app\.tar\.gz$/i.test(String(asset?.name || ""))),
+  }));
+}
+
+async function acquireSyncLock(dataDir, signal) {
+  await mkdir(dataDir, { recursive: true });
+  const lockPath = path.join(dataDir, ".sync.lock");
+  const token = `${process.pid}:${Date.now()}:${randomUUID()}`;
+  const deadline = Date.now() + 30_000;
+  while (true) {
+    if (signal?.aborted) throw new Error("Release sync aborted while waiting for lock");
+    try {
+      const fh = await open(lockPath, "wx", 0o644);
+      try {
+        await fh.writeFile(token, "utf8");
+      } finally {
+        await fh.close();
+      }
+      const heartbeat = setInterval(() => {
+        const now = new Date();
+        void utimes(lockPath, now, now).catch(() => undefined);
+      }, SYNC_LOCK_HEARTBEAT_MS);
+      heartbeat.unref?.();
+      return async () => {
+        clearInterval(heartbeat);
+        try {
+          const current = await readFile(lockPath, "utf8");
+          if (current === token) await unlink(lockPath).catch(() => undefined);
+        } catch {
+          // ignore
+        }
+      };
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      try {
+        const st = await lstat(lockPath);
+        if (Date.now() - st.mtimeMs > SYNC_LOCK_STALE_MS) {
+          await unlink(lockPath).catch(() => undefined);
+          continue;
+        }
+      } catch (statErr) {
+        if (statErr?.code === "ENOENT") continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error("Another release sync process holds .sync.lock");
+      }
+      await sleepAbortable(250, signal);
+    }
+  }
+}
+
+async function sweepTempFiles(dir, minAgeMs = 0, suffixes = [".part", ".tmp"]) {
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
   } catch {
     return;
   }
+  const now = Date.now();
   await Promise.all(entries.map(async (entry) => {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      await sweepTempFiles(full);
-    } else if (entry.isFile() && (entry.name.endsWith(".part") || entry.name.endsWith(".tmp"))) {
+      await sweepTempFiles(full, minAgeMs, suffixes);
+    } else if (entry.isFile() && suffixes.some((suffix) => entry.name.endsWith(suffix))) {
+      if (minAgeMs > 0) {
+        try {
+          const info = await lstat(full);
+          if (now - info.mtimeMs < minAgeMs) return;
+        } catch {
+          return;
+        }
+      }
       await unlink(full).catch(() => undefined);
     }
   }));
@@ -252,6 +319,7 @@ export class ReleaseCache {
         fingerprint,
         verifiedAt: new Date().toISOString(),
       };
+      this.indexDirty = true;
       return info;
     } catch (error) {
       if (error.code === "ENOENT") return null;
@@ -260,16 +328,18 @@ export class ReleaseCache {
   }
 
   async init() {
-    await sweepTempFiles(this.dataDir);
+    // 仅清理超过宽限期的陈旧临时文件，避免与并行运行中的容器或 --sync-only 冲突
+    await sweepTempFiles(this.dataDir, TEMP_SWEEP_GRACE_MS);
     const loadedIndex = await readJson(this.indexPath);
     this.index = loadedIndex && typeof loadedIndex === "object" && !Array.isArray(loadedIndex)
       ? loadedIndex
       : {};
+    this.indexDirty = false;
     for (const filename of [this.manifestPath, path.join(this.dataDir, "releases.json"), this.bootstrapPath]) {
       const payload = await readJson(filename);
       if (!payload) continue;
       try {
-        const releases = normalizeReleases(payload);
+        const releases = filterMirroredReleases(normalizeReleases(payload));
         if (!releases.length) continue;
         const checks = releases.flatMap(release => release.assets.map(asset => ({ tag: release.tag_name, asset })));
         let complete = true;
@@ -290,6 +360,15 @@ export class ReleaseCache {
         }
       } catch (error) {
         this.logger.warn(`Cannot restore mirrored manifest: ${error.message}`);
+      }
+    }
+    if (this.indexDirty) {
+      this.indexDirty = false;
+      const syncActive = await lstat(path.join(this.dataDir, ".sync.lock"))
+        .then(() => true)
+        .catch(() => false);
+      if (!syncActive) {
+        await writeJsonAtomic(this.indexPath, this.index).catch(() => undefined);
       }
     }
     return this.ready;
@@ -327,6 +406,8 @@ export class ReleaseCache {
     const etag = response.headers.get("etag");
     if (etag) {
       this.etagCache.set(endpoint, { etag, ...result });
+    } else {
+      this.etagCache.delete(endpoint);
     }
     return result;
   }
@@ -401,55 +482,70 @@ export class ReleaseCache {
   }
 
   async sync(signal) {
-    const rows = [];
-    for (let page = 1; page <= 20; page++) {
-      const result = await this.github(`releases?per_page=100&page=${page}`, signal);
-      if (!Array.isArray(result.data)) throw new Error("Invalid release response");
-      rows.push(...result.data);
-      if (!result.hasNext) break;
-      if (page === 20) throw new Error("Release pagination incomplete");
-    }
-    const releases = normalizeReleases(rows);
-    if (!releases.length) throw new Error("Empty release response");
-    const latest = await this.github("releases/latest", signal);
-    if (!releases.some(release => release.tag_name === latest.data.tag_name && !release.prerelease))
-      throw new Error("Latest stable release missing from catalog");
-    const jobs = releases.flatMap(release => release.assets.map(asset => ({ tag: release.tag_name, asset })));
-    let cursor = 0;
-    const errors = [];
-    // All workers settle before the lock is released, even if one download fails.
-    await Promise.all(Array.from({ length: Math.min(3, jobs.length) }, async () => {
-      while (cursor < jobs.length) {
-        if (signal?.aborted) {
-          errors.push(new Error("Release sync aborted"));
-          break;
-        }
-        const job = jobs[cursor++];
-        try { await this.download(job.tag, job.asset, signal); }
-        catch (error) { errors.push(error); }
+    const releaseLock = await acquireSyncLock(this.dataDir, signal);
+    try {
+      await sweepTempFiles(path.join(this.dataDir, "assets"), 0, [".part"]);
+      await sweepTempFiles(this.dataDir, TEMP_SWEEP_GRACE_MS, [".tmp"]);
+      const rows = [];
+      let lastPage = 1;
+      for (let page = 1; page <= 20; page++) {
+        lastPage = page;
+        const result = await this.github(`releases?per_page=100&page=${page}`, signal);
+        if (!Array.isArray(result.data)) throw new Error("Invalid release response");
+        rows.push(...result.data);
+        if (!result.hasNext) break;
+        if (page === 20) throw new Error("Release pagination incomplete");
       }
-    }));
-    if (errors.length) {
+      for (const key of this.etagCache.keys()) {
+        const m = /^releases\?per_page=100&page=(\d+)$/.exec(key);
+        if (m && Number(m[1]) > lastPage) this.etagCache.delete(key);
+      }
+      const releases = filterMirroredReleases(normalizeReleases(rows));
+      if (!releases.length) throw new Error("Empty release response");
+      const latest = await this.github("releases/latest", signal);
+      if (!releases.some(release => release.tag_name === latest.data.tag_name && !release.prerelease))
+        throw new Error("Latest stable release missing from catalog");
+      const jobs = releases.flatMap(release => release.assets.map(asset => ({ tag: release.tag_name, asset })));
+      let cursor = 0;
+      const errors = [];
+      // All workers settle before the lock is released, even if one download fails.
+      await Promise.all(Array.from({ length: Math.min(3, jobs.length) }, async () => {
+        while (cursor < jobs.length) {
+          if (signal?.aborted) {
+            errors.push(new Error("Release sync aborted"));
+            break;
+          }
+          const job = jobs[cursor++];
+          try { await this.download(job.tag, job.asset, signal); }
+          catch (error) { errors.push(error); }
+        }
+      }));
+      if (errors.length) {
+        this.indexDirty = false;
+        await writeJsonAtomic(this.indexPath, this.index);
+        throw new AggregateError(errors, errors.map(error => error.message).join("; "));
+      }
+      const next = { latest: latest.data.tag_name, updatedAt: new Date().toISOString(), releases };
+      await writeJsonAtomic(this.manifestPath, next);
+      this.#setManifest(next);
+
+      // 仅在新清单成功发布后清理旧版/被替换的孤儿文件与缓存索引，避免磁盘持续膨胀。
+      const activeFiles = new Set(jobs.map(job => this.filename(job.tag, job.asset)));
+      const activeKeys = new Set(jobs.map(job => `${job.tag}/${job.asset.name}/${job.asset.digest}`));
+      for (const key of Object.keys(this.index)) {
+        if (!activeKeys.has(key)) delete this.index[key];
+      }
+      for (const file of this.verified.keys()) {
+        if (!activeFiles.has(file)) this.verified.delete(file);
+      }
+      this.indexDirty = false;
       await writeJsonAtomic(this.indexPath, this.index);
-      throw new AggregateError(errors, errors.map(error => error.message).join("; "));
-    }
-    const next = { latest: latest.data.tag_name, updatedAt: new Date().toISOString(), releases };
-    await writeJsonAtomic(this.manifestPath, next);
-    this.#setManifest(next);
+      await pruneUnreferencedAssets(this.dataDir, activeFiles);
 
-    // 仅在新清单成功发布后清理旧版/被替换的孤儿文件与缓存索引，避免磁盘持续膨胀。
-    const activeFiles = new Set(jobs.map(job => this.filename(job.tag, job.asset)));
-    const activeKeys = new Set(jobs.map(job => `${job.tag}/${job.asset.name}/${job.asset.digest}`));
-    for (const key of Object.keys(this.index)) {
-      if (!activeKeys.has(key)) delete this.index[key];
+      this.logger.log(`Release cache ready: ${releases.length} releases, ${jobs.length} assets; latest ${next.latest}`);
+    } finally {
+      await releaseLock();
     }
-    for (const file of this.verified.keys()) {
-      if (!activeFiles.has(file)) this.verified.delete(file);
-    }
-    await writeJsonAtomic(this.indexPath, this.index);
-    await pruneUnreferencedAssets(this.dataDir, activeFiles);
-
-    this.logger.log(`Release cache ready: ${releases.length} releases, ${jobs.length} assets; latest ${next.latest}`);
   }
 
   async getDownload(tag, name) {

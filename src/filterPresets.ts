@@ -237,9 +237,12 @@ export function applyPresetToFilters(
 }
 
 export function matchesPreset(preset: FilterPreset, filters: FilterState, rule: HighlightRule): boolean {
-  const keys = Object.keys(preset.filters) as Array<keyof FilterState>
-  for (const key of keys) {
-    if (filters[key] !== preset.filters[key]) return false
+  const keys = Object.keys(preset.filters)
+  if (keys.length === 0) return false
+  const expected = applyPresetToFilters(preset, filters, CLEAR_FILTERS)
+  for (const key of Object.keys(CLEAR_FILTERS) as Array<keyof FilterState>) {
+    if (key === "keyword" || key === "sort" || key === "viewMode") continue
+    if (filters[key] !== expected[key]) return false
   }
   if (preset.rule) {
     if (
@@ -250,5 +253,5 @@ export function matchesPreset(preset: FilterPreset, filters: FilterState, rule: 
       return false
     }
   }
-  return keys.length > 0
+  return true
 }

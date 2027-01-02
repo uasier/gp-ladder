@@ -4,9 +4,9 @@
 [![License: MIT](https://img.shields.io/github/license/uasier/gp-ladder)](LICENSE)
 [![platform](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Android-0b0f17)](https://github.com/uasier/gp-ladder/releases)
 
-开源的 A 股**连涨榜 / 涨停天梯 / 昨日涨停**工作台（macOS · Windows · Android）。连涨榜与涨停连板由本机行情库按收盘价计算，昨日涨停取东方财富涨停池，再叠加东方财富当日行情（现价、涨跌幅、今开高低、换手、成交额、市盈率、散户资金），在窗口里筛选、精选、加入自选并导出。
+开源的 A 股**全市场连涨 / 涨停天梯 / 7 大内置量化策略 / 自选池**工作台（macOS · Windows · Android · Web）。以 SQLite WAL 本地行情库智能增量同步全市场日线，叠加东方财富实时行情、涨停池与昨日涨停，支持 260 日前复权 K 线 + CYQ 筹码分布诊断、移动端手势与 DeepSeek 流式复盘。
 
-Local-first A-share consecutive-gain rankings, East Money limit-up boards, and yesterday’s limit-up watchlist — an open-source desktop & Android terminal.
+Local-first A-share consecutive-gain rankings, East Money real-time quotes & limit-up ladders, 7 built-in quantitative strategies, 260-day K-line with CYQ chip distribution, and DeepSeek streaming review — an open-source desktop, Android & Web terminal.
 
 安装包见 [项目主页](https://uasier.github.io/gp-ladder/#download) 或 [GitHub Releases](https://github.com/uasier/gp-ladder/releases)。项目主页：[uasier.github.io/gp-ladder](https://uasier.github.io/gp-ladder/)
 
@@ -107,11 +107,12 @@ npm run server
 
 ## 功能
 
-- **本地优先三榜与多源容错**：基于 SQLite WAL 本地行情库计算连涨天梯与涨停连板（含北交所 30% 截断规则与除权连续性保护），叠加东方财富涨停池与昨日涨停（顶部「昨涨今红」：昨天涨停，今日竞价后红盘且涨幅 2%–8%），支持腾讯财经实时行情与日 K 自动降级
-- **现代金融终端工作台**：Obsidian 深炭黑 / Precision 暖纸白双主题、可折叠筛选策略栏、键盘 `↑↓` / `j`/`k` 连续切股、行业/天数/涨幅/换手/量比/散户指数/精选多维筛选与自定义策略预设
-- **多周期 K 线与复盘工具**：右侧分屏直看 20 / 45 / 90 日前复权 K 线（MA5/MA10/MA20、十字参考线与自选成本/目标/止损线）、板块热度透视、历史交易日回溯与两日对比（晋级 / 新进 / 断板 / 板块变化）、股东户数与股性评分
-- **AI 流式复盘与快速选股**：兼容 DeepSeek、推理模型及本地 Ollama，支持真 SSE 逐字流式输出、默认单次调用合并评分、实时取消后端请求与复盘档案对比
-- **自选池与数据管理**：支持自选分组、批量导入/操作、组合盈亏与胜率统计、目标/止损首次到价提醒、无损 JSON 备份恢复（自动排除 API Key），以及 HTML / CSV / JSON / Excel（`.xlsx`）导出
+- **智能增量同步与多源容错**：基于 SQLite WAL 本地行情库（连接池复用 + 多线程 CYQ 计算）计算全市场连涨、涨停连板与筹码指标，盘中单通道仅同步当日实时行情、盘后自动收盘定稿、休市/节假日零重复复用；涨停页支持轻量直拉，支持腾讯财经实时行情与日 K 自动降级
+- **7 大内置量化策略工作台**：顶部「策略」板块一键切换 `筹码轻·蓄势突破`（支持切换「含已加速」）、`真空新高·低波慢牛`、`近3-5日趋势·震荡上行`（支持仅看含回调）、`稳健小阳·主力吸筹`、`昨涨今红·竞价接力`、`早盘强封·干净首板`、`低吸吸筹·控盘整理` 7 大策略，附带策略契合度评分与可折叠规则胶囊
+- **现代终端工作台与移动端手势**：Obsidian 深炭黑 / Precision 暖纸白双主题、可折叠筛选栏、键盘 `↑↓`/`j`/`k` 连续切股（相邻日 K 静默预取零闪烁）、`W` 一键加自选、`/` 搜索与连续 N 日逐日涨幅速筛；移动端支持下拉刷新、左边缘滑出侧栏、左右横滑切板块与切股、K 线双指缩放与单指看盘、底部弹窗下滑关闭
+- **260 日前复权 K 线与 CYQ 筹码诊断**：右侧分屏直看 20 / 45 / 90 / 260 日前复权 K 线（MA5/MA10/MA20 + 同屏右侧 CYQ 筹码峰 + 自选成本/目标/止损线）、筹码四维蓄势体检（获利盘/上方套牢分层/70%集中度/成本溢价/支撑阻力位）、板块热度透视、历史交易日回溯与两日对比、股东户数与股性评分
+- **AI 流式复盘与快速选股**：兼容 DeepSeek、推理模型及本地 Ollama，支持真 SSE 逐字流式输出、默认单次调用合并评分、实时取消后端请求，以及带场景/评分筛选与多股并排对比的复盘档案
+- **自选池与数据管理**：新版自选池卡片与表格双视图（含组合 KPI 盈亏概览、目标/止损价可视化游标尺、分组与批量导入/操作、首次到价提醒）、无损 JSON 备份恢复（自动排除 API Key），以及 HTML / CSV / JSON / Excel（`.xlsx`）导出
 - **安全与更新**：macOS / Windows 桌面端自动通过系统密钥链保存 API Key，应用内升级内置零依赖 SHA-256 校验，支持运行日志与交易时段自动刷新
 
 ## AI 快速选股

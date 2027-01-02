@@ -87,11 +87,12 @@ fn fetch_yesterday_pool(date: &str, cancel: Option<&AtomicBool>) -> Result<Vec<V
             if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
                 return Err("已取消".into());
             }
-            match http::get_json(YZT_URL, &query, &headers, timeout, trust_env) {
+            match http::get_json_cancelable(YZT_URL, &query, &headers, timeout, trust_env, cancel) {
                 Ok(payload) => {
                     page_payload = Some(payload);
                     break;
                 }
+                Err(err) if err == "已取消" => return Err(err),
                 Err(err) => last = err,
             }
         }
@@ -133,11 +134,7 @@ pub fn crawl_yesterday_red(
         }
         let stamp = date.format("%Y%m%d").to_string();
         on_progress(&format!("正在抓取昨日涨停池 {stamp}"));
-        let fetched = match fetch_yesterday_pool(&stamp, cancel) {
-            Ok(pool) => Ok(pool),
-            Err(err) if err == "已取消" => return Err(err),
-            Err(_) => fetch_yesterday_pool(&stamp, cancel),
-        };
+        let fetched = fetch_yesterday_pool(&stamp, cancel);
         match fetched {
             Ok(pool) if !pool.is_empty() => {
                 let mut rows = Vec::new();

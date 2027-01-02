@@ -1403,4 +1403,154 @@ describe("Frontend UX regression guards", () => {
       Object.defineProperty(window, "matchMedia", { configurable: true, value: origMatchMedia })
     }
   })
+
+  it("Ladder supports collapsible tier headers and auto-expands when selectedCode jumps into a collapsed tier", () => {
+    const row3: StockRow = {
+      股票代码: "600519",
+      股票简称: "贵州茅台",
+      连涨天数: "3",
+      连续涨跌幅: "+8.20%",
+      今日涨跌幅: "+2.40%",
+      现价: "1520.00",
+      所属行业: "白酒",
+    }
+    const row1: StockRow = {
+      股票代码: "000001",
+      股票简称: "平安银行",
+      连涨天数: "1",
+      连续涨跌幅: "+1.50%",
+      今日涨跌幅: "+1.50%",
+      现价: "11.20",
+      所属行业: "银行",
+    }
+
+    const { rerender } = render(
+      <Ladder
+        rows={[row3, row1]}
+        filtered={[row3, row1]}
+        viewMode="cards"
+        rule={DEFAULT_HIGHLIGHT}
+        selectedCode={null}
+        refreshing={false}
+        onRefresh={vi.fn()}
+        onReset={vi.fn()}
+        onSelect={vi.fn()}
+        onContextStock={vi.fn()}
+      />,
+    )
+
+    const toggle3 = screen.getByRole("button", { name: /3 天/ })
+    expect(toggle3.getAttribute("aria-expanded")).toBe("true")
+    expect(screen.getByText("贵州茅台")).toBeTruthy()
+
+    // 折叠 3 天梯队后卡片隐藏，但 1 天梯队仍可见
+    fireEvent.click(toggle3)
+    expect(toggle3.getAttribute("aria-expanded")).toBe("false")
+    expect(screen.queryByText("贵州茅台")).toBeNull()
+    expect(screen.getByText("平安银行")).toBeTruthy()
+
+    // 外部跳转选中已折叠梯队内的 600519 时自动展开
+    rerender(
+      <Ladder
+        rows={[row3, row1]}
+        filtered={[row3, row1]}
+        viewMode="cards"
+        rule={DEFAULT_HIGHLIGHT}
+        selectedCode="600519"
+        refreshing={false}
+        onRefresh={vi.fn()}
+        onReset={vi.fn()}
+        onSelect={vi.fn()}
+        onContextStock={vi.fn()}
+      />,
+    )
+    expect(screen.getByText("贵州茅台")).toBeTruthy()
+  })
+
+  it("WatchlistPage supports card-view select-all and clickable quote refresh fallback", () => {
+    window.localStorage.setItem(
+      "gp.watch.prefs.v1",
+      JSON.stringify({ view: "cards", order: ["code", "name"], hidden: [] }),
+    )
+    try {
+      const onRefresh = vi.fn()
+      render(
+        <WatchlistPage
+          items={[
+            {
+              code: "600519",
+              name: "贵州茅台",
+              industry: "白酒",
+              addedDate: "2026-10-01",
+              addedPrice: 100,
+              reason: "观察",
+              source: "lxsz",
+              createdAt: "2026-10-01",
+              updatedAt: "2026-10-01",
+            },
+          ]}
+          quotes={{}}
+          loaded
+          error={null}
+          refreshing={false}
+          quoteError={null}
+          onAdd={vi.fn()}
+          onEdit={vi.fn()}
+          onRemove={vi.fn()}
+          onBatchRemove={vi.fn().mockResolvedValue(undefined)}
+          onBatchGroup={vi.fn().mockResolvedValue(undefined)}
+          onOpen={vi.fn()}
+          onRefresh={onRefresh}
+          onRetry={vi.fn()}
+          onOpenPage={vi.fn()}
+        />,
+      )
+
+      // 卡片模式下可直接全选当前并弹出悬浮批量条
+      fireEvent.click(screen.getByRole("button", { name: "全选当前" }))
+      expect(screen.getByText("当前已选 1 只")).toBeTruthy()
+
+      // 无行情时的提示文案可直接点击触发刷新
+      fireEvent.click(screen.getByRole("button", { name: "点击刷新行情同步实时现价与量比" }))
+      expect(onRefresh).toHaveBeenCalledTimes(1)
+    } finally {
+      window.localStorage.removeItem("gp.watch.prefs.v1")
+    }
+  })
+
+  it("AnalyzeFloat toggles wide-reading mode on desktop and StockDrawer exposes quick-jump nav", async () => {
+    const row: StockRow = {
+      股票代码: "600519",
+      股票简称: "贵州茅台",
+      连涨天数: "3",
+      连续涨跌幅: "+6.40%",
+      今日涨跌幅: "+2.10%",
+      现价: "1530.00",
+      所属行业: "白酒",
+    }
+    render(
+      <>
+        <StockDrawer item={row} rule={DEFAULT_HIGHLIGHT} inline onClose={vi.fn()} />
+        <AnalyzeFloat
+          open
+          loading={false}
+          error={null}
+          result={{ code: "600519", name: "贵州茅台", analysis: "## 结论\n短线走强", score: 82, scoreLabel: "强势", scoreReason: "量价配合", model: "deepseek-chat" }}
+          title="贵州茅台 600519"
+          board="lxsz"
+          onClose={vi.fn()}
+          onRetry={vi.fn()}
+        />
+      </>,
+    )
+
+    expect(screen.getByRole("navigation", { name: "详情分区跳转" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "图表筹码" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "股东股性" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "动能资金" })).toBeTruthy()
+
+    const wideBtn = screen.getByRole("button", { name: "宽屏" })
+    fireEvent.click(wideBtn)
+    expect(screen.getByRole("button", { name: "标准" }).getAttribute("aria-pressed")).toBe("true")
+  })
 })

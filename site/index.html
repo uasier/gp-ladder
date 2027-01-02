@@ -3,14 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>连涨天梯 - A股连涨榜、涨停天梯与昨日涨停工作台</title>
+    <title>连涨天梯 - A股连涨、涨停梯队、量化策略与 CYQ 筹码工作台</title>
     <meta
       name="description"
-      content="连涨天梯是开源的 A 股桌面与 Android 行情工作台：本机行情库计算连涨天梯与涨停连板，叠加东方财富涨停池、昨日涨停、90 日 K 线、板块热度、自选提醒与 DeepSeek 短线复盘。"
+      content="连涨天梯是开源免费的 A 股桌面与 Android 行情工作台：智能增量同步全市场日线，内置 7 大量化策略、260 日前复权 K 线与 CYQ 筹码诊断、自选池盈亏游标、移动端全套手势与 DeepSeek 流式复盘。"
     />
     <meta
       name="keywords"
-      content="连涨天梯,涨停天梯,昨日涨停,连涨榜,涨停池,连板,同花顺,东方财富,A股,短线,竞价,gp-ladder"
+      content="连涨天梯,涨停天梯,量化策略,CYQ筹码分布,昨日涨停,连涨榜,涨停池,连板,同花顺,东方财富,A股,短线,gp-ladder"
     />
     <meta name="author" content="uasier" />
     <meta name="robots" content="index,follow" />
@@ -35,7 +35,7 @@
     <meta property="og:title" content="连涨天梯 · 看清市场梯队，专注你的判断" />
     <meta
       property="og:description"
-      content="开源、免费、本地优先的 A 股行情工作台。支持 macOS、Windows 和 Android，下载最新版或历史版本。"
+      content="开源、免费、本地优先的 A 股行情与策略工作台。7 大内置量化策略、260 日 K 线与 CYQ 筹码诊断、自选盈亏游标与 DeepSeek 流式复盘。"
     />
     <meta property="og:url" content="https://uasier.github.io/gp-ladder/" />
     <meta property="og:image" content="https://uasier.github.io/gp-ladder/og.png" />
@@ -43,13 +43,13 @@
     <meta property="og:image:height" content="630" />
     <meta
       property="og:image:alt"
-      content="连涨天梯：A股连涨榜、涨停天梯与昨日涨停工作台"
+      content="连涨天梯：A股连涨、涨停、量化策略与 CYQ 筹码工作台"
     />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="连涨天梯 · A 股行情工作台" />
+    <meta name="twitter:title" content="连涨天梯 · A 股行情与策略工作台" />
     <meta
       name="twitter:description"
-      content="三个榜单，一个工作台。免费下载 macOS、Windows、Android 版。"
+      content="全市场连涨、涨停梯队、7 大量化策略与 260 日 CYQ 筹码。免费下载 macOS、Windows、Android 版。"
     />
     <meta name="twitter:image" content="https://uasier.github.io/gp-ladder/og.png" />
     <script type="application/ld+json">
@@ -63,7 +63,7 @@
             "applicationCategory": "FinanceApplication",
             "operatingSystem": "macOS, Windows, Android",
             "inLanguage": "zh-CN",
-            "description": "连涨天梯是开源的 A 股桌面与 Android 行情工作台：本机行情库计算连涨天梯与涨停连板，叠加东方财富涨停池、昨日涨停、90 日 K 线、板块热度、自选提醒与 DeepSeek 短线复盘。",
+            "description": "连涨天梯是开源免费的 A 股桌面与 Android 行情工作台：智能增量同步全市场日线，内置 7 大量化策略、260 日前复权 K 线与 CYQ 筹码诊断、自选池盈亏游标、移动端手势与 DeepSeek 流式短线复盘。",
             "license": "https://github.com/uasier/gp-ladder/blob/main/LICENSE",
             "url": "https://uasier.github.io/gp-ladder/",
             "downloadUrl": "https://uasier.github.io/gp-ladder/#download",
@@ -92,15 +92,15 @@
                 "name": "连涨天梯是什么软件？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "连涨天梯是开源的 A 股行情浏览工作台，可在 macOS、Windows 和 Android 上使用。它由本机行情库计算连涨榜与涨停连板，叠加东方财富涨停池、昨日涨停与实时行情，支持 K 线、筛选、自选提醒与导出，不构成投资建议。"
+                  "text": "连涨天梯是开源的 A 股行情与策略工作台，可在 macOS、Windows 和 Android 上使用。它以 SQLite WAL 本地行情库智能增量同步全市场，内置 7 大量化策略、260 日前复权 K 线与 CYQ 筹码分布峰、自选池盈亏追踪及 DeepSeek 流式复盘，不构成投资建议。"
                 }
               },
               {
                 "@type": "Question",
-                "name": "连涨榜、涨停天梯和昨日涨停分别看什么？",
+                "name": "连涨、涨停、策略和自选池分别看什么？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "连涨榜按本机行情库收盘价计算连续上涨天数与累计涨幅；涨停天梯结合连板高度与东方财富涨停池封板数据；昨日涨停看昨天涨停、今日竞价后仍红盘且涨幅在 2% 到 8% 的标的。"
+                  "text": "连涨页追踪全市场连涨天数与连续每日涨幅；涨停页结合连板高度、首封时间与炸板次数；策略页内置筹码轻·蓄势突破、真空低波、3–5 日趋势、稳健小阳、昨涨今红、早盘首板、低吸吸筹 7 套量化筛选模型；自选池提供分组、批量导入、KPI 概览与目标/止损价提醒。"
                 }
               },
               {
@@ -108,7 +108,7 @@
                 "name": "数据从哪里来？需要一直联网吗？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "行情与涨停池来自东方财富及交易所公开数据，连涨与连板由本机行情库计算。打开软件只读本地快照；点击「刷新」才会联网同步。数据源结构若变更，解析可能失败。"
+                  "text": "行情与涨停池来自东方财富及交易所公开数据（支持腾讯备源自动降级），采用智能增量同步：盘中仅拉取当日单通道，盘后或休市零重复复用。打开软件只读本地快照，点击「刷新」才会联网同步。"
                 }
               },
               {
@@ -233,7 +233,7 @@
         <p class="eyebrow">A 股行情，一个清晰的工作台</p>
         <h1 id="hero-title">看清市场梯队，<br /><span>专注你的判断。</span></h1>
         <p class="hero-lead">
-          连涨榜、涨停天梯、昨日涨停，一处看全。<br />用连涨天梯整理行情，让筛选与复盘更从容。
+          全市场连涨、涨停梯队、7 大内置量化策略与 260 日 CYQ 筹码，一处看全。<br />智能增量同步、自选盈亏追踪与移动端全手势，让看盘与复盘更从容。
         </p>
         <div class="hero-actions">
           <a class="btn primary" id="hero-download" href="#download"
@@ -394,12 +394,12 @@
           </div>
         </div>
         <div class="preview-caption">
-          <p id="showcase-cap">三栏沉浸式工作台，按连涨天数分档，右侧分屏直看 20 / 45 / 90 日前复权 K 线与筹码。</p>
-          <span>界面示意，非实时行情</span>
+          <p id="showcase-cap">三栏沉浸式工作台，覆盖全市场连涨与 7 大策略，右侧直看 20 / 45 / 90 / 260 日前复权 K 线与 CYQ 筹码分布峰。</p>
+          <span>点击图片可放大 · 界面示意</span>
         </div>
         <div class="product-facts">
-          <span><b>03</b> 个行情榜单</span><span><b>03</b> 大系统平台</span
-          ><span><b>100%</b> 开源免费</span>
+          <span><b>07</b> 大量化策略</span><span><b>260日</b> K线与CYQ</span
+          ><span><b>03</b> 大系统平台</span><span><b>100%</b> 开源免费</span>
         </div>
       </section>
 
@@ -422,26 +422,26 @@
             <div class="feature-icon" aria-hidden="true">
               <svg class="icon" aria-hidden="true"><use href="#i-chart" /></svg>
             </div>
-            <h3>三个榜单，连起市场脉络</h3>
+            <h3>四大工作区与 7 套策略，连起市场脉络</h3>
             <p>
-              连涨看持续性，涨停看梯队，昨涨看延续。全新三栏分屏支持 20 / 45 / 90 日前复权 K 线、板块热度透视与历史回溯复盘。
+              连涨看全市场持续性，涨停看封板梯队，策略页内置 7 大量化筛选模型（含筹码轻·蓄势突破、真空低波与昨涨今红），右侧直看 20 / 45 / 90 / 260 日 K 线与 CYQ 筹码四维诊断。
             </p>
             <div class="board-stack">
               <div>
-                <span class="board-number">01</span><strong>连涨天梯</strong
-                ><span>本机行情库连续上涨分档</span
+                <span class="board-number">01</span><strong>全市场连涨</strong
+                ><span>5400+ 只连涨分档与逐日涨幅序列</span
                 ><i class="mini-bars" aria-hidden="true"
                   ><b></b><b></b><b></b><b></b><b></b
                 ></i>
               </div>
               <div>
                 <span class="board-number">02</span><strong>涨停天梯</strong
-                ><span>连板高度与首封 / 炸板追踪</span
+                ><span>连板高度、首封时间与炸板追踪</span
                 ><span class="board-mark" aria-hidden="true">↗</span>
               </div>
               <div>
-                <span class="board-number">03</span><strong>昨日涨停</strong
-                ><span>竞价红盘 2%–8% 延续观察</span
+                <span class="board-number">03</span><strong>7 大内置策略</strong
+                ><span>CYQ 蓄势突破 / 3–5 日趋势 / 昨涨今红 / 早盘首板</span
                 ><span class="board-mark" aria-hidden="true">↗</span>
               </div>
             </div>
@@ -450,24 +450,23 @@
             <div class="feature-icon" aria-hidden="true">
               <svg class="icon" aria-hidden="true"><use href="#i-filter" /></svg>
             </div>
-            <h3>把注意力留给关注的标的</h3>
+            <h3>高密度筛选、自选游标与移动端手势</h3>
             <p>
-              行业、天数、涨幅、换手与量比多条件组合筛选，支持保存自定义策略预设；自选池支持分组、批量操作及目标/止损价格提醒。
+              支持连续 N 日涨幅速筛、自定义策略模板与板块热度透视；自选池配备 KPI 盈亏概览与目标/止损可视化游标尺，手机端支持下拉刷新、滑切榜单、双指缩放 K 线与下滑关闭浮层。
             </p>
             <div class="filter-demo" aria-hidden="true">
-              <span>行业 <b>半导体</b></span
-              ><span>连涨 <b>≥ 3 天</b></span
-              ><span class="selected-chip">✓ 仅看精选</span>
+              <span>筹码获利 <b>≥ 85%</b></span
+              ><span>连 3 天 <b>0~2%</b></span
+              ><span class="selected-chip">✓ 蓄势突破</span>
             </div>
           </article>
           <article class="feature-card">
             <div class="feature-icon" aria-hidden="true">
               <svg class="icon" aria-hidden="true"><use href="#i-spark" /></svg>
             </div>
-            <h3>多一个分析视角</h3>
+            <h3>DeepSeek 流式复盘与快速选股</h3>
             <p>
-              接入自己的 DeepSeek API
-              Key，支持个股短线复盘与 AI 快速选股，自动沉淀复盘档案并支持多股横向对比。
+              接入自己的 DeepSeek、推理模型或本机 Ollama，真 SSE 逐字流式生成 0–100 短线评分与筹码量价研判，自动沉淀复盘档案并支持多股横向并排对比。
             </p>
             <div class="ai-demo" aria-hidden="true">
               <span>DeepSeek</span>
@@ -480,9 +479,9 @@
               <svg class="icon" aria-hidden="true"><use href="#i-local" /></svg>
             </div>
             <div>
-              <h3>数据留在本地，节奏由你掌握</h3>
+              <h3>智能增量同步，数据留在本地</h3>
               <p>
-                打开读取本地快照，支持 A 股交易时段自动刷新。自选与复盘记录保存在本机，随时一键导出分析归档。
+                SQLite WAL 本地行情库盘中仅同步当日单通道，盘后/休市零重复复用；支持系统密钥链安全存储 API Key、无损 JSON 备份与多格式一键导出。
               </p>
             </div>
             <div class="file-types">
@@ -522,7 +521,7 @@
             正在获取发布版本…
           </p>
           <div class="download-grid">
-            <article class="download-card" data-platform="mac">
+            <article class="download-card" data-platform="mac" data-arch="arm64">
               <svg class="platform-icon icon" aria-hidden="true"><use href="#i-apple" /></svg>
               <h3>macOS</h3>
               <p class="architecture">Apple Silicon · M 系列芯片</p>
@@ -537,7 +536,7 @@
                 >gp-ladder_*_aarch64.dmg</span
               ><button type="button" class="digest-btn" data-digest="mac-arm" hidden></button>
             </article>
-            <article class="download-card" data-platform="mac">
+            <article class="download-card" data-platform="mac" data-arch="x64">
               <svg class="platform-icon icon" aria-hidden="true"><use href="#i-apple" /></svg>
               <h3>macOS</h3>
               <p class="architecture">Intel · x86_64</p>
@@ -659,19 +658,19 @@
           <details class="faq">
             <summary>连涨天梯是什么软件？</summary>
             <p>
-              连涨天梯是开源的 A 股行情浏览工作台，可在 macOS、Windows 和 Android 上使用。它由本机行情库计算连涨榜与涨停连板，叠加东方财富涨停池、昨日涨停与实时行情，支持 K 线、筛选、自选提醒与导出，不构成投资建议。
+              连涨天梯是开源的 A 股行情与策略工作台，可在 macOS、Windows 和 Android 上使用。它以 SQLite WAL 本地行情库智能增量同步全市场，内置 7 大量化策略、260 日前复权 K 线与 CYQ 筹码分布峰、自选池盈亏追踪及 DeepSeek 流式复盘，不构成投资建议。
             </p>
           </details>
           <details class="faq">
-            <summary>连涨榜、涨停天梯和昨日涨停分别看什么？</summary>
+            <summary>连涨、涨停、策略和自选池分别看什么？</summary>
             <p>
-              连涨榜按本机行情库收盘价计算连续上涨天数与累计涨幅；涨停天梯结合连板高度与东方财富涨停池封板数据；昨日涨停看昨天涨停、今日竞价后仍红盘且涨幅在 2% 到 8% 的标的。
+              连涨页追踪全市场连涨天数与连续每日涨幅；涨停页结合连板高度、首封时间与炸板次数；策略页内置筹码轻·蓄势突破、真空低波、3–5 日趋势、稳健小阳、昨涨今红、早盘首板、低吸吸筹 7 套量化筛选模型；自选池提供分组、批量导入、KPI 概览与目标/止损价提醒。
             </p>
           </details>
           <details class="faq">
             <summary>数据从哪里来？需要一直联网吗？</summary>
             <p>
-              行情与涨停池来自东方财富及交易所公开数据，连涨与连板由本机行情库计算。打开软件只读本地快照；点击「刷新」才会联网同步。数据源结构若变更，解析可能失败。
+              行情与涨停池来自东方财富及交易所公开数据（支持腾讯备源自动降级），采用智能增量同步：盘中仅拉取当日单通道，盘后或休市零重复复用。打开软件只读本地快照，点击「刷新」才会联网同步。
             </p>
           </details>
           <details class="faq">
@@ -692,9 +691,14 @@
               下载，再到「系统设置 → 隐私与安全性」尝试「仍要打开」。
             </p>
             <p>若仍提示损坏，可在终端执行以下命令：</p>
-            <pre><code>xattr -cr /Applications/连涨天梯.app
+            <div class="code-copy-wrap">
+              <button type="button" class="copy-cmd-btn" id="copy-macos-cmd" aria-label="复制 macOS 终端修复命令">
+                复制终端命令
+              </button>
+              <pre><code id="macos-gatekeeper-cmd">xattr -cr /Applications/连涨天梯.app
 codesign --force --deep --sign - /Applications/连涨天梯.app
 open /Applications/连涨天梯.app</code></pre>
+            </div>
             <p>
               Windows 如遇 SmartScreen，请先确认安装包来源。Android
               需允许安装未知来源。从 v0.2.7 起可直接覆盖安装；从 v0.2.6
@@ -754,6 +758,13 @@ open /Applications/连涨天梯.app</code></pre>
         <span>© <span id="year">2026</span> uasier</span>
       </div>
     </footer>
+    <dialog class="lightbox-dialog" id="shot-lightbox" aria-label="工作台高清预览">
+      <div class="lightbox-bar">
+        <span id="lightbox-caption"></span>
+        <button type="button" class="lightbox-close" id="lightbox-close" aria-label="关闭放大预览">✕ 关闭</button>
+      </div>
+      <img id="lightbox-img" alt="" />
+    </dialog>
     <script type="module" src="./app.js"></script>
   </body>
 </html>

@@ -16,6 +16,34 @@
   min-width: 0;
 }
 
+.strategy-rail-wrap::before,
+.strategy-rail-wrap::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.strategy-rail-wrap::before {
+  left: 0;
+  background: linear-gradient(to right, var(--surface), transparent);
+}
+
+.strategy-rail-wrap::after {
+  right: 0;
+  background: linear-gradient(to left, var(--surface), transparent);
+}
+
+.strategy-rail-wrap.can-left::before,
+.strategy-rail-wrap.can-right::after {
+  opacity: 1;
+}
+
 .strategy-rail-arrow {
   position: absolute;
   top: 50%;
@@ -120,6 +148,14 @@
   background: var(--accent-bg);
   color: var(--accent-light);
   font-weight: 650;
+}
+
+.strategy-tab.is-zero {
+  opacity: 0.62;
+}
+
+.strategy-tab.is-zero:hover {
+  opacity: 0.92;
 }
 
 .strategy-tab-short {
@@ -249,6 +285,7 @@
   border-top: 1px solid var(--border-subtle);
   max-height: 150px;
   overflow-y: auto;
+  animation: fade-in 0.14s ease;
 }
 
 .strategy-detail-head {
@@ -300,15 +337,15 @@
 
 .strategy-subtoggle:hover {
   border-style: solid;
-  border-color: var(--up-border);
-  color: var(--up);
+  border-color: var(--accent-border);
+  color: var(--accent-light);
 }
 
 .strategy-subtoggle.on {
   border-style: solid;
-  border-color: var(--up-border);
-  background: var(--up-bg);
-  color: var(--up);
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-light);
 }
 
 .strategy-refresh-notice {
@@ -332,11 +369,26 @@
   font-size: 11px;
 }
 
+/* 中等桌面（13-14 寸开启三栏时）优先切短名，让 7 个策略尽可能一屏可见 */
+@media (max-width: 1120px) {
+  .strategy-group-label,
+  .strategy-tab-name {
+    display: none;
+  }
+  .strategy-tab-short {
+    display: inline;
+  }
+}
+
 /* 移动端 / 窄屏极致紧凑适配：总高度控制在 ~70px，把绝大部分屏幕留给筛选结果 */
 @media (max-width: 720px) {
   .strategy-bar {
     padding: 6px 10px;
     gap: 5px;
+  }
+  .strategy-rail-wrap::before,
+  .strategy-rail-wrap::after {
+    width: 34px;
   }
   .strategy-group-label,
   .strategy-tab-idx,

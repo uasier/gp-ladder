@@ -134,11 +134,12 @@ pub(crate) fn fetch_pool(date: &str, cancel: Option<&AtomicBool>) -> Result<Vec<
             if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
                 return Err("已取消".into());
             }
-            match http::get_json(ZT_URL, &query, &headers, timeout, trust_env) {
+            match http::get_json_cancelable(ZT_URL, &query, &headers, timeout, trust_env, cancel) {
                 Ok(payload) => {
                     page_payload = Some(payload);
                     break;
                 }
+                Err(err) if err == "已取消" => return Err(err),
                 Err(err) => last = err,
             }
         }
@@ -193,8 +194,16 @@ pub(crate) fn fetch_pool_rows(
             .get("连板天数")
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(1);
-        let fa = a.get("首次封板").map(String::as_str).unwrap_or("99:99:99");
-        let fb = b.get("首次封板").map(String::as_str).unwrap_or("99:99:99");
+        let fa = a
+            .get("首次封板")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("99:99:99");
+        let fb = b
+            .get("首次封板")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("99:99:99");
         lb.cmp(&la)
             .then_with(|| fa.cmp(fb))
             .then_with(|| {

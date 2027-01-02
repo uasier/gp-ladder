@@ -54,7 +54,8 @@ export async function openTonghuashunStock(code: string): Promise<void> {
     if (pageUrl !== "#") {
       window.setTimeout(() => {
         document.removeEventListener("visibilitychange", onHide)
-        if (!backgrounded && !document.hidden) openPageInNewTab(pageUrl)
+        // 延迟 900ms 后已失去浏览器临时手势激活，window.location.assign 避免被移动端弹窗拦截器静默拦截。
+        if (!backgrounded && !document.hidden) window.location.assign(pageUrl)
       }, 900)
     }
     return

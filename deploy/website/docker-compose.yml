@@ -31,7 +31,7 @@ services:
           "-e",
           "fetch('http://127.0.0.1:40500/healthz',{signal:AbortSignal.timeout(4000)}).then(async r=>process.exit(r.ok && (await r.json()).assetsReady ? 0 : 1)).catch(()=>process.exit(1))",
         ]
-      interval: 30s
+      interval: 10s
       timeout: 5s
       start_period: 30s
       retries: 3

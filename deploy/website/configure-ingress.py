@@ -71,34 +71,50 @@ for path, content in originals.items():
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
         f.write(content)
 
-def nginx(args, continue_on_error=False):
-    errors = []
+def write_in_place(target: Path, content: str) -> None:
+    """Write in place to preserve the existing inode for Docker single-file bind mounts."""
+    data = content.encode('utf-8')
+    fd = os.open(target, os.O_WRONLY)
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        view = memoryview(data)
+        written = 0
+        while written < len(view):
+            written += os.write(fd, view[written:])
+        os.ftruncate(fd, len(data))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def nginx_one(container, args):
+    subprocess.run(['docker', 'exec', container, 'nginx', *args], check=True, timeout=15)
+
+def nginx(args):
     for container in CONTAINERS:
-        try:
-            subprocess.run(['docker', 'exec', container, 'nginx', *args], check=True, timeout=15)
-        except Exception as exc:
-            if not continue_on_error:
-                raise
-            errors.append((container, exc))
-    if errors:
-        detail = '; '.join(f'{c}: {e}' for c, e in errors)
-        raise RuntimeError(f'nginx {args} failed during rollback: {detail}')
+        nginx_one(container, args)
 
 reloaded = False
 try:
-    sni_path.write_text(sni, encoding='utf-8')
-    http_path.write_text(http, encoding='utf-8')
+    write_in_place(sni_path, sni)
+    write_in_place(http_path, http)
     nginx(['-t'])
     reloaded = True
     nginx(['-s', 'reload'])
 except Exception:
     for path, content in originals.items():
-        path.write_text(content, encoding='utf-8')
-    try:
-        nginx(['-t'], continue_on_error=True)
-        if reloaded:
-            nginx(['-s', 'reload'], continue_on_error=True)
-    except Exception as rollback_err:
-        print(f'WARNING: rollback issue: {rollback_err}')
+        try:
+            write_in_place(path, content)
+        except Exception as restore_err:
+            print(f'WARNING: failed to restore {path}: {restore_err}')
+    rollback_errors = []
+    for container in CONTAINERS:
+        try:
+            nginx_one(container, ['-t'])
+            if reloaded:
+                nginx_one(container, ['-s', 'reload'])
+        except Exception as rollback_err:
+            rollback_errors.append(f'{container}: {rollback_err}')
+    if rollback_errors:
+        print(f"WARNING: rollback issue: {'; '.join(rollback_errors)}")
     raise
 print(f'Website ingress active; original configs saved privately in {backup}')

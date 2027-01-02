@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
+import { downloadBlob } from "./files"
 import type {
   AnalyzeRequest,
   AnalyzeResult,
@@ -105,9 +106,92 @@ async function http<T>(url: string, init?: RequestInit & { timeoutMs?: number })
   }
 }
 
-export function getSnapshot(board: BoardKind = "lxsz") {
+type CachedHttpEntry<T> = {
+  etag: string
+  data: T
+}
+
+const webSnapshotCache = new Map<BoardKind, CachedHttpEntry<Snapshot>>()
+const webSnapshotInflight = new Map<BoardKind, Promise<Snapshot>>()
+const webHistoryCache = new Map<string, CachedHttpEntry<Snapshot>>()
+const MAX_WEB_HISTORY_CACHE = 8
+
+export function clearWebSnapshotCache(): void {
+  webSnapshotCache.clear()
+  webSnapshotInflight.clear()
+  webHistoryCache.clear()
+}
+
+async function httpWithEtag<T>(
+  url: string,
+  cached: CachedHttpEntry<T> | undefined,
+  signal?: AbortSignal,
+  timeoutMs = 30_000,
+): Promise<{ data: T; etag: string | null }> {
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null
+  let timedOut = false
+  const onCallerAbort = () => controller?.abort()
+  if (signal && controller) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener("abort", onCallerAbort, { once: true })
+  }
+  const timer =
+    controller && timeoutMs > 0
+      ? globalThis.setTimeout(() => {
+          timedOut = true
+          controller.abort()
+        }, timeoutMs)
+      : null
+  let res: Response
+  let text = ""
+  try {
+    res = await fetch(url, {
+      signal: controller?.signal ?? signal,
+      headers: cached?.etag ? { "If-None-Match": cached.etag } : undefined,
+    })
+    if (res.status === 304 && cached) {
+      return { data: cached.data, etag: res.headers.get("etag") ?? cached.etag }
+    }
+    text = await res.text()
+  } catch (err) {
+    if (timedOut && !signal?.aborted) {
+      throw new Error("请求超时，请检查网络连接或服务状态后重试")
+    }
+    throw err
+  } finally {
+    if (timer != null) globalThis.clearTimeout(timer)
+    if (signal && controller) signal.removeEventListener("abort", onCallerAbort)
+  }
+  if (!res.ok) throw new Error(parseApiError(res.status, text))
+  if (!text) return { data: undefined as T, etag: res.headers.get("etag") }
+  try {
+    return { data: JSON.parse(text) as T, etag: res.headers.get("etag") }
+  } catch {
+    throw new Error("服务返回数据格式异常，请稍后重试")
+  }
+}
+
+export function getSnapshot(board: BoardKind = "lxsz", options?: { signal?: AbortSignal }) {
   if (isTauri()) return invoke<Snapshot>("get_snapshot", { board })
-  return http<Snapshot>(`/api/snapshot?board=${board}`)
+  const signal = options?.signal
+  const existing = !signal ? webSnapshotInflight.get(board) : undefined
+  if (existing) return existing
+  const cached = webSnapshotCache.get(board)
+  const task = httpWithEtag<Snapshot>(`/api/snapshot?board=${board}`, cached, signal).then(
+    ({ data, etag }) => {
+      if (etag && data) {
+        webSnapshotCache.set(board, { etag, data })
+      }
+      return data
+    },
+  )
+  if (!signal) {
+    webSnapshotInflight.set(board, task)
+    void task.finally(() => {
+      if (webSnapshotInflight.get(board) === task) webSnapshotInflight.delete(board)
+    })
+  }
+  return task
 }
 
 export function startRefresh(board: BoardKind = "lxsz") {
@@ -471,19 +555,26 @@ export async function revealAppLog() {
   return data.path
 }
 
-export function getHolderCount(code: string) {
+export function getHolderCount(code: string, options?: { signal?: AbortSignal }) {
   if (isTauri()) return invoke<HolderCount>("get_holder_count", { code })
-  return http<HolderCount>(`/api/holders?code=${encodeURIComponent(code)}`)
+  return http<HolderCount>(`/api/holders?code=${encodeURIComponent(code)}`, {
+    signal: options?.signal,
+  })
 }
 
-export function getStockCharacter(code: string) {
+export function getStockCharacter(code: string, options?: { signal?: AbortSignal }) {
   if (isTauri()) return invoke<StockCharacter>("get_stock_character", { code })
-  return http<StockCharacter>(`/api/character?code=${encodeURIComponent(code)}`)
+  return http<StockCharacter>(`/api/character?code=${encodeURIComponent(code)}`, {
+    signal: options?.signal,
+  })
 }
 
-export function getStockKline(code: string, limit = 45) {
+export function getStockKline(code: string, limit = 45, options?: { signal?: AbortSignal }) {
   if (isTauri()) return invoke<StockKlineView>("get_stock_kline", { code, limit })
-  return http<StockKlineView>(`/api/kline?code=${encodeURIComponent(code)}&limit=${limit}`)
+  return http<StockKlineView>(
+    `/api/kline?code=${encodeURIComponent(code)}&limit=${limit}`,
+    { signal: options?.signal },
+  )
 }
 
 export function getHistoryDates() {
@@ -491,9 +582,59 @@ export function getHistoryDates() {
   return http<string[]>("/api/history/dates")
 }
 
-export function getHistorySnapshot(board: BoardKind, date: string) {
+export async function downloadExportedFile(filename: string): Promise<void> {
+  if (isTauri()) return
+  const clean = filename.split(/[\\/]/).pop()?.trim() || ""
+  if (!clean) throw new Error("无效导出文件名")
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null
+  let timedOut = false
+  const timer = controller
+    ? globalThis.setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, 30_000)
+    : null
+  try {
+    const res = await fetch(`/api/export/download?name=${encodeURIComponent(clean)}`, {
+      signal: controller?.signal,
+    })
+    if (!res.ok) {
+      throw new Error(parseApiError(res.status, await res.text()))
+    }
+    const blob = await res.blob()
+    downloadBlob(clean, blob)
+  } catch (err) {
+    if (timedOut) {
+      throw new Error("下载导出文件超时，请重试")
+    }
+    throw err
+  } finally {
+    if (timer != null) globalThis.clearTimeout(timer)
+  }
+}
+
+export function getHistorySnapshot(
+  board: BoardKind,
+  date: string,
+  options?: { signal?: AbortSignal },
+) {
   if (isTauri()) return invoke<Snapshot>("get_history_snapshot", { board, date })
-  return http<Snapshot>(`/api/history/snapshot?board=${board}&date=${encodeURIComponent(date)}`)
+  const key = `${board}:${date}`
+  const cached = webHistoryCache.get(key)
+  return httpWithEtag<Snapshot>(
+    `/api/history/snapshot?board=${board}&date=${encodeURIComponent(date)}`,
+    cached,
+    options?.signal,
+  ).then(({ data, etag }) => {
+    if (etag && data) {
+      if (webHistoryCache.size >= MAX_WEB_HISTORY_CACHE && !webHistoryCache.has(key)) {
+        const oldest = webHistoryCache.keys().next().value
+        if (oldest) webHistoryCache.delete(oldest)
+      }
+      webHistoryCache.set(key, { etag, data })
+    }
+    return data
+  })
 }
 
 export function getDailyQuotes(date: string) {
@@ -543,7 +684,7 @@ export async function installUpdate() {
 
 export function onAppLog(
   handler: (entry: AppLogEntry) => void,
-  options?: { pollIntervalMs?: number },
+  options?: { pollIntervalMs?: number; initialEntries?: AppLogEntry[] },
 ): Promise<UnlistenFn> {
   if (isTauri()) {
     return listen<AppLogEntry>("app-log", (e) => handler(e.payload))
@@ -554,6 +695,17 @@ export function onAppLog(
   let stopped = false
   let inFlight = false
   const entryKey = (entry: AppLogEntry) => `${entry.level}\0${entry.source}\0${entry.message}`
+  if (options?.initialEntries) {
+    primed = true
+    for (const entry of options.initialEntries) {
+      if (entry.ts > lastTs) {
+        lastTs = entry.ts
+        seenAtLastTs = new Set([entryKey(entry)])
+      } else if (entry.ts === lastTs) {
+        seenAtLastTs.add(entryKey(entry))
+      }
+    }
+  }
 
   const tick = async () => {
     if (stopped || inFlight || (typeof document !== "undefined" && document.hidden)) return

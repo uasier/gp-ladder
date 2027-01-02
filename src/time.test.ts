@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest"
 import { formatTimeAgo, parseTimestamp } from "./time"
 
 const value = "2026-10-19 15:00:00"
-const timestamp = new Date(2026, 9, 19, 15, 0, 0).getTime()
+// 后端行情与快照时间统一为东八区（Asia/Shanghai, UTC+8）
+const timestamp = Date.UTC(2026, 9, 19, 7, 0, 0)
 
 describe("formatTimeAgo", () => {
   it.each([

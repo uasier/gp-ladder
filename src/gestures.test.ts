@@ -4,7 +4,9 @@ import {
   adjacentMobilePage,
   dampedOffset,
   hasHorizontalScrollAncestor,
+  hasScrolledHorizontalOrInputAncestor,
   hasScrolledVerticalAncestor,
+  isInteractiveTouchTarget,
   shouldDismissSheet,
   shouldTriggerHorizontalSwipe,
   stepPinchSpan,
@@ -75,5 +77,41 @@ describe("gestures pure helpers", () => {
     expect(hasHorizontalScrollAncestor(innerChild, root)).toBe(false)
     expect(hasScrolledVerticalAncestor(innerChild, root)).toBe(true)
     expect(hasScrolledVerticalAncestor(child, root)).toBe(false)
+  })
+
+  it("handles SVGElement and Text node targets across ancestor and interactive checks", () => {
+    const root = document.createElement("div")
+
+    const ignored = document.createElement("div")
+    ignored.setAttribute("data-gesture-ignore", "horizontal")
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path")
+    svg.appendChild(path)
+    ignored.appendChild(svg)
+
+    const btn = document.createElement("button")
+    const btnText = document.createTextNode("切换")
+    const btnSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+    btn.append(btnText, btnSvg)
+
+    const hScroll = document.createElement("div")
+    hScroll.scrollLeft = 18
+    const hText = document.createTextNode("横滚文本")
+    hScroll.appendChild(hText)
+
+    const vScroll = document.createElement("div")
+    vScroll.scrollTop = 30
+    const vText = document.createTextNode("纵滚文本")
+    vScroll.appendChild(vText)
+
+    root.append(ignored, btn, hScroll, vScroll)
+
+    expect(hasHorizontalScrollAncestor(path, root)).toBe(true)
+    expect(hasScrolledHorizontalOrInputAncestor(path, root)).toBe(true)
+    expect(hasScrolledHorizontalOrInputAncestor(hText, root)).toBe(true)
+    expect(hasScrolledVerticalAncestor(vText, root)).toBe(true)
+    expect(isInteractiveTouchTarget(btnText)).toBe(true)
+    expect(isInteractiveTouchTarget(btnSvg)).toBe(true)
+    expect(isInteractiveTouchTarget(vText)).toBe(false)
   })
 })

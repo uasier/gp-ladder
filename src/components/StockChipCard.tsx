@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useState } from "react"
 import "./StockChipCard.css"
 import { analyzeStockChips } from "../chipAnalysis"
 import { useAsyncStockResource, type AsyncResourcePhase } from "../hooks/useAsyncStockResource"
-import { clearStockKline, loadStockKline } from "../kline"
+import { clearStockKline, loadStockKline, peekStockKline } from "../kline"
 import type { StockKlineView, StockRow } from "../types"
 
 type Props = {
@@ -32,7 +32,13 @@ export const StockChipCard = memo(function StockChipCard(props: Props) {
 })
 
 function StockChipCardSelfLoad({ code, item }: { code: string; item: StockRow | null }) {
-  const { phase, retry } = useAsyncStockResource(code, loadStockKline, clearStockKline, "筹码分析暂不可用")
+  const { phase, retry } = useAsyncStockResource(
+    code,
+    loadStockKline,
+    clearStockKline,
+    "筹码分析暂不可用",
+    peekStockKline,
+  )
   return <StockChipCardView code={code} item={item} phase={phase} onRetry={retry} />
 }
 
@@ -60,11 +66,26 @@ function StockChipCardView({
 
   if (phase.kind === "loading") {
     return (
-      <div className="drawer-card-group">
+      <div className="drawer-card-group chip-diag-card">
         <div className="drawer-group-title">
           <span>筹码结构与蓄势诊断</span>
         </div>
-        <div className="chip-card-status">正在计算 CYQ 筹码峰与均线蓄势指标…</div>
+        <div className="chip-skeleton-box" role="status" aria-live="polite" aria-busy="true">
+          <span className="skeleton-block" style={{ width: "100%", height: 6, borderRadius: 99 }} />
+          <div className="chip-metric-grid" aria-hidden="true">
+            <span className="skeleton-block" style={{ height: 48, borderRadius: 4 }} />
+            <span className="skeleton-block" style={{ height: 48, borderRadius: 4 }} />
+            <span className="skeleton-block" style={{ height: 38, borderRadius: 4 }} />
+            <span className="skeleton-block" style={{ height: 38, borderRadius: 4 }} />
+          </div>
+          <div className="chip-checks-row" aria-hidden="true">
+            <span className="skeleton-block" style={{ width: 72, height: 20, borderRadius: 4 }} />
+            <span className="skeleton-block" style={{ width: 64, height: 20, borderRadius: 4 }} />
+            <span className="skeleton-block" style={{ width: 68, height: 20, borderRadius: 4 }} />
+            <span className="skeleton-block" style={{ width: 62, height: 20, borderRadius: 4 }} />
+          </div>
+          <span className="chip-card-status">正在计算 CYQ 筹码峰与均线蓄势指标…</span>
+        </div>
       </div>
     )
   }
@@ -103,7 +124,9 @@ function StockChipCardView({
 
   const profitPct = Math.max(0, Math.min(100, analysis.profitRatio))
   const overheadPct = Math.max(0, Math.min(100, analysis.overheadTotal))
-  const highBiasWarn = analysis.biasMa5 != null && analysis.biasMa5 > 10
+  const highBiasWarn =
+    (analysis.biasMa5 != null && analysis.biasMa5 > 10) ||
+    (analysis.biasMa20 != null && analysis.biasMa20 > 24)
   const selectedCheck = analysis.checks.find((c) => c.id === selectedCheckId) ?? null
 
   return (
@@ -128,6 +151,13 @@ function StockChipCardView({
           <span className="up">获利盘 {profitPct.toFixed(1)}%</span>
           <span className="chip-cyan">上方套牢 {overheadPct.toFixed(1)}%</span>
         </div>
+        {overheadPct >= 1 ? (
+          <div className="chip-overhead-breakdown font-mono">
+            <span>近5% {analysis.overheadBands.near0to5.toFixed(1)}%</span>
+            <span>5–15% {analysis.overheadBands.mid5to15.toFixed(1)}%</span>
+            <span>&gt;15% {analysis.overheadBands.far15Plus.toFixed(1)}%</span>
+          </div>
+        ) : null}
       </div>
 
       {/* 2x2 核心筹码与乖离指标（复刻参考卡片核心信息密度） */}
@@ -137,6 +167,9 @@ function StockChipCardView({
           <strong className="chip-m-v font-mono">
             {analysis.conc70.toFixed(1)}% / {analysis.conc90.toFixed(1)}%
           </strong>
+          <span className="chip-m-sub font-mono">
+            70%区间 {analysis.p15.toFixed(2)}–{analysis.p85.toFixed(2)}
+          </span>
         </div>
         <div
           className="chip-m-box"
@@ -146,6 +179,9 @@ function StockChipCardView({
           <strong className="chip-m-v font-mono">
             {analysis.peakPrice.toFixed(2)} / {analysis.avgCost.toFixed(2)}
           </strong>
+          <span className={`chip-m-sub font-mono ${analysis.costDiffPct >= 0 ? "up" : "down"}`}>
+            成本溢价 {fmtSigned(analysis.costDiffPct)}
+          </span>
         </div>
         <div className="chip-m-box">
           <span className="chip-m-k">MA5 / MA20 乖离</span>
@@ -163,6 +199,12 @@ function StockChipCardView({
       </div>
 
       {/* 4 组「筹码轻·蓄势突破」硬规则逐项核验（支持点击/点按展开明细） */}
+      <div className="chip-checks-head">
+        <span className="font-mono">
+          蓄势体检 · <strong>{analysis.passedChecks}/{analysis.checks.length}</strong> 达标
+        </span>
+        <span className="chip-checks-hint">{selectedCheck ? "再次点击收起" : "点击项看明细"}</span>
+      </div>
       <div className="chip-checks-row" aria-label="蓄势突破四维体检">
         {analysis.checks.map((chk) => {
           const isSelected = selectedCheckId === chk.id

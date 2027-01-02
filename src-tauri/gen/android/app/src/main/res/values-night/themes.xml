@@ -5,5 +5,6 @@
         <item name="android:navigationBarColor">@color/gp_bg</item>
         <item name="android:windowBackground">@color/gp_bg</item>
         <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
     </style>
 </resources>

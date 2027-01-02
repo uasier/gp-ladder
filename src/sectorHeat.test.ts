@@ -74,4 +74,24 @@ describe("computeSectorHeat", () => {
     expect(strategySectors.map((s) => s.name).sort()).toEqual(["半导体", "机械"])
     expect(strategySectors.find((s) => s.name === "机械")?.count).toBe(3)
   })
+
+  it("pushes sectors without retail data below genuine 0% retailOutRatio sectors", () => {
+    const rows: StockRow[] = [
+      row({ 股票代码: "000001", 所属行业: "无资金数据", 散户指数: "" }),
+      row({ 股票代码: "000002", 所属行业: "零净流出", 散户指数: "3.5%" }),
+      row({ 股票代码: "000003", 所属行业: "强净流出", 散户指数: "-4.2%" }),
+    ]
+    const sorted = computeSectorHeat(rows, DEFAULT_HIGHLIGHT, "retailOutRatio")
+    expect(sorted.map((s) => s.name)).toEqual(["强净流出", "零净流出", "无资金数据"])
+  })
+
+  it("breaks zero-day leader ties using todayPct and exposes leaderTodayPct", () => {
+    const rows: StockRow[] = [
+      row({ 股票代码: "000001", 股票简称: "平盘甲", 所属行业: "软件", 连涨天数: "0", 连续涨跌幅: "0%", 今日涨跌幅: "-1.2%" }),
+      row({ 股票代码: "000002", 股票简称: "领涨乙", 所属行业: "软件", 连涨天数: "0", 连续涨跌幅: "0%", 今日涨跌幅: "+4.8%" }),
+    ]
+    const sectors = computeSectorHeat(rows, DEFAULT_HIGHLIGHT, "heat", false)
+    expect(sectors[0].leaderCode).toBe("000002")
+    expect(sectors[0].leaderTodayPct).toBeCloseTo(4.8)
+  })
 })

@@ -6,24 +6,35 @@ import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import { build as esbuild, transform as esbuildTransform } from "esbuild";
-import { PLATFORMS, assetFor, escapeHtml, latestStable, normalizeReleases, sizeLabel } from "../site/releases.js";
+import {
+  PLATFORMS,
+  assetFor,
+  escapeHtml,
+  formatShanghaiDate,
+  latestStable,
+  normalizeReleases,
+  shortSha256,
+  sizeLabel,
+} from "../site/releases.js";
 
 const gzipAsync = promisify(gzip);
 const brotliAsync = promisify(brotliCompress);
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const output = path.join(root, ".site-dist");
-const skipPrecompress = process.argv.includes("--no-precompress");
-function parseReleasesApiArg(argv) {
-  const idx = argv.indexOf("--releases-api");
+function parseFlagArg(argv, flag) {
+  const idx = argv.indexOf(flag);
   if (idx >= 0) {
     const val = argv[idx + 1];
-    if (!val || val.startsWith("-")) throw new Error("--releases-api 缺少 URL 参数");
+    if (!val || val.startsWith("-")) throw new Error(`${flag} 缺少参数`);
     return val;
   }
-  return process.env.SITE_RELEASES_API || "";
+  return "";
 }
-const customReleasesApi = parseReleasesApiArg(process.argv.slice(2));
+const argv = process.argv.slice(2);
+const customOut = parseFlagArg(argv, "--out");
+const output = customOut ? path.resolve(customOut) : path.join(root, ".site-dist");
+const skipPrecompress = argv.includes("--no-precompress");
+const customReleasesApi = parseFlagArg(argv, "--releases-api") || process.env.SITE_RELEASES_API || "";
 
 await rm(output, { recursive: true, force: true });
 await mkdir(path.join(output, "screenshots"), { recursive: true });
@@ -132,15 +143,73 @@ let html = rawHtml.replace(
 
 if (latest) {
   const safeTag = escapeHtml(latest.tag_name);
+  const pillText = latest.prerelease ? `${safeTag} · 预览版` : `${safeTag} 已发布 · 查看更新`;
   html = replacePatternExact(
     html,
     /<span id="latest-version">[^<]*<\/span\s*>/,
-    () => `<span id="latest-version">${safeTag} 已发布 · 查看更新</span>`,
+    () => `<span id="latest-version">${pillText}</span>`,
     "#latest-version",
   );
+  const optionsHtml = normalized
+    .map(
+      (rel) =>
+        `<option value="${escapeHtml(rel.tag_name)}"${rel.tag_name === latest.tag_name ? " selected" : ""}>${escapeHtml(rel.tag_name)}${rel.prerelease ? " · 预览版" : rel.tag_name === latest.tag_name ? " · 最新稳定版" : ""}</option>`,
+    )
+    .join("");
+  html = replacePatternExact(
+    html,
+    /<select id="version-select"[^>]*>[\s\S]*?<\/select\s*>/,
+    () => `<select id="version-select"${isMirrorApi ? " disabled" : ""}>${optionsHtml}</select>`,
+    "#version-select",
+  );
+  const publishedText = formatShanghaiDate(latest.published_at);
+  const releaseDateText = [
+    publishedText ? `${publishedText} 发布` : "",
+    latest.prerelease ? "预览版" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  html = replacePatternExact(
+    html,
+    /<span id="release-date">[^<]*<\/span\s*>/,
+    () => `<span id="release-date">${escapeHtml(releaseDateText)}</span>`,
+    "#release-date",
+  );
+  if (!isMirrorApi) {
+    html = replacePatternExact(
+      html,
+      /(<p\s+class="release-status"\s+id="release-status"[^>]*>)[\s\S]*?(<\/p>)/,
+      (_, open, close) => `${open}${close}`,
+      "#release-status",
+    );
+  }
   for (const p of PLATFORMS) {
     const asset = assetFor(latest, p.id);
-    if (!asset) continue;
+    if (!asset) {
+      if (!isMirrorApi) {
+        html = replacePatternExact(
+          html,
+          new RegExp(
+            `(<a[^>]*id="dl-${p.id}"[^>]*aria-disabled="true"\\s+tabindex="-1"[^>]*>)\\s*正在加载`,
+          ),
+          (_, open) => `${open}此版本未提供`,
+          `#dl-${p.id}`,
+        );
+        html = replacePatternExact(
+          html,
+          new RegExp(`(<span class="filename" data-file="${p.id}"[^>]*>)[^<]*(</span\\s*>)`),
+          (_, open, close) => `${open}可选择其他版本${close}`,
+          `[data-file="${p.id}"]`,
+        );
+        html = replacePatternExact(
+          html,
+          new RegExp(`(<span class="package-meta" data-meta="${p.id}"[^>]*>)[^<]*(</span\\s*>)`),
+          (_, open, close) => `${open}暂无安装包${close}`,
+          `[data-meta="${p.id}"]`,
+        );
+      }
+      continue;
+    }
     const safeUrl = escapeHtml(asset.browser_download_url);
     const safeName = escapeHtml(asset.name);
     const safeMeta = escapeHtml([sizeLabel(asset.size), p.extension].filter(Boolean).join(" · "));
@@ -153,6 +222,18 @@ if (latest) {
         (_, open, tail) => `${open}href="${safeUrl}"${tail}下载 ${escapeHtml(p.extension)}`,
         `#dl-${p.id}`,
       );
+      const shortHash = shortSha256(asset.digest);
+      if (shortHash) {
+        const hex = asset.digest.slice(7);
+        const label = `SHA-256 ${shortHash} · 复制`;
+        html = replacePatternExact(
+          html,
+          new RegExp(`<button type="button" class="digest-btn" data-digest="${p.id}" hidden><\\/button>`),
+          () =>
+            `<button type="button" class="digest-btn" data-digest="${p.id}" data-sha256="${escapeHtml(hex)}" data-label="${escapeHtml(label)}" title="${escapeHtml(`点击复制完整 SHA-256：${hex}`)}">${escapeHtml(label)}</button>`,
+          `[data-digest="${p.id}"]`,
+        );
+      }
     }
     html = replacePatternExact(
       html,
@@ -170,7 +251,18 @@ if (latest) {
 }
 
 if (isMirrorApi && html.includes("安装包直连 GitHub Releases 提供")) {
-  html = html.replace("安装包直连 GitHub Releases 提供", "安装包由镜像站本地缓存提供");
+  html = html.replaceAll("安装包直连 GitHub Releases 提供", "安装包由镜像站本地缓存提供");
+}
+
+// 同步更新 sitemap.xml 的 <lastmod> 为最新发布日期
+const sitemapPath = path.join(output, "sitemap.xml");
+if (latest?.published_at && existsSync(sitemapPath)) {
+  const lastmod = latest.published_at.slice(0, 10);
+  const rawSitemap = await readFile(sitemapPath, "utf8");
+  const updatedSitemap = rawSitemap.includes("<lastmod>")
+    ? rawSitemap.replace(/<lastmod>[^<]*<\/lastmod>/, `<lastmod>${escapeHtml(lastmod)}</lastmod>`)
+    : rawSitemap.replace(/<\/loc>/, `</loc>\n    <lastmod>${escapeHtml(lastmod)}</lastmod>`);
+  await writeFile(sitemapPath, updatedSitemap);
 }
 
 html = replaceExact(html, "./styles.css\"", `./styles.css?v=${cssDigest}"`, "index.html");

@@ -262,10 +262,25 @@ export function MoreFilters({
     matchCount != null && totalCount != null
       ? `查看 ${matchCount} / ${totalCount} 只结果`
       : "完成"
+  const isDefaultRule =
+    rule.retailMax === DEFAULT_HIGHLIGHT.retailMax &&
+    rule.todayTurnoverMax === DEFAULT_HIGHLIGHT.todayTurnoverMax &&
+    rule.avgPctMin === DEFAULT_HIGHLIGHT.avgPctMin
+  const dailyDraftDaysNum = toNullableNumber(dailyDaysText)
+  const dailyDaysPendingRange =
+    dailyDraftDaysNum != null &&
+    dailyDraftDaysNum >= 1 &&
+    filters.dailyPctMin == null &&
+    filters.dailyPctMax == null
+  const dailyActive =
+    filters.dailyPctDays != null &&
+    filters.dailyPctDays >= 1 &&
+    (filters.dailyPctMin != null || filters.dailyPctMax != null)
 
   return (
     <div
       className="modal-backdrop"
+      style={sheetSwipe.maskStyle}
       onMouseDown={(e) => {
         backdropDownRef.current = e.target === e.currentTarget
       }}
@@ -284,17 +299,17 @@ export function MoreFilters({
         aria-labelledby="more-filters-title"
         tabIndex={-1}
       >
-        <div className="sheet-grab-bar" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
+        <div className="sheet-grab-bar is-flush" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
         <header className="modal-header" {...sheetSwipe.handleTouchProps}>
           <div className="modal-title-wrap">
-            <h3 id="more-filters-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <h2 id="more-filters-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <span>高级筛选</span>
               {activeCount > 0 ? (
                 <span className="badge" style={{ fontSize: 11, padding: "1px 8px" }}>
                   {activeCount} 项已生效
                 </span>
               ) : null}
-            </h3>
+            </h2>
           </div>
           <button ref={closeBtnRef} type="button" className="modal-close" onClick={onClose} aria-label="关闭高级筛选 (Esc)">
             ✕
@@ -304,8 +319,13 @@ export function MoreFilters({
         <div className="modal-body more-filters-body">
           <div className="more-filters-section-title">涨幅与股价</div>
           <section className="filters modal-filters-grid">
-            <div className="filter-item">
-              <label htmlFor="more-pct-range">平均涨幅</label>
+            <div className={`filter-item${filters.pctRange !== "all" ? " is-active" : ""}`}>
+              <div className="filter-label-row">
+                <label htmlFor="more-pct-range">平均涨幅</label>
+                {filters.pctRange !== "all" ? (
+                  <button type="button" className="filter-clear-btn" aria-label="清除平均涨幅" onClick={() => onChange({ pctRange: "all" })}>✕</button>
+                ) : null}
+              </div>
               <select id="more-pct-range" aria-label="平均涨幅" value={filters.pctRange} onChange={(e) => onChange({ pctRange: e.target.value })}>
                 <option value="all">全部平均涨幅</option>
                 <option value="0-5">0% - 5%</option>
@@ -314,8 +334,13 @@ export function MoreFilters({
                 <option value="15+">15%+</option>
               </select>
             </div>
-            <div className="filter-item">
-              <label>累计涨跌幅（%）</label>
+            <div className={`filter-item${filters.pctTotalMin != null || filters.pctTotalMax != null ? " is-active" : ""}`}>
+              <div className="filter-label-row">
+                <label>累计涨跌幅（%）</label>
+                {filters.pctTotalMin != null || filters.pctTotalMax != null ? (
+                  <button type="button" className="filter-clear-btn" aria-label="清除累计涨跌幅" onClick={() => onChange({ pctTotalMin: null, pctTotalMax: null })}>✕</button>
+                ) : null}
+              </div>
               <RangePair
                 minVal={filters.pctTotalMin}
                 maxVal={filters.pctTotalMax}
@@ -325,8 +350,13 @@ export function MoreFilters({
                 onCommit={(min, max) => onChange({ pctTotalMin: min, pctTotalMax: max })}
               />
             </div>
-            <div className="filter-item">
-              <label>今日涨跌幅（%）</label>
+            <div className={`filter-item${filters.todayPctMin != null || filters.todayPctMax != null ? " is-active" : ""}`}>
+              <div className="filter-label-row">
+                <label>今日涨跌幅（%）</label>
+                {filters.todayPctMin != null || filters.todayPctMax != null ? (
+                  <button type="button" className="filter-clear-btn" aria-label="清除今日涨跌幅" onClick={() => onChange({ todayPctMin: null, todayPctMax: null })}>✕</button>
+                ) : null}
+              </div>
               <RangePair
                 minVal={filters.todayPctMin}
                 maxVal={filters.todayPctMax}
@@ -336,7 +366,7 @@ export function MoreFilters({
                 onCommit={(min, max) => onChange({ todayPctMin: min, todayPctMax: max })}
               />
             </div>
-            <div className="filter-item filter-item-wide">
+            <div className={`filter-item filter-item-wide${dailyActive ? " is-active" : ""}`}>
               <label>连续每日涨幅（近 N 天每天均落在区间内）</label>
               <div className="daily-pct-modal-row">
                 <div className="filter-range daily-pct-days-box">
@@ -356,7 +386,10 @@ export function MoreFilters({
                         onChange({ dailyPctDays: null })
                         return
                       }
-                      const clamped = Math.max(1, Math.min(DAILY_PCT_MAX_DAYS, Math.trunc(v)))
+                      const intVal = Math.trunc(v)
+                      // 避免输入 0 或重输两位数中途被立刻强制夹回 1；失焦时再归一化
+                      if (intVal < 1) return
+                      const clamped = Math.min(DAILY_PCT_MAX_DAYS, intVal)
                       if (filters.dailyPctMin != null || filters.dailyPctMax != null) {
                         onChange({ dailyPctDays: clamped })
                       }
@@ -366,6 +399,9 @@ export function MoreFilters({
                       if (v != null) {
                         const clamped = Math.max(1, Math.min(DAILY_PCT_MAX_DAYS, Math.trunc(v)))
                         setDailyDaysText(String(clamped))
+                        if (filters.dailyPctMin != null || filters.dailyPctMax != null) {
+                          onChange({ dailyPctDays: clamped })
+                        }
                       } else if (dailyDaysText.trim() !== "") {
                         setDailyDaysText(fmtNum(filters.dailyPctDays))
                       }
@@ -427,9 +463,15 @@ export function MoreFilters({
                   )
                 })}
               </div>
-              <small className="muted">含边界 · 最多近 {DAILY_PCT_MAX_DAYS} 个连续交易日 · 停牌缺日不计入连续</small>
+              {dailyDaysPendingRange ? (
+                <small className="up" role="status">
+                  请继续填写每日最小或最大涨幅，条件即可生效
+                </small>
+              ) : (
+                <small className="muted">含边界 · 最多近 {DAILY_PCT_MAX_DAYS} 个连续交易日 · 停牌缺日不计入连续</small>
+              )}
             </div>
-            <div className="filter-item">
+            <div className={`filter-item${filters.priceRange !== "all" ? " is-active" : ""}`}>
               <label htmlFor="more-price-range">股价区间</label>
               <select
                 id="more-price-range"
@@ -453,8 +495,13 @@ export function MoreFilters({
                 <option value="100+">100 元以上</option>
               </select>
             </div>
-            <div className="filter-item">
-              <label>自定义股价（元）</label>
+            <div className={`filter-item${filters.priceMin != null || filters.priceMax != null ? " is-active" : ""}`}>
+              <div className="filter-label-row">
+                <label>自定义股价（元）<span className="filter-mutex-hint">与预设互斥</span></label>
+                {filters.priceMin != null || filters.priceMax != null ? (
+                  <button type="button" className="filter-clear-btn" aria-label="清除自定义股价" onClick={() => onChange({ priceMin: null, priceMax: null })}>✕</button>
+                ) : null}
+              </div>
               <RangePair
                 minVal={filters.priceMin}
                 maxVal={filters.priceMax}
@@ -479,7 +526,7 @@ export function MoreFilters({
             换手、量比与资金
           </div>
           <section className="filters modal-filters-grid">
-            <div className="filter-item">
+            <div className={`filter-item${filters.turnoverRange !== "all" ? " is-active" : ""}`}>
               <label htmlFor="more-turnover-range">平均换手率</label>
               <select
                 id="more-turnover-range"
@@ -494,7 +541,7 @@ export function MoreFilters({
                 <option value="20+">20%+</option>
               </select>
             </div>
-            <div className="filter-item">
+            <div className={`filter-item${filters.volumeRatioMin != null || filters.volumeRatioMax != null ? " is-active" : ""}`}>
               <label>量比区间（倍）</label>
               <RangePair
                 minVal={filters.volumeRatioMin}
@@ -509,7 +556,7 @@ export function MoreFilters({
               />
               <small className="muted">含边界 · 留空不限 · 筛选时排除缺失值</small>
             </div>
-            <div className="filter-item">
+            <div className={`filter-item${filters.turnTotalMin != null || filters.turnTotalMax != null ? " is-active" : ""}`}>
               <label>累计换手率（%）</label>
               <RangePair
                 minVal={filters.turnTotalMin}
@@ -520,7 +567,7 @@ export function MoreFilters({
                 onCommit={(min, max) => onChange({ turnTotalMin: min, turnTotalMax: max })}
               />
             </div>
-            <div className="filter-item">
+            <div className={`filter-item${filters.retailRange !== "all" ? " is-active" : ""}`}>
               <label htmlFor="more-retail-range">散户指数</label>
               <select
                 id="more-retail-range"
@@ -545,8 +592,13 @@ export function MoreFilters({
                 <option value="in">净流入（&gt; 0%）</option>
               </select>
             </div>
-            <div className="filter-item">
-              <label>自定义散户指数（%）</label>
+            <div className={`filter-item${filters.retailMin != null || filters.retailMax != null ? " is-active" : ""}`}>
+              <div className="filter-label-row">
+                <label>自定义散户指数（%）<span className="filter-mutex-hint">与预设互斥</span></label>
+                {filters.retailMin != null || filters.retailMax != null ? (
+                  <button type="button" className="filter-clear-btn" aria-label="清除自定义散户指数" onClick={() => onChange({ retailMin: null, retailMax: null })}>✕</button>
+                ) : null}
+              </div>
               <RangePair
                 minVal={filters.retailMin}
                 maxVal={filters.retailMax}
@@ -576,8 +628,9 @@ export function MoreFilters({
                 type="button"
                 className="btn"
                 style={{ padding: "3px 10px", fontSize: 11 }}
+                disabled={isDefaultRule}
                 onClick={() => onRuleChange(DEFAULT_HIGHLIGHT)}
-                title="恢复为系统默认阈值"
+                title={isDefaultRule ? "当前已是系统默认规则" : "恢复为系统默认阈值"}
               >
                 恢复默认规则
               </button>

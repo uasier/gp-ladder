@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from "react"
+import { memo, useEffect, useMemo, useRef, useState } from "react"
 import "./WorkspaceSidebar.css"
 import { hasHorizontalScrollAncestor, triggerHaptic } from "../gestures"
 import { useDialogFocus } from "../hooks/useDialogFocus"
@@ -116,8 +116,11 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
     typeof window !== "undefined" ? window.innerWidth <= 960 : false,
   )
   const sidebarRef = useRef<HTMLElement>(null)
+  const maskRef = useRef<HTMLDivElement>(null)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
   const dragXRef = useRef(0)
+  const onCloseMobileRef = useRef(onCloseMobile)
+  onCloseMobileRef.current = onCloseMobile
   const swipeRef = useRef<{ x: number; y: number; at: number; locked: "pending" | "horizontal" | "ignore" } | null>(null)
 
   useEffect(() => {
@@ -130,6 +133,90 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
   }, [])
 
   useDialogFocus(open && isNarrowDrawer, sidebarRef, closeBtnRef)
+
+  useEffect(() => {
+    if (!open || !isNarrowDrawer) return
+    const sidebarEl = sidebarRef.current
+    const maskEl = maskRef.current
+    if (!sidebarEl && !maskEl) return
+
+    const resetDrag = () => {
+      swipeRef.current = null
+      dragXRef.current = 0
+      setDragX(0)
+    }
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        resetDrag()
+        return
+      }
+      if (sidebarEl && e.currentTarget === sidebarEl && hasHorizontalScrollAncestor(e.target, sidebarEl)) {
+        return
+      }
+      const t = e.touches[0]
+      if (!t) return
+      dragXRef.current = 0
+      swipeRef.current = { x: t.clientX, y: t.clientY, at: Date.now(), locked: "pending" }
+    }
+
+    const onTouchMove = (e: TouchEvent) => {
+      const s = swipeRef.current
+      if (!s || s.locked === "ignore") return
+      if (e.touches.length !== 1) {
+        resetDrag()
+        return
+      }
+      const t = e.touches[0]
+      if (!t) return
+      const dx = t.clientX - s.x
+      const dy = t.clientY - s.y
+      if (s.locked === "pending") {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
+        if (dx >= 0 || Math.abs(dx) <= Math.abs(dy) * 1.25) {
+          s.locked = "ignore"
+          return
+        }
+        s.locked = "horizontal"
+      }
+      if (e.cancelable) e.preventDefault()
+      const next = Math.max(0, Math.min(-dx, 280))
+      if (next !== dragXRef.current) {
+        dragXRef.current = next
+        setDragX(next)
+      }
+    }
+
+    const onTouchEnd = (e: TouchEvent) => {
+      const s = swipeRef.current
+      if (!s) return
+      const endTouch = e.changedTouches[0]
+      const rawLeft = endTouch ? Math.max(0, s.x - endTouch.clientX) : dragXRef.current
+      const finalDx = s.locked === "horizontal" ? Math.min(rawLeft, 280) : 0
+      const elapsed = Math.max(1, Date.now() - s.at)
+      resetDrag()
+      if (finalDx >= 64 || (finalDx >= 32 && elapsed <= 260)) {
+        triggerHaptic(8)
+        onCloseMobileRef.current()
+      }
+    }
+
+    const targets = [sidebarEl, maskEl].filter((el): el is HTMLElement => el != null)
+    for (const el of targets) {
+      el.addEventListener("touchstart", onTouchStart, { passive: true })
+      el.addEventListener("touchmove", onTouchMove, { passive: false })
+      el.addEventListener("touchend", onTouchEnd, { passive: true })
+      el.addEventListener("touchcancel", resetDrag, { passive: true })
+    }
+    return () => {
+      for (const el of targets) {
+        el.removeEventListener("touchstart", onTouchStart)
+        el.removeEventListener("touchmove", onTouchMove)
+        el.removeEventListener("touchend", onTouchEnd)
+        el.removeEventListener("touchcancel", resetDrag)
+      }
+    }
+  }, [open, isNarrowDrawer])
 
   useEffect(() => {
     if (!open) {
@@ -167,12 +254,20 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
     () => snapshot.rows.some((row) => Boolean(row["近日涨幅"]?.trim())),
     [snapshot.rows],
   )
+  const draftMinNum = toNullableNumber(dailyDraft.min)
+  const draftMaxNum = toNullableNumber(dailyDraft.max)
   const dailyAnySet =
-    filters.dailyPctDays !== null || filters.dailyPctMin !== null || filters.dailyPctMax !== null
+    filters.dailyPctDays !== null ||
+    filters.dailyPctMin !== null ||
+    filters.dailyPctMax !== null ||
+    dailyDraft.days.trim() !== "" ||
+    dailyDraft.min.trim() !== "" ||
+    dailyDraft.max.trim() !== ""
   const dailyInvalidRange =
-    filters.dailyPctMin !== null &&
-    filters.dailyPctMax !== null &&
-    filters.dailyPctMin > filters.dailyPctMax
+    (draftMinNum !== null && draftMaxNum !== null && draftMinNum > draftMaxNum) ||
+    (filters.dailyPctMin !== null &&
+      filters.dailyPctMax !== null &&
+      filters.dailyPctMin > filters.dailyPctMax)
   const dailyNeedsRefresh =
     isDailyPctFilterActive(filters) &&
     (filters.dailyPctDays ?? 0) >= 2 &&
@@ -211,6 +306,10 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
   const trimmedPreset = presetName.trim()
   const duplicatePreset = Boolean(trimmedPreset && customPresets.some((p) => p.name === trimmedPreset))
   const effectiveIndustryTotal = industryTotal ?? dayTotal
+  const maxIndustryCount = useMemo(
+    () => Math.max(1, ...industries.map((item) => item.count)),
+    [industries],
+  )
   const hasMoreIndustries =
     totalIndustryCount != null && totalIndustryCount > 12 && Boolean(onToggleAllIndustries)
 
@@ -223,68 +322,12 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
     setCreatingPreset(false)
   }
 
-  function handleDrawerTouchStart(e: ReactTouchEvent) {
-    if (!isNarrowDrawer || e.touches.length !== 1) return
-    if (hasHorizontalScrollAncestor(e.target, sidebarRef.current)) return
-    const t = e.touches[0]
-    if (!t) return
-    dragXRef.current = 0
-    swipeRef.current = { x: t.clientX, y: t.clientY, at: Date.now(), locked: "pending" }
-  }
-
-  function handleDrawerTouchMove(e: ReactTouchEvent) {
-    const s = swipeRef.current
-    if (!s || s.locked === "ignore") return
-    if (e.touches.length !== 1) {
-      swipeRef.current = null
-      dragXRef.current = 0
-      setDragX(0)
-      return
-    }
-    const t = e.touches[0]
-    if (!t) return
-    const dx = t.clientX - s.x
-    const dy = t.clientY - s.y
-    if (s.locked === "pending") {
-      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return
-      if (dx >= 0 || Math.abs(dx) <= Math.abs(dy) * 1.25) {
-        s.locked = "ignore"
-        return
-      }
-      s.locked = "horizontal"
-    }
-    const next = Math.max(0, Math.min(-dx, 280))
-    dragXRef.current = next
-    setDragX(next)
-  }
-
-  function handleDrawerTouchEnd(e: ReactTouchEvent) {
-    const s = swipeRef.current
-    if (!s) return
-    const endTouch = e.changedTouches[0]
-    const rawLeft = endTouch ? Math.max(0, s.x - endTouch.clientX) : 0
-    const finalDx = s.locked === "horizontal" ? Math.max(dragXRef.current, Math.min(rawLeft, 280)) : 0
-    const elapsed = Math.max(1, Date.now() - s.at)
-    swipeRef.current = null
-    dragXRef.current = 0
-    setDragX(0)
-    if (finalDx >= 64 || (finalDx >= 32 && elapsed <= 260)) {
-      triggerHaptic(8)
-      onCloseMobile()
-    }
-  }
-
-  function handleDrawerTouchCancel() {
-    swipeRef.current = null
-    dragXRef.current = 0
-    setDragX(0)
-  }
-
   const maskOpacity = isNarrowDrawer && dragX > 0 ? Math.max(0.08, 1 - dragX / 280) : undefined
 
   return (
     <>
       <div
+        ref={maskRef}
         className="ws-sidebar-mask"
         style={maskOpacity != null ? { opacity: maskOpacity, transition: "none" } : undefined}
         onClick={onCloseMobile}
@@ -302,10 +345,6 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
         aria-modal={isNarrowDrawer ? "true" : undefined}
         aria-label="筛选与控制台"
         tabIndex={isNarrowDrawer ? -1 : undefined}
-        onTouchStart={handleDrawerTouchStart}
-        onTouchMove={handleDrawerTouchMove}
-        onTouchEnd={handleDrawerTouchEnd}
-        onTouchCancel={handleDrawerTouchCancel}
       >
         <div className="ws-mobile-head">
           <strong>筛选与控制台</strong>
@@ -320,7 +359,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
           </button>
         </div>
 
-        {/* 1. 盘面概览 (2×2 紧致微指标) */}
+        {/* 1. 盘面概览 (2列核心指标 + 单行时间元数据，释放首屏筛选空间) */}
         <section className="ws-section">
           <div className="ws-sec-head">
             <span>盘面概览</span>
@@ -360,16 +399,15 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                 <em>{unit}</em>
               </strong>
             </div>
-            <div className="ws-kpi-cell">
-              <span className="ws-kpi-k">行情时刻</span>
-              <span className="ws-kpi-s font-mono" title={snapshot.quoteAt || ""}>{shortQuoteAt}</span>
-            </div>
-            <div className="ws-kpi-cell">
-              <span className="ws-kpi-k">最近同步</span>
-              <span className="ws-kpi-s font-mono">
-                <RelativeTime value={snapshot.updatedAt} />
-              </span>
-            </div>
+          </div>
+          <div className="ws-kpi-meta font-mono">
+            <span title={snapshot.quoteAt ? `行情时刻 ${snapshot.quoteAt}` : undefined}>
+              行情 {shortQuoteAt}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              同步 <RelativeTime value={snapshot.updatedAt} />
+            </span>
           </div>
         </section>
 
@@ -502,7 +540,14 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
         <section className="ws-section">
           <div className="ws-sec-head">
             <span>快捷筛选</span>
-            <button type="button" className="ws-sec-link" onClick={onOpenMoreFilters}>
+            <button
+              type="button"
+              className="ws-sec-link"
+              onClick={() => {
+                closeIfMobile()
+                onOpenMoreFilters()
+              }}
+            >
               高级量化{activeMoreCount > 0 ? ` (${activeMoreCount})` : ""}
             </button>
           </div>
@@ -670,16 +715,32 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                   const raw = e.target.value
                   setDailyDraft((cur) => ({ ...cur, min: raw }))
                   const parsed = toNullableNumber(raw)
+                  const maxNum = toNullableNumber(dailyDraft.max)
                   if (parsed !== null) {
+                    const normalized = Object.is(parsed, -0) ? 0 : parsed
+                    // 输入过程中若下限暂时大于上限，先留在草稿提示而不清零榜单，避免闪烁空态
+                    if (maxNum !== null && normalized > maxNum) return
                     onChangeFilters({
                       dailyPctDays: filters.dailyPctDays ?? 3,
-                      dailyPctMin: Object.is(parsed, -0) ? 0 : parsed,
+                      dailyPctMin: normalized,
+                      ...(maxNum !== null && filters.dailyPctMax !== maxNum
+                        ? { dailyPctMax: Object.is(maxNum, -0) ? 0 : maxNum }
+                        : {}),
                     })
                   } else if (raw.trim() === "") {
-                    onChangeFilters({ dailyPctMin: null })
+                    onChangeFilters({
+                      dailyPctMin: null,
+                      ...(maxNum !== null && filters.dailyPctMax !== maxNum
+                        ? {
+                            dailyPctDays: filters.dailyPctDays ?? 3,
+                            dailyPctMax: Object.is(maxNum, -0) ? 0 : maxNum,
+                          }
+                        : {}),
+                    })
                   }
                 }}
                 onBlur={() => {
+                  if (dailyInvalidRange) return
                   setDailyDraft((cur) => ({
                     ...cur,
                     min: filters.dailyPctMin != null ? String(filters.dailyPctMin) : "",
@@ -697,16 +758,31 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                   const raw = e.target.value
                   setDailyDraft((cur) => ({ ...cur, max: raw }))
                   const parsed = toNullableNumber(raw)
+                  const minNum = toNullableNumber(dailyDraft.min)
                   if (parsed !== null) {
+                    const normalized = Object.is(parsed, -0) ? 0 : parsed
+                    if (minNum !== null && minNum > normalized) return
                     onChangeFilters({
                       dailyPctDays: filters.dailyPctDays ?? 3,
-                      dailyPctMax: Object.is(parsed, -0) ? 0 : parsed,
+                      dailyPctMax: normalized,
+                      ...(minNum !== null && filters.dailyPctMin !== minNum
+                        ? { dailyPctMin: Object.is(minNum, -0) ? 0 : minNum }
+                        : {}),
                     })
                   } else if (raw.trim() === "") {
-                    onChangeFilters({ dailyPctMax: null })
+                    onChangeFilters({
+                      dailyPctMax: null,
+                      ...(minNum !== null && filters.dailyPctMin !== minNum
+                        ? {
+                            dailyPctDays: filters.dailyPctDays ?? 3,
+                            dailyPctMin: Object.is(minNum, -0) ? 0 : minNum,
+                          }
+                        : {}),
+                    })
                   }
                 }}
                 onBlur={() => {
+                  if (dailyInvalidRange) return
                   setDailyDraft((cur) => ({
                     ...cur,
                     max: filters.dailyPctMax != null ? String(filters.dailyPctMax) : "",
@@ -718,7 +794,28 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
           </div>
           {dailyInvalidRange ? (
             <small className="ws-daily-hint is-warn" role="status">
-              下限不能大于上限
+              下限不能大于上限（暂未生效）
+              {draftMinNum !== null && draftMaxNum !== null ? (
+                <>
+                  {" "}
+                  <button
+                    type="button"
+                    className="ws-clear-link"
+                    onClick={() => {
+                      const lo = Object.is(draftMaxNum, -0) ? 0 : draftMaxNum
+                      const hi = Object.is(draftMinNum, -0) ? 0 : draftMinNum
+                      setDailyDraft((cur) => ({ ...cur, min: String(lo), max: String(hi) }))
+                      onChangeFilters({
+                        dailyPctDays: filters.dailyPctDays ?? 3,
+                        dailyPctMin: lo,
+                        dailyPctMax: hi,
+                      })
+                    }}
+                  >
+                    互换
+                  </button>
+                </>
+              ) : null}
             </small>
           ) : filters.dailyPctDays != null && filters.dailyPctMin === null && filters.dailyPctMax === null ? (
             <small className="ws-daily-hint">填写涨幅下限或上限即生效</small>
@@ -795,6 +892,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
             </button>
             {industries.map((item) => {
               const on = filters.industry === item.name
+              const pct = Math.max(4, Math.round((item.count / maxIndustryCount) * 100))
               return (
                 <button
                   key={item.name}
@@ -803,6 +901,7 @@ export const WorkspaceSidebar = memo(function WorkspaceSidebar({
                   aria-pressed={on}
                   onClick={() => onChangeFilters({ industry: on ? "all" : item.name })}
                 >
+                  <span className="ws-rail-bar" style={{ width: `${pct}%` }} aria-hidden="true" />
                   <span className="ws-rail-label">{item.name}</span>
                   <span className="ws-rail-count font-mono">{item.count}</span>
                 </button>

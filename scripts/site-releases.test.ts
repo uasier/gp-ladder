@@ -1,9 +1,14 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   assetFor,
   latestStable,
   normalizeReleases,
   renderNotes,
+  shortSha256,
   sizeLabel,
   usesLocalDownloads,
 } from "../site/releases.js";
@@ -194,5 +199,56 @@ describe("release notes and sizes", () => {
     expect(html).toContain("<code>**literal**</code>");
     expect(html).toContain("<code>a **b</code> c <strong>bold</strong>");
     expect(renderNotes("   \n\t  ")).toBe("<p>暂无更新说明。</p>");
+  });
+  it("renders nested bullets with sub-item class and formats valid sha256 digests", () => {
+    const html = renderNotes("- 顶层要点\n  - 二级说明\n\t- 制表符缩进");
+    expect(html).toContain("<li>顶层要点</li>");
+    expect(html).toContain('<li class="sub-item">二级说明</li>');
+    expect(html).toContain('<li class="sub-item">制表符缩进</li>');
+
+    const hex = "0123456789abcdef".repeat(4);
+    expect(shortSha256(`sha256:${hex}`)).toBe("01234567…abcdef");
+    expect(shortSha256("sha256:short")).toBe("");
+    expect(shortSha256(null)).toBe("");
+  });
+  it("pre-renders download selectors, digests, sitemap lastmod, and mirror copy cleanly", () => {
+    const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+    const ghOutDir = mkdtempSync(path.join(tmpdir(), "gp-site-gh-test-"));
+    const mirrorOutDir = mkdtempSync(path.join(tmpdir(), "gp-site-mirror-test-"));
+    try {
+      execFileSync(
+        process.execPath,
+        [path.join(root, "scripts/build-site.mjs"), "--out", ghOutDir, "--no-precompress"],
+        { cwd: root, stdio: "pipe" },
+      );
+      const ghHtml = readFileSync(path.join(ghOutDir, "index.html"), "utf8");
+      const ghSitemap = readFileSync(path.join(ghOutDir, "sitemap.xml"), "utf8");
+      expect(ghHtml).toContain('<select id="version-select">');
+      expect(ghHtml).not.toContain("正在加载版本…");
+      expect(ghHtml).toContain("SHA-256");
+      expect(ghHtml).toContain("安装包直连 GitHub Releases 提供");
+      expect(ghSitemap).toMatch(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
+
+      execFileSync(
+        process.execPath,
+        [
+          path.join(root, "scripts/build-site.mjs"),
+          "--out",
+          mirrorOutDir,
+          "--no-precompress",
+          "--releases-api",
+          "./api/releases",
+        ],
+        { cwd: root, stdio: "pipe" },
+      );
+      const mirrorHtml = readFileSync(path.join(mirrorOutDir, "index.html"), "utf8");
+      expect(mirrorHtml).toContain('data-releases-api="./api/releases"');
+      expect(mirrorHtml).not.toContain("安装包直连 GitHub Releases 提供");
+      expect(mirrorHtml).toContain("安装包由镜像站本地缓存提供");
+      expect(mirrorHtml).toContain('<select id="version-select" disabled>');
+    } finally {
+      rmSync(ghOutDir, { recursive: true, force: true });
+      rmSync(mirrorOutDir, { recursive: true, force: true });
+    }
   });
 });

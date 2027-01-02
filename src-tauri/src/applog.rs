@@ -234,7 +234,7 @@ pub fn log(level: &str, source: &str, message: impl Into<String>) {
         let rotate_ready = st
             .last_rotate_attempt
             .is_none_or(|at| at.elapsed() >= ROTATE_RETRY_COOLDOWN);
-        if st.written_bytes >= ROTATE_BYTES && rotate_ready {
+        if (st.file.is_none() || st.written_bytes >= ROTATE_BYTES) && rotate_ready {
             if let Some(path) = st.path.clone() {
                 st.last_rotate_attempt = Some(Instant::now());
                 if let Some(mut f) = st.file.take() {

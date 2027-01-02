@@ -231,6 +231,9 @@ async function sendFile(
       res.end();
       return;
     }
+    if (res.destroyed || res.closed || req.destroyed) {
+      return;
+    }
     headers["Content-Length"] = range ? range.end - range.start + 1 : info.size;
     if (range) headers["Content-Range"] = `bytes ${range.start}-${range.end}/${info.size}`;
     res.writeHead(range ? 206 : 200, headers);
@@ -238,14 +241,18 @@ async function sendFile(
       res.end();
       return;
     }
-    handedOff = true;
     const stream = handle.createReadStream(range ? { start: range.start, end: range.end, autoClose: true } : { autoClose: true });
+    handedOff = true;
     stream.on("error", (err) => {
       if (err && err.code !== "ERR_STREAM_PREMATURE_CLOSE") {
         console.error("File stream error:", err.message);
       }
       res.destroy();
     });
+    if (res.destroyed || res.closed || req.destroyed) {
+      stream.destroy();
+      return;
+    }
     res.on("close", () => stream.destroy());
     stream.pipe(res);
   } finally {
@@ -329,8 +336,10 @@ export function createWebsiteServer({ root, cache }) {
       json(req, res, { error: "Internal server error" }, 500);
     }
   });
-  server.requestTimeout = 15000;
-  server.headersTimeout = 10000;
+  // 须高于 Nginx upstream keepalive_timeout (60s)，且 headersTimeout > keepAliveTimeout，避免半关闭 502
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 70000;
+  server.requestTimeout = 75000;
   return server;
 }
 
@@ -345,9 +354,9 @@ if (isMain()) {
     dataDir: path.resolve(process.env.SITE_DATA || "/data"),
     bootstrapPath: path.join(root, "releases.json"),
   });
-  await cache.init();
 
   if (process.argv.includes("--sync-only")) {
+    await cache.init();
     const syncAbort = new AbortController();
     const onStop = () => syncAbort.abort();
     process.on("SIGTERM", onStop);
@@ -366,11 +375,25 @@ if (isMain()) {
       throw new Error(`Invalid PORT: ${process.env.PORT}`);
     }
     const host = process.env.HOST || "127.0.0.1";
+    let initPromise = Promise.resolve();
     server.listen(port, host, () => {
       console.log(`Download site listening at http://${host}:${port}`);
-      void cache.refresh(shutdownController.signal);
+      initPromise = cache
+        .init()
+        .catch((err) => console.error("Release cache init error:", err))
+        .then(() => {
+          if (!shutdownController.signal.aborted) {
+            void cache.refresh(shutdownController.signal);
+          }
+        });
     });
-    const timer = setInterval(() => void cache.refresh(shutdownController.signal), REFRESH_MS);
+    const timer = setInterval(() => {
+      void initPromise.then(() => {
+        if (!shutdownController.signal.aborted) {
+          void cache.refresh(shutdownController.signal);
+        }
+      });
+    }, REFRESH_MS);
     timer.unref();
     let shuttingDown = false;
     for (const signal of ["SIGTERM", "SIGINT"]) {
@@ -384,6 +407,7 @@ if (isMain()) {
         server.closeIdleConnections?.();
         Promise.allSettled([
           new Promise(resolve => server.close(() => resolve())),
+          initPromise,
           cache.refreshing ?? Promise.resolve(),
         ]).finally(() => {
           clearTimeout(forceExit);

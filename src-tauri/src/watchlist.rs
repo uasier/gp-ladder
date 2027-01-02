@@ -584,9 +584,7 @@ fn load_file(path: &Path) -> WatchlistFile {
         if validate_price_alerts(item.target_price, item.stop_price).is_err() {
             item.stop_price = None;
         }
-        if let Ok(date) = clean_date(&item.added_date) {
-            item.added_date = date;
-        }
+        item.added_date = clean_date(&item.added_date).unwrap_or_else(|_| today_string());
         item.source = clean_source(&item.source).unwrap_or_else(|_| "manual".into());
         items.push(item);
     }
@@ -825,5 +823,21 @@ mod tests {
             .unwrap();
         assert_eq!(removed.count, 1);
         assert_eq!(removed.items[0].code, "300750");
+    }
+
+    #[test]
+    fn sanitizes_corrupt_or_future_added_date_on_load() {
+        let store = test_store();
+        let raw = r#"{"items":[
+            {"code":"600519","name":"贵州茅台","industry":"白酒","addedDate":"not-a-date","addedPrice":1680.0,"reason":"观察","source":"manual","createdAt":"2024-01-02T00:00:00.000+08:00","updatedAt":"2024-01-02T00:00:00.000+08:00"},
+            {"code":"000001","name":"平安银行","industry":"银行","addedDate":"2099-12-31","addedPrice":10.5,"reason":"跟踪","source":"manual","createdAt":"2024-01-02T00:00:00.000+08:00","updatedAt":"2024-01-02T00:00:00.000+08:00"}
+        ]}"#;
+        fs::write(&store.path, raw).unwrap();
+        let reopened = WatchlistStore::open(store.path.clone());
+        let view = reopened.list().unwrap();
+        assert_eq!(view.count, 2);
+        let today = today_string();
+        assert_eq!(view.items[0].added_date, today);
+        assert_eq!(view.items[1].added_date, today);
     }
 }

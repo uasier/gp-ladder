@@ -82,6 +82,8 @@ export function useWatchlistState({
 
   const quoteBusy = useRef(false)
   const watchSavingRef = useRef(false)
+  const watchMutationEpochRef = useRef(0)
+  const mutationChainRef = useRef<Promise<unknown>>(Promise.resolve())
   const pendingQuoteRefreshRef = useRef<{ all: boolean; codes: Set<string> } | null>(null)
   const lastWatchQuoteRefreshAtRef = useRef(0)
   const lastTargetedQuoteRefreshAtRef = useRef(0)
@@ -134,17 +136,31 @@ export function useWatchlistState({
     }
   }, [watchlist, watchQuotes, safeLog])
 
+  const enqueueWatchMutation = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    watchMutationEpochRef.current += 1
+    const run = mutationChainRef.current.then(task, task)
+    mutationChainRef.current = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }, [])
+
   const loadWatchlist = useCallback(async () => {
+    const startEpoch = watchMutationEpochRef.current
     try {
       const view = await getWatchlist()
+      if (unmountedRef.current || watchMutationEpochRef.current !== startEpoch) return
+      watchlistRef.current = view.items
       setWatchlist(view.items)
       setWatchError(null)
     } catch (error) {
+      if (unmountedRef.current || watchMutationEpochRef.current !== startEpoch) return
       setWatchError(errorMessage(error, "自选池读取失败"))
     } finally {
-      setWatchLoaded(true)
+      if (!unmountedRef.current) setWatchLoaded(true)
     }
-  }, [])
+  }, [unmountedRef])
 
   const refreshWatchQuotes = useCallback(
     async (notify = false, targetCodes?: string[]) => {
@@ -351,8 +367,11 @@ export function useWatchlistState({
         }
         const input = draftToInput(draft)
         const mode = watchEditor?.mode ?? "add"
-        const view = mode === "edit" ? await updateWatchlist(input) : await addWatchlist(input)
+        const view = await enqueueWatchMutation(() =>
+          mode === "edit" ? updateWatchlist(input) : addWatchlist(input),
+        )
         if (unmountedRef.current) return
+        watchlistRef.current = view.items
         setWatchlist(view.items)
         setWatchEditor(null)
         showBanner(mode === "edit" ? `已更新自选 ${input.name}` : `已加入自选 ${input.name}`, "success")
@@ -363,7 +382,7 @@ export function useWatchlistState({
         if (!unmountedRef.current) setWatchSaving(false)
       }
     },
-    [showBanner, unmountedRef, watchEditor?.mode],
+    [enqueueWatchMutation, showBanner, unmountedRef, watchEditor?.mode],
   )
 
   const removeWatch = useCallback(
@@ -372,8 +391,9 @@ export function useWatchlistState({
       const removedEntry = watchlistRef.current.find((item) => item.code === normalized) ?? null
       const savedQuote = watchQuotesRef.current[normalized]
       try {
-        const view = await removeWatchlist(normalized)
+        const view = await enqueueWatchMutation(() => removeWatchlist(normalized))
         if (unmountedRef.current) return
+        watchlistRef.current = view.items
         setWatchlist(view.items)
         setWatchQuotes((current) => {
           const next = { ...current }
@@ -388,7 +408,7 @@ export function useWatchlistState({
             ? {
                 label: "撤销",
                 onClick: () => {
-                  void addWatchlist(entryToRestoreInput(removedEntry))
+                  void enqueueWatchMutation(() => addWatchlist(entryToRestoreInput(removedEntry)))
                     .then((restored) => {
                       if (unmountedRef.current) return
                       watchlistRef.current = restored.items
@@ -413,24 +433,46 @@ export function useWatchlistState({
         throw error
       }
     },
-    [refreshWatchQuotes, showBanner, unmountedRef],
+    [enqueueWatchMutation, refreshWatchQuotes, showBanner, unmountedRef],
   )
 
   const handleBatchAddWatch = useCallback(
-    async (items: WatchInput[]) => {
-      const res = await batchAddWatchlist(items)
+    async (items: WatchInput[], prefetchedQuotes?: WatchQuote[]) => {
+      const res = await enqueueWatchMutation(() => batchAddWatchlist(items))
       if (!unmountedRef.current) {
         // 先同步 watchlistRef 与计数，避免 grew effect 重复拉取或快返回时 validCodes 丢弃新代码
         watchlistRef.current = res.view.items
         prevWatchCountRef.current = res.view.items.length
         setWatchlist(res.view.items)
-        showBanner(`已批量导入 ${res.added} 只自选`, "success")
-        const addedCodes = items.map((item) => item.code)
-        if (addedCodes.length > 0) void refreshWatchQuotes(false, addedCodes)
+        if (res.added > 0) {
+          showBanner(`已批量导入 ${res.added} 只自选`, "success")
+        }
+        const valid = new Set(res.view.items.map((it) => it.code))
+        const prefetchedSet = new Set<string>()
+        if (prefetchedQuotes && prefetchedQuotes.length > 0) {
+          const merged: Record<string, WatchQuote> = {}
+          for (const q of prefetchedQuotes) {
+            if (valid.has(q.code)) {
+              merged[q.code] = q
+              prefetchedSet.add(q.code)
+            }
+          }
+          if (Object.keys(merged).length > 0) {
+            setWatchQuotes((cur) => {
+              const next = { ...cur, ...merged }
+              watchQuotesRef.current = next
+              return next
+            })
+          }
+        }
+        const missingCodes = items
+          .map((item) => item.code)
+          .filter((code) => valid.has(code) && !prefetchedSet.has(code))
+        if (missingCodes.length > 0) void refreshWatchQuotes(false, missingCodes)
       }
       return res
     },
-    [refreshWatchQuotes, showBanner, unmountedRef],
+    [enqueueWatchMutation, refreshWatchQuotes, showBanner, unmountedRef],
   )
 
   const handleBatchRemoveWatch = useCallback(
@@ -443,8 +485,9 @@ export function useWatchlistState({
         if (q) savedQuotes[entry.code] = q
       }
       try {
-        const view = await batchRemoveWatchlist(codes)
+        const view = await enqueueWatchMutation(() => batchRemoveWatchlist(codes))
         if (unmountedRef.current) return
+        watchlistRef.current = view.items
         setWatchlist(view.items)
         setWatchQuotes((current) => {
           const next = { ...current }
@@ -460,7 +503,7 @@ export function useWatchlistState({
                 label: "撤销",
                 onClick: () => {
                   const inputs = removedEntries.map(entryToRestoreInput)
-                  void (async () => {
+                  void enqueueWatchMutation(async () => {
                     let addedTotal = 0
                     let latestItems: WatchEntry[] | null = null
                     let failed = false
@@ -503,7 +546,7 @@ export function useWatchlistState({
                     if (!failed && !unmountedRef.current && latestItems) {
                       showBanner(`已恢复 ${addedTotal} 只自选`, "success")
                     }
-                  })()
+                  })
                 },
               }
             : undefined,
@@ -513,14 +556,15 @@ export function useWatchlistState({
         throw error
       }
     },
-    [refreshWatchQuotes, showBanner, unmountedRef],
+    [enqueueWatchMutation, refreshWatchQuotes, showBanner, unmountedRef],
   )
 
   const handleBatchGroupWatch = useCallback(
     async (codes: string[], group: string) => {
       try {
-        const view = await batchGroupWatchlist(codes, group)
+        const view = await enqueueWatchMutation(() => batchGroupWatchlist(codes, group))
         if (unmountedRef.current) return
+        watchlistRef.current = view.items
         setWatchlist(view.items)
         showBanner(
           group ? `已将 ${codes.length} 只自选移至分组「${group}」` : `已清除 ${codes.length} 只自选的分组`,
@@ -531,7 +575,7 @@ export function useWatchlistState({
         throw error
       }
     },
-    [showBanner, unmountedRef],
+    [enqueueWatchMutation, showBanner, unmountedRef],
   )
 
   const handleAddWatch = useCallback(() => {
@@ -571,6 +615,7 @@ export function useWatchlistState({
 
   const replaceWatchlistFromBackup = useCallback(
     (items: WatchEntry[], hasAdditions: boolean) => {
+      watchMutationEpochRef.current += 1
       watchlistRef.current = items
       prevWatchCountRef.current = items.length
       setWatchlist(items)

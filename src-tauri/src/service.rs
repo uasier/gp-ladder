@@ -30,12 +30,13 @@ pub fn refresh_watchlist_quotes(
 }
 
 pub fn get_stock_kline(cfg: &AppSettings, code: &str, limit: Option<usize>) -> Result<StockKlineView, String> {
+    let trimmed = code.trim();
     let dir = market_db::db_dir_near(&settings::resolved_cache_path(cfg));
     let take = limit.unwrap_or(45);
-    match stock_character::lookup_stock_kline(code, take) {
+    match stock_character::lookup_stock_kline(trimmed, take) {
         Ok(view) if !view.bars.is_empty() => Ok(view),
-        Ok(view) => Ok(market_db::local_kline_view(&dir, code, take).unwrap_or(view)),
-        Err(err) => market_db::local_kline_view(&dir, code, take).ok_or(err),
+        Ok(view) => Ok(market_db::local_kline_view(&dir, trimmed, take).unwrap_or(view)),
+        Err(err) => market_db::local_kline_view(&dir, trimmed, take).ok_or(err),
     }
 }
 

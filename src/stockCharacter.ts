@@ -128,6 +128,10 @@ export function loadStockCharacter(code: string): Promise<StockCharacter> {
   return characterCache.load(code)
 }
 
+export function peekStockCharacter(code: string): StockCharacter | undefined {
+  return characterCache.peek(code)
+}
+
 export function clearStockCharacter(code?: string) {
   characterCache.clear(code)
 }

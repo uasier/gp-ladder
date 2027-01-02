@@ -40,12 +40,16 @@ export function useHistoryReplay({
 
   const historyReqId = useRef(0)
   const diffReqId = useRef(0)
+  const historyAbortRef = useRef<AbortController | null>(null)
+  const diffAbortRef = useRef<AbortController | null>(null)
   const historyDateRef = useRef<string | null>(null)
   historyDateRef.current = historyDate
   const historyLoadingRef = useRef(false)
   historyLoadingRef.current = historyLoading
   const historyDatesRef = useRef<string[]>([])
   historyDatesRef.current = historyDates
+  const historySnapshotBoardRef = useRef<BoardKind | null>(null)
+  historySnapshotBoardRef.current = historySnapshotBoard
   const diffOpenRef = useRef(false)
   diffOpenRef.current = historyDiffOpen
 
@@ -62,13 +66,19 @@ export function useHistoryReplay({
         return
       }
       const reqId = ++diffReqId.current
+      diffAbortRef.current?.abort()
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null
+      diffAbortRef.current = controller
       setHistoryDiffLoading(true)
       try {
-        const snap = await getHistorySnapshot(targetBoard, prevDate)
+        const snap = await getHistorySnapshot(targetBoard, prevDate, {
+          signal: controller?.signal,
+        })
         if (unmountedRef.current || reqId !== diffReqId.current || boardRef.current !== targetBoard) return
         setHistoryPrevDate(prevDate)
         setHistoryPrevSnapshot(normalizeSnapshot(snap, prevDate))
       } catch (err) {
+        if (controller?.signal.aborted) return
         if (!unmountedRef.current && reqId === diffReqId.current) {
           setHistoryPrevDate(null)
           setHistoryPrevSnapshot(null)
@@ -89,7 +99,11 @@ export function useHistoryReplay({
       if (targetBoard === "jjzt") return
       const reqId = ++historyReqId.current
       diffReqId.current += 1
-      const switchingBoard = historySnapshotBoard !== targetBoard
+      historyAbortRef.current?.abort()
+      diffAbortRef.current?.abort()
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null
+      historyAbortRef.current = controller
+      const switchingBoard = historySnapshotBoardRef.current !== targetBoard
       setHistoryLoading(true)
       setHistoryDiffLoading(false)
       if (switchingBoard) {
@@ -99,7 +113,9 @@ export function useHistoryReplay({
         setHistorySnapshotBoard(null)
       }
       try {
-        const snap = await getHistorySnapshot(targetBoard, date)
+        const snap = await getHistorySnapshot(targetBoard, date, {
+          signal: controller?.signal,
+        })
         if (unmountedRef.current || reqId !== historyReqId.current || boardRef.current !== targetBoard) return
         setHistoryPrevDate(null)
         setHistoryPrevSnapshot(null)
@@ -112,8 +128,9 @@ export function useHistoryReplay({
           void loadPrevSnapshot(targetBoard, date, list)
         }
       } catch (err) {
+        if (controller?.signal.aborted) return
         if (!unmountedRef.current && reqId === historyReqId.current) {
-          if (historySnapshotBoard !== targetBoard) {
+          if (historySnapshotBoardRef.current !== targetBoard) {
             setHistoryDate(null)
             setHistorySnapshot(null)
             setHistorySnapshotBoard(null)
@@ -127,12 +144,16 @@ export function useHistoryReplay({
         }
       }
     },
-    [boardRef, historySnapshotBoard, loadPrevSnapshot, onSelectionClear, showBanner, unmountedRef],
+    [boardRef, loadPrevSnapshot, onSelectionClear, showBanner, unmountedRef],
   )
 
   const handleExitHistory = useCallback(() => {
     historyReqId.current += 1
     diffReqId.current += 1
+    historyAbortRef.current?.abort()
+    diffAbortRef.current?.abort()
+    historyAbortRef.current = null
+    diffAbortRef.current = null
     historyDateRef.current = null
     historyLoadingRef.current = false
     diffOpenRef.current = false

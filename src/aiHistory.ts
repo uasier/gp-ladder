@@ -1,6 +1,16 @@
 import { readStorage, writeStorage } from "./storage"
 import { normalizeStockCode } from "./stock"
+import { parseTimestamp } from "./time"
 import type { AnalyzeResult, BoardKind, StockPick, StockPickResult } from "./types"
+
+function compareRecordTimeDesc(a: string | undefined, b: string | undefined): number {
+  const ta = parseTimestamp(a)
+  const tb = parseTimestamp(b)
+  if (ta != null && tb != null && ta !== tb) return tb - ta
+  if (ta != null && tb == null) return -1
+  if (ta == null && tb != null) return 1
+  return (b || "").localeCompare(a || "")
+}
 
 export const AI_ANALYZE_HISTORY_KEY = "gp_ai_analyze_history_v1"
 export const AI_PICK_HISTORY_KEY = "gp_ai_pick_history_v1"
@@ -183,7 +193,7 @@ export function mergeAnalyzeHistory(incoming: AiAnalyzeRecord[]): AiAnalyzeRecor
     seen.add(clean.id)
     merged.push(clean)
   }
-  merged.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))
+  merged.sort((a, b) => compareRecordTimeDesc(a.createdAt, b.createdAt))
   return persistAnalyzeHistory(merged)
 }
 
@@ -284,6 +294,6 @@ export function mergePickHistory(incoming: AiPickRecord[]): AiPickRecord[] {
     seen.add(clean.id)
     merged.push(clean)
   }
-  merged.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))
+  merged.sort((a, b) => compareRecordTimeDesc(a.createdAt, b.createdAt))
   return persistPickHistory(merged)
 }

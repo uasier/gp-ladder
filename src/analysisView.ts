@@ -14,7 +14,7 @@ const HEADING_RE = /^(?:#{1,4}\s+|[一二三四五六七八九十]、\s*)(.+)$/
 const LIST_RE = /^[-*•]\s+(.+)$/
 const INDEX_RE = /^(\d{1,2})(?:[、．]\s*|[.)]\s+)(.+)$/
 const BOLD_TITLE_RE = /^\*\*(.{2,18}?)[：:]?\*\*\s*[：:]?(?![/\\])\s*(.+)$/
-const TITLE_RE = /^(.{2,18}?)[：:](?![/\\])(.+)$/
+const TITLE_RE = /^(.{2,18}?)(?:：|(?<!\d):(?![/\\\d]))(.+)$/
 const RISK_RE = /短线风险提示|综合风险|风险提示|需要警惕/
 const LEAD_RE = /短线结论|核心结论|一句话结论|总体判断/
 const FOCUS_RE = /操作要点|重点关注|关键要点|先看这/
@@ -38,6 +38,10 @@ function headingText(line: string): string | null {
   const m = line.trim().match(HEADING_RE)
   if (!m) return null
   return m[1].replace(/^#+\s*/, "").trim()
+}
+
+function plainHeading(heading: string): string {
+  return heading.replace(/\*\*/g, "").trim()
 }
 
 function stripWrap(text: string): string {
@@ -146,7 +150,17 @@ export function parseAnalysis(raw: string): AnalysisBlock[] {
       continue
     }
 
-    if (TABLE_SEP_RE.test(line) || (line.startsWith("|") && splitTableRow(line) != null)) {
+    if (TABLE_SEP_RE.test(line)) {
+      if (tableLines.length === 0 && pending && !pending.includes("\n") && splitTableRow(pending) != null) {
+        tableLines.push(pending)
+        pending = ""
+      } else {
+        flushPendingText()
+      }
+      tableLines.push(line)
+      continue
+    }
+    if ((line.startsWith("|") || tableLines.length > 0) && splitTableRow(line) != null) {
       flushPendingText()
       tableLines.push(line)
       continue
@@ -156,19 +170,20 @@ export function parseAnalysis(raw: string): AnalysisBlock[] {
     const heading = headingText(line)
     if (heading) {
       flushPending()
-      if (LEAD_RE.test(heading)) {
+      const cleanHeading = plainHeading(heading)
+      if (LEAD_RE.test(cleanHeading)) {
         mode = "lead"
         continue
       }
-      if (FOCUS_RE.test(heading)) {
+      if (FOCUS_RE.test(cleanHeading)) {
         mode = "focus"
         continue
       }
-      if (PLAN_RE.test(heading)) {
+      if (PLAN_RE.test(cleanHeading)) {
         mode = "plan"
         continue
       }
-      if (RISK_RE.test(heading)) {
+      if (RISK_RE.test(cleanHeading)) {
         mode = "risk"
         continue
       }

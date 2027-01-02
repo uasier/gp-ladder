@@ -66,4 +66,14 @@ describe("computeHistoryDiff", () => {
     expect(diff.risingSectors[0]).toEqual({ industry: "算力", prevCount: 1, currCount: 2, delta: 1 })
     expect(diff.coolingSectors[0]).toEqual({ industry: "半导体", prevCount: 1, currCount: 0, delta: -1 })
   })
+
+  it("retains reset/non-promoted stocks in entrants so currTotal stays accounted for", () => {
+    const prev: StockRow[] = [row("000001", "重置甲", 3, "算力", "10.00%")]
+    const curr: StockRow[] = [row("000001", "重置甲", 1, "算力", "10.00%")]
+    const diff = computeHistoryDiff(curr, prev, "2026-12-28", "2026-12-23")
+    expect(diff.currTotal).toBe(1)
+    expect(diff.promoted).toHaveLength(0)
+    expect(diff.entrants).toHaveLength(1)
+    expect(diff.entrants[0]).toMatchObject({ code: "000001", prevDays: 3, currDays: 1 })
+  })
 })

@@ -288,7 +288,7 @@ export function validateWatchDraft(draft: WatchDraft, today?: string): string | 
   if (draft.addedDate > maxDate) return "自选日期不能晚于今天"
   if (!draft.addedPrice.trim()) return "请填写自选价格"
   if (parsePriceInput(draft.addedPrice) == null) return "自选价格需为 0.01 到 100000 之间的数字"
-  const reason = draft.reason.trim()
+  const reason = draft.reason.replace(/\r\n?/g, "\n").trim()
   if (!reason) return "请填写自选原因"
   if ([...reason].length > WATCH_REASON_MAX) return `自选原因不能超过 ${WATCH_REASON_MAX} 字`
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(reason)) return "自选原因包含无效字符"
@@ -320,7 +320,7 @@ export function draftToInput(draft: WatchDraft): WatchInput {
     industry: draft.industry.trim(),
     addedDate: draft.addedDate,
     addedPrice: price,
-    reason: draft.reason.trim(),
+    reason: draft.reason.replace(/\r\n?/g, "\n").trim(),
     source: draft.source,
     group: (draft.group ?? "").trim(),
     targetPrice,

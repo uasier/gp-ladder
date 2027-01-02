@@ -8,6 +8,8 @@
   position: fixed;
   z-index: 91;
   min-width: 200px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md, 12px);
@@ -53,15 +55,19 @@
   transition: color var(--transition-fast, 0.16s ease);
 }
 
+.ctx-menu button svg.ctx-star-on {
+  color: var(--gold);
+}
+
 .ctx-menu button:hover,
 .ctx-menu button:focus-visible {
   background: var(--surface-card-hover);
-  color: var(--accent);
+  color: var(--accent-light, var(--accent));
 }
 
-.ctx-menu button:hover svg,
-.ctx-menu button:focus-visible svg {
-  color: var(--accent);
+.ctx-menu button:hover svg:not(.ctx-star-on),
+.ctx-menu button:focus-visible svg:not(.ctx-star-on) {
+  color: var(--accent-light, var(--accent));
 }
 
 .ctx-menu .ths-open-btn {
@@ -80,13 +86,13 @@
 .ctx-menu .ths-open-btn:hover,
 .ctx-menu .ths-open-btn:focus-visible {
   background: var(--surface-card-hover);
-  color: var(--accent);
+  color: var(--accent-light, var(--accent));
 }
 
 .ctx-cancel-btn {
   margin-top: 4px;
   border-top: 1px solid var(--border) !important;
-  border-radius: 0 0 var(--radius-md, 12px) var(--radius-md, 12px) !important;
+  border-radius: 0 0 var(--radius-sm, 8px) var(--radius-sm, 8px) !important;
   justify-content: center;
   color: var(--muted) !important;
   font-weight: 600 !important;
@@ -133,5 +139,5 @@ html.is-mobile .ctx-menu .ths-open-btn {
   min-height: 48px;
   padding: 12px 14px;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: inherit;
 }

@@ -33,6 +33,7 @@ export function StockContextMenu({
   const isMobile = useIsMobile()
   const menuRef = useRef<HTMLDivElement>(null)
   const mountedAtRef = useRef(Date.now())
+  const restoreFocusRef = useRef(true)
   const [pos, setPos] = useState(() => ({
     left: Math.max(8, Math.min(x, window.innerWidth - 220)),
     top: Math.max(8, Math.min(y, window.innerHeight - 240)),
@@ -51,7 +52,7 @@ export function StockContextMenu({
     syncPos()
     window.addEventListener("resize", syncPos)
     return () => window.removeEventListener("resize", syncPos)
-  }, [x, y])
+  }, [x, y, isMobile, onWatch])
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
@@ -60,7 +61,7 @@ export function StockContextMenu({
     )
     items[0]?.focus({ preventScroll: true })
     return () => {
-      if (previous?.isConnected) previous.focus({ preventScroll: true })
+      if (restoreFocusRef.current && previous?.isConnected) previous.focus({ preventScroll: true })
     }
   }, [])
 
@@ -122,21 +123,50 @@ export function StockContextMenu({
           <span className="muted code">{code}</span>
         </div>
         {onWatch ? (
-          <button type="button" role="menuitem" onClick={onWatch}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill={watched ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2">
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              restoreFocusRef.current = false
+              onWatch()
+            }}
+          >
+            <svg
+              className={watched ? "ctx-star-on" : undefined}
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill={watched ? "currentColor" : "none"}
+              stroke="currentColor"
+              strokeWidth="2"
+            >
               <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
             </svg>
             {watched ? "编辑自选" : "加入自选"}
           </button>
         ) : null}
-        <button type="button" role="menuitem" onClick={onAnalyze}>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            restoreFocusRef.current = false
+            onAnalyze()
+          }}
+        >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
           </svg>
           {analyzeLabel}
         </button>
         <TonghuashunButton code={code} name={name} label="打开同花顺" role="menuitem" onOpen={onClose} />
-        <button type="button" role="menuitem" onClick={onDetail}>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            restoreFocusRef.current = false
+            onDetail()
+          }}
+        >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <circle cx="12" cy="12" r="10" />
             <line x1="12" y1="16" x2="12" y2="12" />

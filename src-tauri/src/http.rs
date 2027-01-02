@@ -148,15 +148,35 @@ pub fn get_bytes(
     Ok((bytes, content_type))
 }
 
-pub fn get_text(url: &str, headers: &[(&str, &str)], timeout: Duration) -> Result<String, String> {
+pub fn get_text_cancelable(
+    url: &str,
+    headers: &[(&str, &str)],
+    timeout: Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<String, String> {
     let mut last = String::new();
     for &trust_env in trust_env_candidates() {
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
+            return Err("已取消".into());
+        }
         match get_bytes(url, headers, timeout, trust_env) {
             Ok((bytes, ct)) => return Ok(decode_body(&bytes, ct.as_deref())),
             Err(err) => last = err,
         }
     }
     Err(last)
+}
+
+fn sleep_cancelable(total: Duration, cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < total {
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst)) {
+            return true;
+        }
+        let remain = total.saturating_sub(start.elapsed());
+        std::thread::sleep(remain.min(Duration::from_millis(50)));
+    }
+    cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 pub fn get_json(
@@ -166,10 +186,28 @@ pub fn get_json(
     timeout: Duration,
     trust_env: bool,
 ) -> Result<serde_json::Value, String> {
+    get_json_cancelable(url, query, headers, timeout, trust_env, None)
+}
+
+pub fn get_json_cancelable(
+    url: &str,
+    query: &[(&str, String)],
+    headers: &[(&str, &str)],
+    timeout: Duration,
+    trust_env: bool,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<serde_json::Value, String> {
+    let is_cancelled = || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst));
+    if is_cancelled() {
+        return Err("已取消".into());
+    }
     let http_client = client(trust_env)?;
     let hdrs = header_map(headers)?;
     let mut attempt = 0u8;
     loop {
+        if is_cancelled() {
+            return Err("已取消".into());
+        }
         attempt += 1;
         let send = http_client
             .get(url)
@@ -179,23 +217,47 @@ pub fn get_json(
             .send();
         let response = match send {
             Ok(resp) => resp,
-            Err(err) if attempt < 2 && (err.is_timeout() || err.is_connect()) => {
-                std::thread::sleep(Duration::from_millis(250));
+            Err(err)
+                if attempt < 2
+                    && (err.is_timeout() || err.is_connect() || err.is_request() || err.is_body()) =>
+            {
+                if sleep_cancelable(Duration::from_millis(250), cancel) {
+                    return Err("已取消".into());
+                }
                 continue;
             }
-            Err(err) => return Err(format!("请求失败: {}", err.without_url())),
+            Err(err) => {
+                if is_cancelled() {
+                    return Err("已取消".into());
+                }
+                return Err(format!("请求失败: {}", err.without_url()));
+            }
         };
+        if is_cancelled() {
+            return Err("已取消".into());
+        }
         let status = response.status();
         let retryable = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504);
         if retryable && attempt < 2 {
             drop(response);
-            std::thread::sleep(Duration::from_millis(300));
+            if sleep_cancelable(Duration::from_millis(300), cancel) {
+                return Err("已取消".into());
+            }
             continue;
         }
         if !status.is_success() {
             return Err(format!("HTTP {status}"));
         }
-        let bytes = read_bounded(response)?;
+        let bytes = match read_bounded(response) {
+            Ok(b) => b,
+            Err(_) if attempt < 2 => {
+                if sleep_cancelable(Duration::from_millis(250), cancel) {
+                    return Err("已取消".into());
+                }
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
         return serde_json::from_slice(&bytes).map_err(|e| format!("解析 JSON 失败: {e}"));
     }
 }

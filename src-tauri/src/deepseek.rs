@@ -451,7 +451,8 @@ impl RegexScore {
     fn find(text: &str) -> Option<u8> {
         static RE: OnceLock<Regex> = OnceLock::new();
         let re = RE.get_or_init(|| {
-            Regex::new(r"(?i)(?:score|评分)\s*[:：]?\s*(\d{1,3})").expect("score regex")
+            Regex::new(r"(?:[Ss][Cc][Oo][Rr][Ee]|评分)[ \t\r\n\u{3000}]*[:：]?[ \t\r\n\u{3000}]*([0-9]{1,3})")
+                .expect("score regex")
         });
         let cap = re.captures(text)?;
         cap.get(1)?
@@ -544,10 +545,13 @@ fn parse_sse_line(line: &str) -> SseLine {
     }
     if let Some(content) = val
         .pointer("/choices/0/delta/content")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+        .and_then(|v| match v {
+            Value::String(s) if !s.is_empty() => Some(s.clone()),
+            Value::Array(_) => extract_text_value(v),
+            _ => None,
+        })
     {
-        return SseLine::Delta(content.to_string());
+        return SseLine::Delta(content);
     }
     SseLine::Ignore
 }
@@ -556,6 +560,60 @@ fn parse_sse_line(line: &str) -> SseLine {
 pub fn analyze_stock(settings: &AppSettings, req: AnalyzeRequest) -> Result<AnalyzeResult, String> {
     let cancel = AtomicBool::new(false);
     analyze_stock_stream(settings, req, &cancel, |_| {})
+}
+
+/// 流式输出过滤器：在 `use_inline_score` 模式下拦截尾部 `<!--GP_SCORE:...-->` 标记（含跨块拆分的 `<!--` 前缀），避免前端实时输出原始 HTML 注释。
+struct StreamingScoreTagFilter {
+    buf: String,
+    suppressed: bool,
+}
+
+impl StreamingScoreTagFilter {
+    const MARKER: &'static str = "<!--GP_SCORE";
+
+    fn new() -> Self {
+        Self {
+            buf: String::new(),
+            suppressed: false,
+        }
+    }
+
+    fn push(&mut self, delta: &str, on_delta: &mut impl FnMut(&str)) {
+        if self.suppressed || delta.is_empty() {
+            return;
+        }
+        self.buf.push_str(delta);
+        if let Some(pos) = self.buf.find(Self::MARKER) {
+            if pos > 0 {
+                on_delta(&self.buf[..pos]);
+            }
+            self.buf.clear();
+            self.suppressed = true;
+            return;
+        }
+        // 检查缓冲区末尾是否存在 MARKER 的真前缀，保留该前缀等待后续分片确认，其余安全前段立即透传。
+        let max_prefix = (Self::MARKER.len() - 1).min(self.buf.len());
+        let mut hold = 0usize;
+        for len in (1..=max_prefix).rev() {
+            let start = self.buf.len() - len;
+            if self.buf.is_char_boundary(start) && Self::MARKER.starts_with(&self.buf[start..]) {
+                hold = len;
+                break;
+            }
+        }
+        let flush_len = self.buf.len() - hold;
+        if flush_len > 0 {
+            on_delta(&self.buf[..flush_len]);
+            self.buf.drain(..flush_len);
+        }
+    }
+
+    fn finish(&mut self, on_delta: &mut impl FnMut(&str)) {
+        if !self.suppressed && !self.buf.is_empty() {
+            on_delta(&self.buf);
+            self.buf.clear();
+        }
+    }
 }
 
 pub fn analyze_stock_stream(
@@ -641,6 +699,14 @@ pub fn analyze_stock_stream(
         "deepseek",
         format!("开始流式分析 {name} {code} scene={}", req.scene),
     );
+    let mut tag_filter = use_inline_score.then(StreamingScoreTagFilter::new);
+    let mut filtered_delta = |delta: &str| {
+        if let Some(filter) = tag_filter.as_mut() {
+            filter.push(delta, &mut on_delta);
+        } else {
+            on_delta(delta);
+        }
+    };
     let raw_analysis = chat_completion_stream(
         &base,
         key,
@@ -649,8 +715,11 @@ pub fn analyze_stock_stream(
         &analysis_user,
         Duration::from_secs(180),
         cancel,
-        &mut on_delta,
+        &mut filtered_delta,
     )?;
+    if let Some(mut filter) = tag_filter {
+        filter.finish(&mut on_delta);
+    }
     if cancel.load(Ordering::SeqCst) {
         return Err("已取消分析".into());
     }
@@ -947,6 +1016,7 @@ fn llm_http_client() -> Result<&'static reqwest::blocking::Client, String> {
             #[allow(unused_mut)]
             let mut builder = reqwest::blocking::Client::builder()
                 .connect_timeout(Duration::from_secs(10))
+                .tcp_keepalive(Some(Duration::from_secs(15)))
                 .pool_max_idle_per_host(4)
                 .redirect(reqwest::redirect::Policy::none());
             #[cfg(feature = "web")]
@@ -998,16 +1068,25 @@ fn validate_resolved_host(base: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn sleep_cancelable(total: Duration, cancel: Option<&AtomicBool>) -> bool {
+fn is_aborted(cancel: Option<&AtomicBool>, abort: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|c| c.load(Ordering::SeqCst))
+        || abort.is_some_and(|a| a.load(Ordering::Acquire))
+}
+
+fn sleep_cancelable_any(
+    total: Duration,
+    cancel: Option<&AtomicBool>,
+    abort: Option<&AtomicBool>,
+) -> bool {
     let start = std::time::Instant::now();
     while start.elapsed() < total {
-        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+        if is_aborted(cancel, abort) {
             return true;
         }
         let remain = total.saturating_sub(start.elapsed());
         std::thread::sleep(remain.min(Duration::from_millis(80)));
     }
-    cancel.is_some_and(|c| c.load(Ordering::SeqCst))
+    is_aborted(cancel, abort)
 }
 
 pub(crate) fn chat_completion_json(
@@ -1019,7 +1098,41 @@ pub(crate) fn chat_completion_json(
     timeout: Duration,
     cancel: Option<&AtomicBool>,
 ) -> Result<String, String> {
-    chat_completion_inner(base, api_key, model, system_content, user_content, timeout, true, cancel)
+    chat_completion_inner(
+        base,
+        api_key,
+        model,
+        system_content,
+        user_content,
+        timeout,
+        true,
+        cancel,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn chat_completion_json_with_abort(
+    base: &str,
+    api_key: &str,
+    model: &str,
+    system_content: &str,
+    user_content: &str,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+    abort: Option<&AtomicBool>,
+) -> Result<String, String> {
+    chat_completion_inner(
+        base,
+        api_key,
+        model,
+        system_content,
+        user_content,
+        timeout,
+        true,
+        cancel,
+        abort,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1037,16 +1150,21 @@ fn chat_completion_stream(
     validate_resolved_host(base)?;
     let url = format!("{base}/chat/completions");
     let client = llm_http_client()?;
+    let deadline = std::time::Instant::now() + timeout;
     let mut attempt = 0u8;
     loop {
         if cancel.load(Ordering::SeqCst) {
             return Err("已取消分析".into());
         }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining < Duration::from_secs(5) {
+            return Err("模型接口响应超时，请稍后重试".into());
+        }
         attempt += 1;
         let body = build_chat_body(model, system_content, user_content, false, true);
         let mut req = client
             .post(&url)
-            .timeout(timeout)
+            .timeout(remaining)
             .header("content-type", "application/json")
             .header("accept", "text/event-stream, application/json")
             .json(&body);
@@ -1056,8 +1174,9 @@ fn chat_completion_stream(
         let send = req.send();
         let response = match send {
             Ok(resp) => resp,
-            Err(err) if attempt < 2 && (err.is_timeout() || err.is_connect()) => {
-                if sleep_cancelable(Duration::from_millis(1200), Some(cancel)) {
+            // 仅对建连失败重试，禁止对整包读超时重试（避免 2×180s 卡顿及重复 Token 计费）。
+            Err(err) if attempt < 2 && err.is_connect() => {
+                if sleep_cancelable_any(Duration::from_millis(1200), Some(cancel), None) {
                     return Err("已取消分析".into());
                 }
                 continue;
@@ -1072,7 +1191,10 @@ fn chat_completion_stream(
         if retryable && attempt < 2 {
             let delay = retry_delay_from_headers(&response);
             drop(response);
-            if sleep_cancelable(delay, Some(cancel)) {
+            if std::time::Instant::now() + delay + Duration::from_secs(5) >= deadline {
+                return Err("模型接口响应超时，请稍后重试".into());
+            }
+            if sleep_cancelable_any(delay, Some(cancel), None) {
                 return Err("已取消分析".into());
             }
             continue;
@@ -1166,24 +1288,36 @@ fn chat_completion_inner(
     timeout: Duration,
     mut json_mode: bool,
     cancel: Option<&AtomicBool>,
+    abort: Option<&AtomicBool>,
 ) -> Result<String, String> {
     if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
         return Err("已取消分析".into());
+    }
+    if abort.is_some_and(|a| a.load(Ordering::Acquire)) {
+        return Err("已中止兄弟分组".into());
     }
     validate_base_url(base)?;
     validate_resolved_host(base)?;
     let url = format!("{base}/chat/completions");
     let client = llm_http_client()?;
+    let deadline = std::time::Instant::now() + timeout;
     let mut attempt = 0u8;
     loop {
         if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
             return Err("已取消分析".into());
         }
+        if abort.is_some_and(|a| a.load(Ordering::Acquire)) {
+            return Err("已中止兄弟分组".into());
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining < Duration::from_secs(5) {
+            return Err("模型接口响应超时，请稍后重试".into());
+        }
         attempt += 1;
         let body = build_chat_body(model, system_content, user_content, json_mode, false);
         let mut req = client
             .post(&url)
-            .timeout(timeout)
+            .timeout(remaining)
             .header("content-type", "application/json")
             .json(&body);
         if !api_key.trim().is_empty() {
@@ -1192,9 +1326,14 @@ fn chat_completion_inner(
         let send = req.send();
         let response = match send {
             Ok(resp) => resp,
-            Err(err) if attempt < 2 && (err.is_timeout() || err.is_connect()) => {
-                if sleep_cancelable(Duration::from_millis(1200), cancel) {
-                    return Err("已取消分析".into());
+            // 仅对建连失败重试，禁止对长超时重试以免倍增等待与重复扣费。
+            Err(err) if attempt < 2 && err.is_connect() => {
+                if sleep_cancelable_any(Duration::from_millis(1200), cancel, abort) {
+                    return Err(if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                        "已取消分析".into()
+                    } else {
+                        "已中止兄弟分组".into()
+                    });
                 }
                 continue;
             }
@@ -1202,6 +1341,9 @@ fn chat_completion_inner(
         };
         if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
             return Err("已取消分析".into());
+        }
+        if abort.is_some_and(|a| a.load(Ordering::Acquire)) {
+            return Err("已中止兄弟分组".into());
         }
         let status = response.status();
         if status.is_redirection() {
@@ -1211,8 +1353,15 @@ fn chat_completion_inner(
         if retryable && attempt < 2 {
             let delay = retry_delay_from_headers(&response);
             drop(response);
-            if sleep_cancelable(delay, cancel) {
-                return Err("已取消分析".into());
+            if std::time::Instant::now() + delay + Duration::from_secs(5) >= deadline {
+                return Err("模型接口响应超时，请稍后重试".into());
+            }
+            if sleep_cancelable_any(delay, cancel, abort) {
+                return Err(if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                    "已取消分析".into()
+                } else {
+                    "已中止兄弟分组".into()
+                });
             }
             continue;
         }
@@ -1250,20 +1399,9 @@ fn format_api_error(status: u16, text: &str) -> String {
     }
 }
 
-fn extract_message_content(payload: &Value) -> Option<String> {
-    let content = payload
-        .pointer("/choices/0/message/content")
-        .or_else(|| payload.pointer("/choices/0/delta/content"))
-        .or_else(|| payload.pointer("/choices/0/message/reasoning_content"))?;
-    match content {
-        Value::String(s) => {
-            let t = s.trim();
-            if t.is_empty() {
-                None
-            } else {
-                Some(s.clone())
-            }
-        }
+fn extract_text_value(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => (!s.trim().is_empty()).then(|| s.clone()),
         Value::Array(parts) => {
             let mut out = String::new();
             for part in parts {
@@ -1273,15 +1411,24 @@ fn extract_message_content(payload: &Value) -> Option<String> {
                     out.push_str(t);
                 }
             }
-            let t = out.trim();
-            if t.is_empty() {
-                None
-            } else {
-                Some(out)
-            }
+            (!out.trim().is_empty()).then_some(out)
         }
         _ => None,
     }
+}
+
+fn extract_message_content(payload: &Value) -> Option<String> {
+    // 依次检查 content / delta.content / reasoning_content，确保 content 为 "" 或 null 时正确回退到 reasoning_content。
+    for ptr in [
+        "/choices/0/message/content",
+        "/choices/0/delta/content",
+        "/choices/0/message/reasoning_content",
+    ] {
+        if let Some(text) = payload.pointer(ptr).and_then(extract_text_value) {
+            return Some(text);
+        }
+    }
+    None
 }
 
 pub fn test_connection(api_key: &str, base_url: &str, model: &str) -> Result<String, String> {
@@ -1470,6 +1617,12 @@ mod tests {
             SseLine::Delta("你好".into())
         );
         assert_eq!(
+            parse_sse_line(
+                "data: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"数组分片\"}]}}]}\n"
+            ),
+            SseLine::Delta("数组分片".into())
+        );
+        assert_eq!(
             parse_sse_line("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"思考中\"}}]}\n"),
             SseLine::Ignore
         );
@@ -1508,5 +1661,55 @@ mod tests {
             let ip: std::net::IpAddr = raw.parse().unwrap();
             assert!(!is_private_or_local_ip(ip), "expected public: {raw}");
         }
+    }
+
+    #[test]
+    fn streaming_score_tag_filter_strips_split_marker_and_flushes_non_marker() {
+        let mut emitted = String::new();
+        let mut filter = StreamingScoreTagFilter::new();
+        let chunks = [
+            "短线结论：量价配合良好。\n<!",
+            "--GP_",
+            "SCORE:{\"score\":88,\"label\":\"可关注\"}-->",
+            "尾随内容不应露出",
+        ];
+        for chunk in chunks {
+            filter.push(chunk, &mut |s| emitted.push_str(s));
+        }
+        filter.finish(&mut |s| emitted.push_str(s));
+        assert_eq!(emitted, "短线结论：量价配合良好。\n");
+
+        // 非评分标记的普通注释前缀在结束时必须完整冲刷，不可丢失文本
+        let mut plain = String::new();
+        let mut filter2 = StreamingScoreTagFilter::new();
+        for chunk in ["说明<!", "-- 普通备注 -->"] {
+            filter2.push(chunk, &mut |s| plain.push_str(s));
+        }
+        filter2.finish(&mut |s| plain.push_str(s));
+        assert_eq!(plain, "说明<!-- 普通备注 -->");
+    }
+
+    #[test]
+    fn extract_message_content_falls_back_to_reasoning_when_content_empty_or_null() {
+        let empty_str = json!({
+            "choices": [{ "message": { "content": "  ", "reasoning_content": "推理正文" } }]
+        });
+        assert_eq!(
+            extract_message_content(&empty_str).as_deref(),
+            Some("推理正文")
+        );
+
+        let null_val = json!({
+            "choices": [{ "message": { "content": null, "reasoning_content": "空值回退" } }]
+        });
+        assert_eq!(
+            extract_message_content(&null_val).as_deref(),
+            Some("空值回退")
+        );
+
+        let normal = json!({
+            "choices": [{ "message": { "content": "正式回答", "reasoning_content": "思考" } }]
+        });
+        assert_eq!(extract_message_content(&normal).as_deref(), Some("正式回答"));
     }
 }

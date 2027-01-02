@@ -138,4 +138,68 @@ describe("analyzeStockChips", () => {
     expect(analysis!.biasMa5!).toBeLessThan(0)
     expect(analysis!.verdict).not.toContain("+-")
   })
+
+  it("shares WeakMap-cached CYQ bin computation across calls on the same bars reference", () => {
+    const specs = Array.from({ length: 40 }, (_, i) => ({
+      close: 10 + i * 0.08 + Math.sin(i * 0.5) * 0.1,
+      turn: 2.2,
+      vol: 9000,
+    }))
+    const bars = makeBars(specs)
+    const first = analyzeStockChips(bars)
+    const second = analyzeStockChips(bars)
+    const withRetail = analyzeStockChips(bars, { 散户指数: "-3.50%" })
+    expect(first).not.toBeNull()
+    expect(second).toBe(first)
+    expect(withRetail).not.toBeNull()
+    expect(withRetail).not.toBe(first)
+    expect(withRetail!.cyqBins).toBe(first!.cyqBins)
+    expect(withRetail!.checks.find((c) => c.id === "trendVol")?.detail).toContain("-3.50%")
+  })
+
+  it("keeps 10d up/down volume ratio unit-consistent, guards negative qfq prices, and requires MA20 for passCoiled", () => {
+    // 1. 12 根 K 线无 MA20 -> passCoiled 必须为 false，且 detail 明确列出 MA20乖离
+    const shortBars = makeBars(
+      Array.from({ length: 12 }, (_, i) => ({
+        close: 10 + i * 0.08,
+        turn: 2.0,
+        vol: 10000,
+      })),
+    )
+    const shortAnalysis = analyzeStockChips(shortBars)
+    expect(shortAnalysis).not.toBeNull()
+    const coiled = shortAnalysis!.checks.find((c) => c.id === "coiled")
+    expect(coiled?.passed).toBe(false)
+    expect(coiled?.detail).toContain("MA20乖离")
+
+    // 2. 10 日窗口内仅少数日有 volume 时统一改用 turnover，避免 10000 手与 2% 换手混算导致量比失真
+    const mixedUnitBars = makeBars(
+      Array.from({ length: 25 }, (_, i) => ({
+        close: 10 + (i % 2 === 0 ? 0.2 : -0.1) + i * 0.02,
+        pct: i % 2 === 0 ? 1.5 : -1.0,
+        turn: i % 2 === 0 ? 2.0 : 2.0,
+        vol: i === 24 ? 50000 : 0,
+      })),
+    )
+    const mixedAnalysis = analyzeStockChips(mixedUnitBars)
+    expect(mixedAnalysis?.upDownVolRatio10d).toBeCloseTo(1.0, 2)
+
+    // 3. 深前复权负价格区间下 conc70 / conc90 夹紧在 [0, 100] 而不发散
+    const negBars: KlineBar[] = Array.from({ length: 25 }, (_, i) => ({
+      date: new Date(Date.UTC(2026, 6, 1 + i)).toISOString().slice(0, 10),
+      open: -1 + i * 0.25,
+      high: -0.5 + i * 0.25,
+      low: -1.5 + i * 0.25,
+      close: -0.8 + i * 0.25,
+      volume: 10000,
+      changePct: 1.0,
+      turnover: 2.0,
+    }))
+    const negAnalysis = analyzeStockChips(negBars)
+    expect(negAnalysis).not.toBeNull()
+    expect(negAnalysis!.conc70).toBeGreaterThanOrEqual(0)
+    expect(negAnalysis!.conc70).toBeLessThanOrEqual(100)
+    expect(negAnalysis!.conc90).toBeGreaterThanOrEqual(0)
+    expect(negAnalysis!.conc90).toBeLessThanOrEqual(100)
+  })
 })

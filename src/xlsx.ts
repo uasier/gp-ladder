@@ -31,12 +31,14 @@ export function excelSerial(iso: string): number | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso)
   if (!match) return null
   const year = Number(match[1])
+  if (year < 1900) return null
   const month = Number(match[2])
   const day = Number(match[3])
   const date = new Date(Date.UTC(year, month - 1, day))
   if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null
   const epoch = Date.UTC(1899, 11, 30)
-  return Math.round((date.getTime() - epoch) / 86400000)
+  const serial = Math.round((date.getTime() - epoch) / 86400000)
+  return serial >= 1 ? serial : null
 }
 
 export function formatExcelNumber(value: number): string {
@@ -144,6 +146,8 @@ function sanitizeSheetName(name: string): string {
     .trim()
     .replace(/^'+|'+$/g, "")
     .slice(0, 31)
+    .trim()
+    .replace(/^'+|'+$/g, "")
     .trim()
   return cleaned || "Sheet1"
 }

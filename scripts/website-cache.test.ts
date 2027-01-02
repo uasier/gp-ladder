@@ -274,6 +274,43 @@ describe("persistent website release mirror", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("excludes unused .app.tar.gz updater archives and configures Node keepAliveTimeout > 60s", async () => {
+    const { cache, bodies, setReleases } = await setup();
+    const mixed = {
+      tag_name: "v1.2.0",
+      published_at: "2026-10-19T00:00:00Z",
+      assets: [
+        {
+          name: "gp-ladder_1.2.0_aarch64.dmg",
+          size: Buffer.byteLength("dmg-payload"),
+          browser_download_url: "https://github.com/uasier/gp-ladder/releases/download/v1.2.0/gp-ladder_1.2.0_aarch64.dmg",
+          digest: `sha256:${createHash("sha256").update("dmg-payload").digest("hex")}`,
+        },
+        {
+          name: "gp-ladder_1.2.0_aarch64.app.tar.gz",
+          size: Buffer.byteLength("unused-updater-tar"),
+          browser_download_url: "https://github.com/uasier/gp-ladder/releases/download/v1.2.0/gp-ladder_1.2.0_aarch64.app.tar.gz",
+          digest: `sha256:${createHash("sha256").update("unused-updater-tar").digest("hex")}`,
+        },
+      ],
+    };
+    bodies.set(mixed.assets[0].browser_download_url, "dmg-payload");
+    bodies.set(mixed.assets[1].browser_download_url, "unused-updater-tar");
+    setReleases([mixed]);
+
+    expect(await cache.refresh()).toBe(true);
+    expect(cache.publicManifest().releases[0].assets.map((a: { name: string }) => a.name)).toEqual([
+      "gp-ladder_1.2.0_aarch64.dmg",
+    ]);
+    expect(await cache.getDownload("v1.2.0", "gp-ladder_1.2.0_aarch64.app.tar.gz")).toBeNull();
+
+    const siteDir = await mkdtemp(path.join(tmpdir(), "gp-site-ka-"));
+    temporary.push(siteDir);
+    const srv = createWebsiteServer({ root: siteDir, cache });
+    expect(srv.keepAliveTimeout).toBeGreaterThan(60_000);
+    expect(srv.headersTimeout).toBeGreaterThan(srv.keepAliveTimeout);
+  });
 });
 
 describe("download byte ranges", () => {

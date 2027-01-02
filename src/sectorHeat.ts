@@ -25,6 +25,7 @@ export type SectorHeatRow = {
   leaderCode: string
   leaderDays: number
   leaderPct: number
+  leaderTodayPct: number | null
   avgPct: number
   avgTodayPct: number | null
   retailOutCount: number
@@ -42,6 +43,7 @@ type SectorAcc = {
   leaderCode: string
   leaderDays: number
   leaderPct: number
+  leaderTodayPct: number | null
   pctSum: number
   pctValid: number
   todaySum: number
@@ -96,6 +98,7 @@ export function computeSectorHeat(
         leaderCode: "",
         leaderDays: -1,
         leaderPct: -Infinity,
+        leaderTodayPct: null,
         pctSum: 0,
         pctValid: 0,
         todaySum: 0,
@@ -109,9 +112,13 @@ export function computeSectorHeat(
     acc.count += 1
     if (hl) acc.highlightCount += 1
     if (days > acc.maxDays) acc.maxDays = days
-    if (days > acc.leaderDays || (days === acc.leaderDays && pctNum > acc.leaderPct)) {
+    const leaderScore = days === 0 && todayPct !== null ? todayPct : pctNum
+    const prevLeaderScore =
+      acc.leaderDays === 0 && acc.leaderTodayPct !== null ? acc.leaderTodayPct : acc.leaderPct
+    if (days > acc.leaderDays || (days === acc.leaderDays && leaderScore > prevLeaderScore)) {
       acc.leaderDays = days
       acc.leaderPct = pctNum
+      acc.leaderTodayPct = todayPct
       acc.leaderName = (item["股票简称"] || "").trim() || item["股票代码"] || ""
       acc.leaderCode = item["股票代码"] || ""
     }
@@ -151,6 +158,7 @@ export function computeSectorHeat(
       leaderCode: acc.leaderCode,
       leaderDays: acc.leaderDays,
       leaderPct: Number.isFinite(acc.leaderPct) ? acc.leaderPct : 0,
+      leaderTodayPct: acc.leaderTodayPct,
       avgPct,
       avgTodayPct,
       retailOutCount: acc.retailOutCount,
@@ -173,7 +181,14 @@ function compareSector(a: SectorHeatRow, b: SectorHeatRow, key: SectorSortKey): 
   if (key === "count") return b.count - a.count
   if (key === "maxDays") return b.maxDays - a.maxDays
   if (key === "highlightCount") return b.highlightCount - a.highlightCount
-  if (key === "retailOutRatio") return b.retailOutRatio - a.retailOutRatio
+  if (key === "retailOutRatio") {
+    const aMissing = a.retailValidCount === 0
+    const bMissing = b.retailValidCount === 0
+    if (aMissing && bMissing) return 0
+    if (aMissing) return 1
+    if (bMissing) return -1
+    return b.retailOutRatio - a.retailOutRatio
+  }
   if (key === "avgTodayPct") {
     const av = a.avgTodayPct
     const bv = b.avgTodayPct

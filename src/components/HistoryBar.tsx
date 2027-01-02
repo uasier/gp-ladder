@@ -1,8 +1,10 @@
 import { memo, useEffect, useState } from "react"
 import type { HistoryDiff } from "../historyDiff"
+import type { BoardKind } from "../types"
 import "./HistoryBar.css"
 
 type Props = {
+  board?: BoardKind
   dates: string[]
   selectedDate: string
   loading: boolean
@@ -16,6 +18,7 @@ type Props = {
 }
 
 export const HistoryBar = memo(function HistoryBar({
+  board = "lxsz",
   dates,
   selectedDate,
   loading,
@@ -27,6 +30,7 @@ export const HistoryBar = memo(function HistoryBar({
   onSelectStock,
   onExit,
 }: Props) {
+  const unit = board === "zt" ? "板" : "天"
   const [showDropped, setShowDropped] = useState(false)
   const index = dates.indexOf(selectedDate)
   const hasOlder = index >= 0 && index < dates.length - 1
@@ -50,8 +54,7 @@ export const HistoryBar = memo(function HistoryBar({
           {onToggleDiff ? (
             <button
               type="button"
-              className={`btn${diffOpen ? " primary" : ""}`}
-              style={{ padding: "4px 9px", fontSize: 12 }}
+              className={`btn history-bar-btn${diffOpen ? " primary" : ""}`}
               disabled={!hasOlder || loading}
               aria-pressed={diffOpen}
               onClick={onToggleDiff}
@@ -62,8 +65,7 @@ export const HistoryBar = memo(function HistoryBar({
           ) : null}
           <button
             type="button"
-            className="btn"
-            style={{ padding: "4px 9px", fontSize: 12 }}
+            className="btn history-bar-btn"
             disabled={!hasOlder || loading}
             onClick={() => hasOlder && onChangeDate(dates[index + 1])}
             title="查看更早一个交易日"
@@ -85,8 +87,7 @@ export const HistoryBar = memo(function HistoryBar({
           </select>
           <button
             type="button"
-            className="btn"
-            style={{ padding: "4px 9px", fontSize: 12 }}
+            className="btn history-bar-btn"
             disabled={!hasNewer || loading}
             onClick={() => hasNewer && onChangeDate(dates[index - 1])}
             title="查看更新一个交易日"
@@ -95,8 +96,7 @@ export const HistoryBar = memo(function HistoryBar({
           </button>
           <button
             type="button"
-            className="btn primary"
-            style={{ padding: "4px 10px", fontSize: 12 }}
+            className="btn primary history-bar-btn"
             onClick={onExit}
           >
             返回最新
@@ -160,9 +160,9 @@ export const HistoryBar = memo(function HistoryBar({
                   type="button"
                   className="history-stock-chip is-promoted"
                   onClick={() => onSelectStock?.(item.code)}
-                  title={`${item.name}(${item.code}) · ${item.industry} · ${item.prevDays}→${item.currDays}天`}
+                  title={`${item.name}(${item.code}) · ${item.industry} · ${item.prevDays}→${item.currDays}${unit}`}
                 >
-                  {item.name} <em>{item.prevDays}→{item.currDays}</em>
+                  {item.name} <em>{item.prevDays}→{item.currDays}{unit}</em>
                 </button>
               ))}
             </div>
@@ -175,9 +175,9 @@ export const HistoryBar = memo(function HistoryBar({
                 <span
                   key={`d-${item.code}`}
                   className="history-stock-chip is-dropped"
-                  title={`${item.name}(${item.code}) · ${item.industry} · 前日 ${item.prevDays} 天`}
+                  title={`${item.name}(${item.code}) · ${item.industry} · 前日 ${item.prevDays} ${unit}`}
                 >
-                  {item.name} <em>前{item.prevDays}天</em>
+                  {item.name} <em>前{item.prevDays}{unit}</em>
                 </span>
               ))}
               {diff.dropped.length > 18 ? (

@@ -251,10 +251,19 @@ type RowMetrics = {
   days: number
   pctTotal: number | null
   avgPct: number
+  avgPctNullable: number | null
   avgTurnover: number
+  avgTurnoverNullable: number | null
   todayPct: number | null
-  dailyPcts: number[]
+  dailyPcts: number[] | null
+  uptrendComputed: boolean
   uptrend: RecentUptrend | null
+  profitRatioComputed: boolean
+  profitRatio: number | null
+  conc70Computed: boolean
+  conc70: number | null
+  sealSecondsComputed: boolean
+  sealSeconds: number | null
   openGainPct: number | null
   bodyPct: number | null
   todayTurnover: number | null
@@ -292,24 +301,35 @@ function getRowMetrics(item: StockRow): RowMetrics {
   const pctTotal = parseMetricNumber(item["连续涨跌幅"])
   const turnTotal = parseMetricNumber(item["累计换手率"])
   const annotatedAvgPct = parseMetricNumber(item["平均涨幅/天"])
-  const avgPct = annotatedAvgPct !== null ? annotatedAvgPct : (pctTotal ?? 0) / safeDays
+  const avgPctNullable = annotatedAvgPct !== null ? annotatedAvgPct : pctTotal !== null ? pctTotal / safeDays : null
+  const avgPct = avgPctNullable ?? 0
   const annotatedAvgTurnover = parseMetricNumber(item["平均换手/天"])
-  const avgTurnover = annotatedAvgTurnover !== null ? annotatedAvgTurnover : (turnTotal ?? 0) / safeDays
+  const avgTurnoverNullable =
+    annotatedAvgTurnover !== null ? annotatedAvgTurnover : turnTotal !== null ? turnTotal / safeDays : null
+  const avgTurnover = avgTurnoverNullable ?? 0
   const livePrice = parseMetricNumber(item["现价"])
   const closePrice = parseMetricNumber(item["收盘价(元)"])
   const nameRaw = String(item["股票简称"] || "")
   const codeRaw = String(item["股票代码"] || "")
 
   const todayPct = parseMetricNumber(item["今日涨跌幅"])
-  const dailyPcts = parseDailyPctsRaw(item["近日涨幅"], todayPct)
   const metrics: RowMetrics = {
     days,
     pctTotal,
     avgPct,
+    avgPctNullable,
     avgTurnover,
+    avgTurnoverNullable,
     todayPct,
-    dailyPcts,
-    uptrend: detectRecentUptrend(dailyPcts),
+    dailyPcts: null,
+    uptrendComputed: false,
+    uptrend: null,
+    profitRatioComputed: false,
+    profitRatio: null,
+    conc70Computed: false,
+    conc70: null,
+    sealSecondsComputed: false,
+    sealSeconds: null,
     openGainPct: parseMetricNumber(item["今开涨幅"]),
     bodyPct: parseMetricNumber(item["实体涨幅"]),
     todayTurnover: parseMetricNumber(item["今日换手率"]),
@@ -331,8 +351,51 @@ function getRowMetrics(item: StockRow): RowMetrics {
   return metrics
 }
 
+function getRowDailyPcts(m: RowMetrics, item: StockRow): number[] {
+  if (m.dailyPcts === null) {
+    m.dailyPcts = parseDailyPctsRaw(item["近日涨幅"], m.todayPct)
+  }
+  return m.dailyPcts
+}
+
+function getRowUptrend(m: RowMetrics, item: StockRow): RecentUptrend | null {
+  if (!m.uptrendComputed) {
+    m.uptrend = detectRecentUptrend(getRowDailyPcts(m, item))
+    m.uptrendComputed = true
+  }
+  return m.uptrend
+}
+
+function getRowProfitRatio(m: RowMetrics, item: StockRow): number | null {
+  if (!m.profitRatioComputed) {
+    m.profitRatio = parseMetricNumber(item["筹码获利盘"])
+    m.profitRatioComputed = true
+  }
+  return m.profitRatio
+}
+
+function getRowConc70(m: RowMetrics, item: StockRow): number | null {
+  if (!m.conc70Computed) {
+    m.conc70 = parseMetricNumber(item["筹码集中度"])
+    m.conc70Computed = true
+  }
+  return m.conc70
+}
+
+function getRowSealSeconds(m: RowMetrics, item: StockRow): number | null {
+  if (!m.sealSecondsComputed) {
+    m.sealSeconds = parseSealSeconds(item["首次封板"])
+    m.sealSecondsComputed = true
+  }
+  return m.sealSeconds
+}
+
 export function getAvgTurnover(item: StockRow): number {
   return getRowMetrics(item).avgTurnover
+}
+
+export function getAvgTurnoverNullable(item: StockRow): number | null {
+  return getRowMetrics(item).avgTurnoverNullable
 }
 
 export function getAvgPct(item: StockRow): number {
@@ -349,12 +412,12 @@ export function getTodayPct(item: StockRow): number | null {
 
 /** 获取标的截至最新交易日的连续逐日涨幅序列（旧 -> 新）。 */
 export function getRecentDailyPcts(item: StockRow): number[] {
-  return getRowMetrics(item).dailyPcts
+  return getRowDailyPcts(getRowMetrics(item), item)
 }
 
-/** 获取标的最近 3–5 日整体持续上涨趋势识别结果（WeakMap 缓存）。 */
+/** 获取标的最近 3–5 日整体持续上涨趋势识别结果（WeakMap 惰性缓存）。 */
 export function getRecentUptrend(item: StockRow): RecentUptrend | null {
-  return getRowMetrics(item).uptrend
+  return getRowUptrend(getRowMetrics(item), item)
 }
 
 /** 按趋势窗口天数（5日 > 4日 > 3日）分组，避免回调股在卡片视图中被埋在 0 天组。 */
@@ -362,7 +425,7 @@ export function groupByUptrendDays(list: StockRow[]): { day: number; items: Stoc
   const grouped = new Map<number, StockRow[]>()
   for (let i = 0; i < list.length; i += 1) {
     const item = list[i]
-    const day = getRowMetrics(item).uptrend?.days ?? 0
+    const day = getRowUptrend(getRowMetrics(item), item)?.days ?? 0
     let bucket = grouped.get(day)
     if (!bucket) {
       bucket = []
@@ -448,7 +511,7 @@ export function isNearDayHigh(item: StockRow, ratio = NEAR_DAY_HIGH_RATIO): bool
 function shouldHighlightMetrics(m: RowMetrics, rule: HighlightRule): boolean {
   if (m.retail === null || m.retail >= rule.retailMax) return false
   if (m.todayTurnover === null || m.todayTurnover >= rule.todayTurnoverMax) return false
-  if (m.avgPct <= rule.avgPctMin) return false
+  if (m.avgPctNullable === null || m.avgPctNullable <= rule.avgPctMin) return false
   return true
 }
 
@@ -688,21 +751,25 @@ function compareBySort(a: StockRow, b: StockRow, sort: SortKey, dir: SortDir): n
         ? getRowMetrics(a).days - getRowMetrics(b).days
         : getRowMetrics(b).days - getRowMetrics(a).days
     case "strategyScore": {
-      const pa = parseMetricNumber(a["筹码获利盘"])
-      const pb = parseMetricNumber(b["筹码获利盘"])
-      const cmp = compareNullable(pa, pb, dir)
+      const ma = getRowMetrics(a)
+      const mb = getRowMetrics(b)
+      const cmp = compareNullable(getRowProfitRatio(ma, a), getRowProfitRatio(mb, b), dir)
       if (cmp !== 0) return cmp
-      const ca = parseMetricNumber(a["筹码集中度"])
-      const cb = parseMetricNumber(b["筹码集中度"])
+      const ca = getRowConc70(ma, a)
+      const cb = getRowConc70(mb, b)
       if (ca != null && cb != null && ca !== cb) return ca - cb
-      return compareNullable(getRowMetrics(a).pctTotal, getRowMetrics(b).pctTotal, dir)
+      return compareNullable(ma.pctTotal, mb.pctTotal, dir)
     }
     case "profitRatio":
-      return compareNullable(parseMetricNumber(a["筹码获利盘"]), parseMetricNumber(b["筹码获利盘"]), dir)
+      return compareNullable(
+        getRowProfitRatio(getRowMetrics(a), a),
+        getRowProfitRatio(getRowMetrics(b), b),
+        dir,
+      )
     case "firstSeal": {
       // 封板越早越强：默认 desc 时早封排前，切到 asc 时晚封排前；缺失值始终垫底
-      const sa = parseSealSeconds(a["首次封板"])
-      const sb = parseSealSeconds(b["首次封板"])
+      const sa = getRowSealSeconds(getRowMetrics(a), a)
+      const sb = getRowSealSeconds(getRowMetrics(b), b)
       return compareNullable(sa, sb, dir === "desc" ? "asc" : "desc")
     }
     case "openGainPct":
@@ -710,9 +777,11 @@ function compareBySort(a: StockRow, b: StockRow, sort: SortKey, dir: SortDir): n
     case "trendPct": {
       const ma = getRowMetrics(a)
       const mb = getRowMetrics(b)
-      const cmp = compareNullable(ma.uptrend?.totalPct ?? null, mb.uptrend?.totalPct ?? null, dir)
+      const ua = getRowUptrend(ma, a)
+      const ub = getRowUptrend(mb, b)
+      const cmp = compareNullable(ua?.totalPct ?? null, ub?.totalPct ?? null, dir)
       if (cmp !== 0) return cmp
-      const scoreCmp = compareNullable(ma.uptrend?.score ?? null, mb.uptrend?.score ?? null, dir)
+      const scoreCmp = compareNullable(ua?.score ?? null, ub?.score ?? null, dir)
       if (scoreCmp !== 0) return scoreCmp
       return compareNullable(ma.pctTotal, mb.pctTotal, dir)
     }
@@ -723,13 +792,9 @@ function compareBySort(a: StockRow, b: StockRow, sort: SortKey, dir: SortDir): n
     case "bodyPct":
       return compareNullable(getBodyPct(a), getBodyPct(b), dir)
     case "avgPct":
-      return dir === "asc"
-        ? getRowMetrics(a).avgPct - getRowMetrics(b).avgPct
-        : getRowMetrics(b).avgPct - getRowMetrics(a).avgPct
+      return compareNullable(getRowMetrics(a).avgPctNullable, getRowMetrics(b).avgPctNullable, dir)
     case "avgTurnover":
-      return dir === "asc"
-        ? getRowMetrics(a).avgTurnover - getRowMetrics(b).avgTurnover
-        : getRowMetrics(b).avgTurnover - getRowMetrics(a).avgTurnover
+      return compareNullable(getRowMetrics(a).avgTurnoverNullable, getRowMetrics(b).avgTurnoverNullable, dir)
     case "todayTurnover":
       return compareNullable(getRowMetrics(a).todayTurnover, getRowMetrics(b).todayTurnover, dir)
     case "volumeRatio":
@@ -839,7 +904,7 @@ function compileCommonFilter(filters: FilterCriteria): CompiledCommonFilter {
   }
 }
 
-function matchesCommon(m: RowMetrics, c: CompiledCommonFilter, rule: HighlightRule): boolean {
+function matchesCommon(item: StockRow, m: RowMetrics, c: CompiledCommonFilter, rule: HighlightRule): boolean {
   if (m.days < c.minDays) return false
   if (c.excludeSt && m.isSt) return false
   if (c.keyword && !m.nameUpper.includes(c.keyword) && !m.codeUpper.includes(c.keyword)) return false
@@ -853,12 +918,13 @@ function matchesCommon(m: RowMetrics, c: CompiledCommonFilter, rule: HighlightRu
     if (c.todayPctMin !== null && m.todayPct < c.todayPctMin) return false
     if (c.todayPctMax !== null && m.todayPct > c.todayPctMax) return false
   }
-  if (c.hasDailyPct && !matchesConsecutiveDailyPct(m.dailyPcts, c.dailyPctDays, c.dailyPctMin, c.dailyPctMax)) {
+  if (c.hasDailyPct && !matchesConsecutiveDailyPct(getRowDailyPcts(m, item), c.dailyPctDays, c.dailyPctMin, c.dailyPctMax)) {
     return false
   }
   if (c.recentUptrend) {
-    if (!m.uptrend) return false
-    if (c.uptrendWithPullback && !m.uptrend.hasPullback) return false
+    const uptrend = getRowUptrend(m, item)
+    if (!uptrend) return false
+    if (c.uptrendWithPullback && !uptrend.hasPullback) return false
   }
   if (c.hasVolumeRatio) {
     if (m.volumeRatio === null) return false
@@ -900,12 +966,14 @@ function matchesCommon(m: RowMetrics, c: CompiledCommonFilter, rule: HighlightRu
     if (c.retailMax !== null && m.retail > c.retailMax) return false
   }
   if (c.hasPctRange) {
-    if (c.pctMin !== null && m.avgPct < c.pctMin) return false
-    if (c.pctMax !== null && m.avgPct >= c.pctMax) return false
+    if (m.avgPctNullable === null) return false
+    if (c.pctMin !== null && m.avgPctNullable < c.pctMin) return false
+    if (c.pctMax !== null && m.avgPctNullable >= c.pctMax) return false
   }
   if (c.hasTurnoverRange) {
-    if (c.turnoverMin !== null && m.avgTurnover < c.turnoverMin) return false
-    if (c.turnoverMax !== null && m.avgTurnover >= c.turnoverMax) return false
+    if (m.avgTurnoverNullable === null) return false
+    if (c.turnoverMin !== null && m.avgTurnoverNullable < c.turnoverMin) return false
+    if (c.turnoverMax !== null && m.avgTurnoverNullable >= c.turnoverMax) return false
   }
   if (c.onlyHighlight && !shouldHighlightMetrics(m, rule)) return false
   return true
@@ -937,7 +1005,7 @@ export function filterAndCountFacets(
   for (let i = 0; i < data.length; i += 1) {
     const item = data[i]
     const m = getRowMetrics(item)
-    if (!matchesCommon(m, common, rule)) continue
+    if (!matchesCommon(item, m, common, rule)) continue
     const matchesDay = exactDay === null || m.days === exactDay
     const matchesIndustry = industry === "all" || m.industry === industry
     if (matchesDay && matchesIndustry) {
@@ -969,7 +1037,7 @@ export function filterRows(
     const m = getRowMetrics(item)
     if (exactDay !== null && m.days !== exactDay) continue
     if (industry !== "all" && m.industry !== industry) continue
-    if (!matchesCommon(m, common, rule)) continue
+    if (!matchesCommon(item, m, common, rule)) continue
     out.push(item)
   }
   return out

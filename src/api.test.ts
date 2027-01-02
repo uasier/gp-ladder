@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { analyzeStockStream, detectTauri, parseApiError } from "./api"
+import { analyzeStockStream, clearWebSnapshotCache, detectTauri, getSnapshot, parseApiError } from "./api"
 
 afterEach(() => {
+  clearWebSnapshotCache()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -125,5 +126,40 @@ describe("analyzeStockStream (Web SSE)", () => {
     expect(deltas).toEqual(["  缩进保留"])
     expect(res.score).toBe(80)
     expect(cancelSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("getSnapshot Web ETag/304 cache", () => {
+  it("sends If-None-Match and reuses exact cached Snapshot reference on 304", async () => {
+    vi.stubGlobal("window", {})
+    const body = JSON.stringify({
+      rows: [{ 股票代码: "000001", 股票简称: "平安银行" }],
+      updatedAt: "2026-12-31 15:05:00",
+      count: 1,
+      maxDays: 2,
+      quoteAt: "2026-12-31 15:00:00",
+      industries: ["银行"],
+    })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(body, {
+          status: 200,
+          headers: { "content-type": "application/json", etag: 'W/"snap-1"' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 304,
+          headers: { etag: 'W/"snap-1"' },
+        }),
+      )
+    vi.stubGlobal("fetch", fetchMock)
+
+    const first = await getSnapshot("lxsz")
+    const second = await getSnapshot("lxsz")
+    expect(second).toBe(first)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[1][1]?.headers).toEqual({ "If-None-Match": 'W/"snap-1"' })
   })
 })

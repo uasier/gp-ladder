@@ -3,6 +3,7 @@
   background: var(--surface-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-card);
   padding: 8px 10px;
   display: flex;
   flex-direction: column;
@@ -94,11 +95,10 @@ html[data-theme="light"] .kline-card-box {
 
 .kline-readout {
   display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  min-height: 40px;
-  gap: 4px 10px;
-  font-size: 11px;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 42px;
+  font-size: 10.5px;
   font-family: var(--font-mono);
   color: var(--text-sub);
   background: var(--surface-input);
@@ -107,8 +107,56 @@ html[data-theme="light"] .kline-card-box {
   padding: 4px 7px;
 }
 
+.kline-readout-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 15px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
 .kline-readout strong {
   color: var(--text);
+  flex-shrink: 0;
+}
+
+.kline-pin-clear {
+  margin-left: auto;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 3px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-light);
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.kline-pin-clear:hover {
+  border-color: var(--accent);
+}
+
+.kline-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-height: 204px;
+}
+
+.kline-skeleton-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kline-skeleton-text {
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
 }
 
 .kline-svg-wrap {
@@ -116,6 +164,23 @@ html[data-theme="light"] .kline-card-box {
   width: 100%;
   user-select: none;
   touch-action: pan-y;
+}
+
+.kline-pinch-toast {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--accent);
+  color: var(--accent-light, var(--accent));
+  font-size: 12px;
+  font-weight: 700;
+  pointer-events: none;
+  box-shadow: var(--shadow-sm);
+  z-index: 2;
 }
 
 .kline-svg {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, type RefObject } from "react"
 
 const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
 
 /** 模块级嵌套弹窗焦点栈：仅栈顶弹窗拦截 Tab，且后台弹窗卸载时绝不抢夺顶层弹窗焦点。 */
 const activeTrapStack: Array<{ token: symbol; panelRef: RefObject<HTMLElement | null> }> = []
@@ -11,9 +11,13 @@ function isTopTrap(token: symbol): boolean {
 }
 
 function visibleFocusables(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (el) => el.offsetParent !== null && !el.hasAttribute("disabled"),
-  )
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
+    if (el.hasAttribute("disabled")) return false
+    if (el.offsetParent !== null) return true
+    if (typeof window === "undefined") return false
+    const style = window.getComputedStyle(el)
+    return style.position === "fixed" && style.display !== "none" && style.visibility !== "hidden"
+  })
 }
 
 /**

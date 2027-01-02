@@ -1,7 +1,7 @@
 {
   "name": "连涨天梯",
   "short_name": "连涨天梯",
-  "description": "开源 A 股连涨榜、涨停天梯与昨日涨停工作台。",
+  "description": "开源 A 股全市场连涨、涨停梯队、7 大量化策略与 CYQ 筹码工作台。",
   "lang": "zh-CN",
   "start_url": ".",
   "display": "standalone",

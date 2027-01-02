@@ -150,6 +150,24 @@ export function sizeLabel(bytes) {
   return bytes > 0 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : "";
 }
 
+export function shortSha256(digest) {
+  if (typeof digest !== "string" || !digest.startsWith("sha256:")) return "";
+  const hex = digest.slice(7);
+  return hex.length === 64 ? `${hex.slice(0, 8)}…${hex.slice(-6)}` : "";
+}
+
+const shanghaiDateFormatter = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  timeZone: "Asia/Shanghai",
+});
+
+export function formatShanghaiDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : shanghaiDateFormatter.format(date);
+}
+
 export function escapeHtml(value) {
   return String(value).replace(
     /[&<>"']/g,
@@ -192,7 +210,8 @@ export function renderNotes(text) {
       html += `${escapeHtml(line)}\n`;
       continue;
     }
-    const bullet = /^\s*[-*]\s+/.test(line);
+    const bulletMatch = line.match(/^(\s*)[-*]\s+/);
+    const bullet = Boolean(bulletMatch);
     if (inList && !bullet) {
       html += "</ul>";
       inList = false;
@@ -203,8 +222,10 @@ export function renderNotes(text) {
     }
     const heading = /^\s*#{1,6}\s+/.test(line);
     const content = formatInlineNote(line.replace(/^\s*(?:#{1,6}\s+|[-*]\s+)/, ""));
-    if (bullet) html += `<li>${content}</li>`;
-    else if (heading) html += `<h4>${content}</h4>`;
+    if (bullet) {
+      const indent = bulletMatch[1].replace(/\t/g, "  ").length;
+      html += indent >= 2 ? `<li class="sub-item">${content}</li>` : `<li>${content}</li>`;
+    } else if (heading) html += `<h4>${content}</h4>`;
     else if (line.trim()) html += `<p>${content}</p>`;
   }
   return html + (inList ? "</ul>" : "") + (inCode ? "</code></pre>" : "");

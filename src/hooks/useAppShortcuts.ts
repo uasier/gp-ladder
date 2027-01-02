@@ -39,6 +39,7 @@ export type ShortcutState = {
   onRefresh: () => void
   onToggleTheme: () => void
   onOpenSettings: () => void
+  onWatchSelected?: () => void
 }
 
 export function useAppShortcuts(state: ShortcutState) {
@@ -126,18 +127,17 @@ export function useAppShortcuts(state: ShortcutState) {
           } else {
             s.onSelectCode(nextCode)
           }
-          window.requestAnimationFrame(() => {
-            window.requestAnimationFrame(() => {
-              document
-                .querySelector<HTMLElement>(`[data-stock-code="${nextCode}"]`)
-                ?.scrollIntoView({ block: "nearest" })
-            })
-          })
         }
         return
       }
 
-      // 除方向键切股外，若底部浮层式详情抽屉处于打开状态则屏蔽全局单键，避免误触 R/T/S/1/2
+      if ((e.key === "w" || e.key === "W") && s.page !== "watch" && s.selectedCode && s.onWatchSelected) {
+        e.preventDefault()
+        s.onWatchSelected()
+        return
+      }
+
+      // 除方向键切股与 W 加自选外，若底部浮层式详情抽屉处于打开状态则屏蔽全局单键，避免误触 R/T/S/1/2
       const hasAnyModal =
         typeof document !== "undefined" && Boolean(document.querySelector('[aria-modal="true"]'))
       if (hasAnyModal) return

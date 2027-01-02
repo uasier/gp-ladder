@@ -460,6 +460,50 @@ button {
   height: 100%;
   object-fit: cover;
   object-position: top;
+  cursor: zoom-in;
+}
+.lightbox-dialog {
+  padding: 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+  max-width: min(94vw, 1360px);
+  max-height: 92dvh;
+  box-shadow: 0 28px 90px #000a;
+}
+.lightbox-dialog::backdrop {
+  background: rgba(6, 8, 12, 0.78);
+  backdrop-filter: blur(4px);
+}
+.lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.lightbox-close {
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--text);
+  border-radius: 7px;
+  padding: 5px 11px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.lightbox-close:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.lightbox-dialog img {
+  width: auto;
+  max-width: 100%;
+  max-height: calc(90dvh - 68px);
+  margin-inline: auto;
+  border-radius: 8px;
 }
 .showcase-panel.is-on {
   animation: frame-enter 0.22s ease-out;
@@ -1019,6 +1063,11 @@ summary::-webkit-details-marker {
 .history-notes li {
   padding: 2px 0;
 }
+.history-notes li.sub-item {
+  margin-left: 18px;
+  list-style-type: circle;
+  color: var(--subtle);
+}
 .history-notes code {
   font-size: 0.9em;
   padding: 1px 4px;
@@ -1141,6 +1190,36 @@ summary::-webkit-details-marker {
   color: #c4d1bd;
   margin: 16px 0;
   line-height: 1.9;
+}
+.code-copy-wrap {
+  position: relative;
+  margin: 16px 0;
+}
+.faq .code-copy-wrap pre {
+  margin: 0;
+  padding-top: 42px;
+}
+.copy-cmd-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 4px 10px;
+  min-height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 550;
+}
+.copy-cmd-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.copy-cmd-btn.is-copied {
+  border-color: #c4f28b55;
+  color: var(--accent);
+  background: #c4f28b12;
 }
 .closing {
   position: relative;
@@ -1271,10 +1350,11 @@ summary::-webkit-details-marker {
     gap: 15px;
   }
   .nav-links {
-    gap: 17px;
+    gap: 14px;
   }
   .nav-links .github-link {
-    display: none;
+    border-left: 0;
+    padding-left: 0;
   }
   .nav-download {
     display: none;
@@ -1799,6 +1879,14 @@ summary::-webkit-details-marker {
     font-size: 11px;
     padding: 12px;
   }
+  .faq .code-copy-wrap pre {
+    margin: 0;
+    padding-top: 46px;
+  }
+  .copy-cmd-btn {
+    min-height: 32px;
+    padding: 5px 10px;
+  }
   .closing {
     padding: 48px 0 56px;
   }
@@ -2002,6 +2090,14 @@ summary::-webkit-details-marker {
   .download-button[aria-disabled="true"],
   .download-card.preferred .download-button[aria-disabled="true"] {
     background: #f2f4f3;
+  }
+  .copy-cmd-btn {
+    background: #ffffff;
+    color: #111815;
+  }
+  .copy-cmd-btn.is-copied {
+    border-color: #2c6a1d55;
+    background: #2c6a1d12;
   }
   .digest-btn {
     background: #f5f7f6;

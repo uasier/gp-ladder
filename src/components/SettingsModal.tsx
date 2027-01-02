@@ -121,6 +121,7 @@ export function SettingsModal({
 
   const panelRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const baseUrlRef = useRef<HTMLInputElement>(null)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
   const confirmContinueBtnRef = useRef<HTMLButtonElement>(null)
   const isMobile = useIsMobile()
@@ -297,7 +298,7 @@ export function SettingsModal({
   }
 
   const deepseekReady = isDeepseekConfigured(settings)
-  const parsedMaxPages = Math.max(0, Math.floor(Number(maxPagesText.trim()) || 0))
+  const parsedMaxPages = Math.min(1000, Math.max(0, Math.floor(Number(maxPagesText.trim()) || 0)))
   const tabOrder: Tab[] = ["crawl", "deepseek", "about"]
   const sceneOrder: PromptEditorScene[] = [...(Object.keys(SCENE_CONFIGS) as PromptScene[]), "pick"]
 
@@ -425,6 +426,7 @@ export function SettingsModal({
   return (
     <div
       className="modal-backdrop"
+      style={sheetSwipe.maskStyle}
       onMouseDown={(e) => {
         backdropDownRef.current = e.target === e.currentTarget
       }}
@@ -444,7 +446,7 @@ export function SettingsModal({
         aria-labelledby="settings-modal-title"
         tabIndex={-1}
       >
-        <div className="sheet-grab-bar" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
+        <div className="sheet-grab-bar is-flush" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
         <header {...sheetSwipe.handleTouchProps}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <h2 id="settings-modal-title">系统偏好与算法配置</h2>
@@ -462,12 +464,13 @@ export function SettingsModal({
           <button
             ref={closeBtnRef}
             type="button"
-            className="btn"
+            className="modal-close"
             onClick={requestClose}
             disabled={saving || backupBusy}
             aria-label="关闭设置 (Esc)"
+            title="关闭设置 (Esc)"
           >
-            关闭
+            ✕
           </button>
         </header>
 
@@ -565,6 +568,7 @@ export function SettingsModal({
               <input
                 type="number"
                 min={0}
+                max={1000}
                 inputMode="numeric"
                 value={maxPagesText}
                 onChange={(e) => setMaxPagesText(e.target.value.replace(/[^\d]/g, ""))}
@@ -742,6 +746,7 @@ export function SettingsModal({
                     value={apiKey}
                     onChange={(e) => {
                       setApiKey(e.target.value)
+                      setTestResult(null)
                       if (e.target.value) setClearSavedKey(false)
                     }}
                     placeholder={
@@ -763,7 +768,10 @@ export function SettingsModal({
                     <button
                       type="button"
                       className="btn"
-                      onClick={() => setClearSavedKey(true)}
+                      onClick={() => {
+                        setClearSavedKey(true)
+                        setTestResult(null)
+                      }}
                       title="清除已保存的 API Key（保存配置后生效）"
                     >
                       清除
@@ -772,7 +780,10 @@ export function SettingsModal({
                     <button
                       type="button"
                       className="btn"
-                      onClick={() => setClearSavedKey(false)}
+                      onClick={() => {
+                        setClearSavedKey(false)
+                        setTestResult(null)
+                      }}
                       title="保留原已保存的 API Key"
                     >
                       撤销清除
@@ -793,6 +804,7 @@ export function SettingsModal({
               {testResult ? (
                 <div
                   className={`connection-test-banner ${testResult.ok ? "is-success" : "is-error"}`}
+                  role={testResult.ok ? "status" : "alert"}
                   style={{
                     padding: "8px 12px",
                     borderRadius: 8,
@@ -815,8 +827,13 @@ export function SettingsModal({
                 <label className="field" style={{ margin: 0 }}>
                   <span>API 接口地址 (Base URL)</span>
                   <input
+                    ref={baseUrlRef}
                     value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
+                    onChange={(e) => {
+                      setBaseUrl(e.target.value)
+                      setTestResult(null)
+                      setSaveError(null)
+                    }}
                     placeholder="https://api.deepseek.com"
                   />
                 </label>
@@ -824,7 +841,10 @@ export function SettingsModal({
                   <span>模型标识 (Model)</span>
                   <input
                     value={model}
-                    onChange={(e) => setModel(e.target.value)}
+                    onChange={(e) => {
+                      setModel(e.target.value)
+                      setTestResult(null)
+                    }}
                     placeholder="deepseek-chat"
                   />
                 </label>
@@ -841,6 +861,7 @@ export function SettingsModal({
                     setModel("deepseek-chat")
                     setBaseUrl("https://api.deepseek.com")
                     setClearSavedKey(false)
+                    setTestResult(null)
                   }}
                   title="DeepSeek V3 通用高速对话模型"
                 >
@@ -854,6 +875,7 @@ export function SettingsModal({
                     setModel("deepseek-reasoner")
                     setBaseUrl("https://api.deepseek.com")
                     setClearSavedKey(false)
+                    setTestResult(null)
                   }}
                   title="DeepSeek R1 深度思考推理模型"
                 >
@@ -866,6 +888,7 @@ export function SettingsModal({
                   onClick={() => {
                     setBaseUrl("http://127.0.0.1:11434/v1")
                     setModel("qwen2.5:14b")
+                    setTestResult(null)
                     if (hasSavedKey && !apiKey.trim()) setClearSavedKey(true)
                   }}
                   title="本机 Ollama OpenAI 兼容接口（桌面端可免 Key）"
@@ -1011,13 +1034,15 @@ export function SettingsModal({
                   <button
                     type="button"
                     className={activeKind === "analysis" ? "on" : ""}
+                    aria-pressed={activeKind === "analysis"}
                     onClick={() => setActiveKind("analysis")}
                   >
-                    📝 短线盘面分析提示词
+                    短线盘面分析提示词
                   </button>
                   <button
                     type="button"
                     className={activeKind === "score" ? "on" : ""}
+                    aria-pressed={activeKind === "score"}
                     onClick={() => setActiveKind("score")}
                   >
                     0–100 评分模型提示词
@@ -1211,7 +1236,7 @@ export function SettingsModal({
                   </button>
                 </div>
               ) : history.length > 0 ? (
-                <div className="about-history-list" style={{ maxHeight: 180, overflowY: "auto" }}>
+                <div className="about-history-list">
                   {history.map((rel, idx) => (
                     <details
                       key={rel.version}
@@ -1248,7 +1273,7 @@ export function SettingsModal({
           </div>
         )}
 
-        <footer style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 14, gap: 10 }}>
+        <footer>
           <span
             className={saveError ? "up" : "muted"}
             style={{ fontSize: 11.5 }}
@@ -1276,6 +1301,10 @@ export function SettingsModal({
                   if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
                     setTab("deepseek")
                     setSaveError("API 接口地址需以 http:// 或 https:// 开头")
+                    window.requestAnimationFrame(() => {
+                      baseUrlRef.current?.scrollIntoView?.({ block: "center", behavior: "smooth" })
+                      baseUrlRef.current?.focus()
+                    })
                     return
                   }
                   setSaveError(null)

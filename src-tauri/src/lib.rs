@@ -72,11 +72,13 @@ async fn get_snapshot(
     state: tauri::State<'_, Arc<RefreshState>>,
     settings: tauri::State<'_, Arc<SettingsState>>,
     board: Option<String>,
-) -> Result<Arc<types::Snapshot>, String> {
+) -> Result<tauri::ipc::Response, String> {
     let cfg = settings.get()?;
     let refresh = Arc::clone(&state);
     let kind = board::BoardKind::parse(board.as_deref());
-    block_in(move || Ok(refresh::load_ladder(refresh.as_ref(), &cfg, kind))).await
+    // 复用预序列化 JSON 缓存并以 InvokeResponseBody::Json(String) 返回，免去每次切榜重复序列化 5400 行 BTreeMap。
+    let json = block_in(move || Ok(refresh::load_ladder_json(refresh.as_ref(), &cfg, kind))).await?;
+    Ok(tauri::ipc::Response::new(json.to_owned_string()))
 }
 
 #[cfg(feature = "desktop")]
@@ -335,10 +337,19 @@ async fn save_watch_export(
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| "缺少导出路径".to_string())?;
     let path = crate::export::percent_decode_utf8(encoded_path)?;
-    let tauri::ipc::InvokeBody::Raw(raw_bytes) = request.body() else {
-        return Err("导出内容无效".into());
+    // 桌面端通过二进制 IPC 传 Raw；Android WebView 的 postMessage IPC 会把 Uint8Array 编码为 JSON 数字数组。
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw_bytes) => {
+            if raw_bytes.len() > crate::export::MAX_XLSX_EXPORT_BYTES {
+                return Err("不是有效的 Excel 文件".into());
+            }
+            raw_bytes.clone()
+        }
+        tauri::ipc::InvokeBody::Json(serde_json::Value::Array(arr)) => {
+            crate::export::decode_json_bytes(arr, crate::export::MAX_XLSX_EXPORT_BYTES)?
+        }
+        _ => return Err("导出内容无效".into()),
     };
-    let bytes = raw_bytes.clone();
     let dir = export_dir_path(&app)?;
     block_in(move || {
         std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建导出目录: {e}"))?;
@@ -560,6 +571,21 @@ fn cancel_pick(
 }
 
 #[cfg(feature = "desktop")]
+struct DesktopCancelOnDrop {
+    flag: Arc<std::sync::atomic::AtomicBool>,
+    armed: bool,
+}
+
+#[cfg(feature = "desktop")]
+impl Drop for DesktopCancelOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            self.flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(feature = "desktop")]
 #[tauri::command]
 async fn analyze_stock_stream(
     app: tauri::AppHandle,
@@ -569,12 +595,16 @@ async fn analyze_stock_stream(
     request_id: u64,
     request: deepseek::AnalyzeRequest,
 ) -> Result<deepseek::AnalyzeResult, String> {
-    let _permit = ai_slots
+    let permit = ai_slots
         .try_acquire()
         .ok_or_else(|| "已有 AI 分析任务正在进行，请稍候".to_string())?;
     let cfg = settings.get()?;
     let cancel_store = Arc::clone(&cancels);
     let cancel_flag = cancel_store.0.register(request_id)?;
+    let mut drop_cancel = DesktopCancelOnDrop {
+        flag: Arc::clone(&cancel_flag),
+        armed: true,
+    };
     struct CancelCleanup {
         store: Arc<DesktopAnalyzeCancels>,
         id: u64,
@@ -585,12 +615,15 @@ async fn analyze_stock_stream(
             self.store.0.remove_if_same(self.id, &self.flag);
         }
     }
-    let _cleanup = CancelCleanup {
+    let cleanup = CancelCleanup {
         store: cancel_store,
         id: request_id,
         flag: Arc::clone(&cancel_flag),
     };
-    block_in(move || {
+    let result = block_in(move || {
+        // permit 与注册表清理均绑定至阻塞工作线程生命周期，WebView 刷新或 Future 取消不会提前释放并发槽位。
+        let _permit = permit;
+        let _cleanup = cleanup;
         crate::deepseek::analyze_stock_stream(&cfg, request, &cancel_flag, |chunk| {
             let _ = app.emit(
                 "analyze-stream",
@@ -601,7 +634,9 @@ async fn analyze_stock_stream(
             );
         })
     })
-    .await
+    .await;
+    drop_cancel.armed = false;
+    result
 }
 
 #[cfg(feature = "desktop")]
@@ -613,7 +648,7 @@ async fn pick_stocks(
     request_id: Option<u64>,
     request: stock_pick::StockPickRequest,
 ) -> Result<stock_pick::StockPickResult, String> {
-    let _permit = ai_slots
+    let permit = ai_slots
         .try_acquire()
         .ok_or_else(|| "已有 AI 选股或分析任务正在进行，请稍候".to_string())?;
     let cfg = settings.get()?;
@@ -628,6 +663,10 @@ async fn pick_stocks(
         .as_ref()
         .map(|(_, _, flag)| Arc::clone(flag))
         .unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let mut drop_cancel = DesktopCancelOnDrop {
+        flag: Arc::clone(&cancel_flag),
+        armed: true,
+    };
     struct PickCancelCleanup {
         registered: Option<(Arc<DesktopPickCancels>, u64, Arc<std::sync::atomic::AtomicBool>)>,
     }
@@ -638,8 +677,15 @@ async fn pick_stocks(
             }
         }
     }
-    let _cleanup = PickCancelCleanup { registered };
-    block_in(move || stock_pick::pick_stocks_cancelable(&cfg, request, &cancel_flag)).await
+    let cleanup = PickCancelCleanup { registered };
+    let result = block_in(move || {
+        let _permit = permit;
+        let _cleanup = cleanup;
+        stock_pick::pick_stocks_cancelable(&cfg, request, &cancel_flag)
+    })
+    .await;
+    drop_cancel.armed = false;
+    result
 }
 
 #[cfg(feature = "desktop")]

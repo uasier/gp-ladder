@@ -4,10 +4,10 @@ import type { WatchAlertStatus, WatchEntry, WatchQuote } from "./watchlist"
 export function watchAlertStatus(entry: WatchEntry, quote?: WatchQuote | null): WatchAlertStatus {
   const price = quote?.price
   if (price == null || !Number.isFinite(price) || price <= 0) return null
-  if (entry.targetPrice != null && Number.isFinite(entry.targetPrice) && price >= entry.targetPrice) {
+  if (entry.targetPrice != null && Number.isFinite(entry.targetPrice) && entry.targetPrice > 0 && price >= entry.targetPrice) {
     return "hit-target"
   }
-  if (entry.stopPrice != null && Number.isFinite(entry.stopPrice) && price <= entry.stopPrice) {
+  if (entry.stopPrice != null && Number.isFinite(entry.stopPrice) && entry.stopPrice > 0 && price <= entry.stopPrice) {
     return "hit-stop"
   }
   return null
@@ -54,14 +54,32 @@ function percentText(value: number | null | undefined): string {
 }
 
 function bodyPct(quote?: WatchQuote | null): number | null {
-  if (quote?.price == null || quote.open == null) return null
-  const denom = quote.prevClose && quote.prevClose !== 0 ? quote.prevClose : quote.open
-  if (!denom) return null
+  if (
+    quote?.price == null ||
+    quote.open == null ||
+    !Number.isFinite(quote.price) ||
+    !Number.isFinite(quote.open)
+  ) {
+    return null
+  }
+  const denom =
+    quote.prevClose != null && Number.isFinite(quote.prevClose) && quote.prevClose > 0
+      ? quote.prevClose
+      : quote.open
+  if (!Number.isFinite(denom) || denom <= 0) return null
   return ((quote.price - quote.open) / denom) * 100
 }
 
 function openPct(quote?: WatchQuote | null): number | null {
-  if (quote?.open == null || quote.prevClose == null || quote.prevClose === 0) return null
+  if (
+    quote?.open == null ||
+    quote.prevClose == null ||
+    !Number.isFinite(quote.open) ||
+    !Number.isFinite(quote.prevClose) ||
+    quote.prevClose <= 0
+  ) {
+    return null
+  }
   return ((quote.open - quote.prevClose) / quote.prevClose) * 100
 }
 

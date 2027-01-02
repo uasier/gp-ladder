@@ -106,6 +106,10 @@ export const StrategyBar = memo(function StrategyBar({
     const onWheel = (e: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth) return
       if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        // 滚动到两端边界时不再拦截垂直滚轮，避免困住页面主滚动
+        const atStart = e.deltaY < 0 && el.scrollLeft <= 0
+        const atEnd = e.deltaY > 0 && el.scrollLeft + el.clientWidth >= el.scrollWidth - 1
+        if (atStart || atEnd) return
         e.preventDefault()
         el.scrollLeft += e.deltaY
       }
@@ -121,7 +125,9 @@ export const StrategyBar = memo(function StrategyBar({
   return (
     <section className="strategy-bar" aria-label="策略板块切换与规则">
       {/* 单行横滑策略条：移动端触控横滑，桌面端支持滚轮横滑与左右箭头提示，防止右侧策略被静默裁切 */}
-      <div className="strategy-rail-wrap">
+      <div
+        className={`strategy-rail-wrap${canScrollLeft ? " can-left" : ""}${canScrollRight ? " can-right" : ""}`}
+      >
         {canScrollLeft ? (
           <button
             type="button"
@@ -153,6 +159,7 @@ export const StrategyBar = memo(function StrategyBar({
                   const srcLoaded = (sourceTotals[strategy.source] ?? 0) > 0
                   const count = counts[strategy.id] ?? 0
                   const maskedByHistory = Boolean(historyDate && strategy.source !== active.source)
+                  const isZero = !on && !maskedByHistory && srcLoaded && count === 0
                   return (
                     <button
                       key={strategy.id}
@@ -164,7 +171,7 @@ export const StrategyBar = memo(function StrategyBar({
                       role="tab"
                       aria-selected={on}
                       tabIndex={on ? 0 : -1}
-                      className={`strategy-tab${on ? " on" : ""}`}
+                      className={`strategy-tab${on ? " on" : ""}${isZero ? " is-zero" : ""}`}
                       onClick={() => onSelect(strategy.id)}
                       onKeyDown={(e) => {
                         let nextIdx = -1
@@ -215,7 +222,11 @@ export const StrategyBar = memo(function StrategyBar({
             {loading ? "加载中…" : `${activeSourceCount} 只`}
             {!loading && active.source === "lxsz" && maxSampleDays > 0 ? ` · ${maxSampleDays}日库` : ""}
           </span>
-          <span className="strategy-summary-tagline">{active.tagline}</span>
+          {!rulesOpen ? (
+            <span className="strategy-summary-tagline" title={active.tagline}>
+              {active.tagline}
+            </span>
+          ) : null}
         </div>
 
         <div className="strategy-summary-right">

@@ -6,6 +6,16 @@
   <meta name="robots" content="noindex,nofollow" />
   <meta name="description" content="连涨天梯导出榜单：A 股连涨天梯、涨停连板与实时行情的本地静态快照。" />
   <title>连涨天梯榜单 - 股票连涨动能追踪</title>
+  <script>
+    (function () {
+      var saved = null;
+      try { saved = localStorage.getItem('gp_theme_pref'); } catch (e) {}
+      var theme = (saved === 'dark' || saved === 'light')
+        ? saved
+        : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+      document.documentElement.setAttribute('data-theme', theme);
+    })();
+  </script>
   <style>
     /* =========================================================
        1. 主题与全局设计变量 (支持暗黑 / 浅色无缝切换)
@@ -948,14 +958,40 @@
       background: var(--surface-card);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
-      overflow: hidden;
+      overflow-x: auto;
+      overflow-y: hidden;
+      -webkit-overflow-scrolling: touch;
       box-shadow: var(--shadow-sm);
     }
     table.list {
       width: 100%;
+      min-width: 820px;
       border-collapse: collapse;
-      table-layout: fixed;
+      table-layout: auto;
       font-size: 13px;
+    }
+    table.list tbody tr {
+      content-visibility: auto;
+      contain-intrinsic-size: auto 46px;
+    }
+    .load-more-wrap {
+      display: flex;
+      justify-content: center;
+      padding: 18px 0 6px;
+    }
+    .load-more-btn {
+      padding: 8px 18px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface-card);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .load-more-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
     }
     table.list th {
       text-align: left;
@@ -1245,13 +1281,9 @@
       <div class="nav-actions">
         <div class="refresh-panel">
           <div class="refresh-meta">
-            <span class="refresh-label">上次刷新</span>
+            <span class="refresh-label">快照时间</span>
             <time id="refreshedAt" data-refreshed-at="__UPDATED_AT__">__UPDATED_AT__</time>
           </div>
-          <button type="button" class="refresh-btn" id="refreshBtn" title="重新抓取同花顺榜单和东方财富实时行情">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 11a8.1 8.1 0 0 0-15.5-2M4 5v4h4"></path><path d="M4 13a8.1 8.1 0 0 0 15.5 2M20 19v-4h-4"></path></svg>
-            <span class="refresh-btn-label">刷新实时数据</span>
-          </button>
         </div>
         <button type="button" class="theme-toggle-btn" id="themeToggleBtn" title="切换深色/浅色主题" aria-label="切换深色/浅色主题">
           <!-- 太阳图标 (浅色模式显示) -->
@@ -1259,10 +1291,6 @@
         </button>
       </div>
     </header>
-    <div class="refresh-banner" id="refreshBanner" role="status" aria-live="polite">
-      <span class="refresh-banner-spinner" aria-hidden="true"></span>
-      <span id="refreshBannerText">正在刷新实时数据</span>
-    </div>
 
     <!-- 4 大核心指标看板 -->
     <section class="kpi-grid">
@@ -1577,52 +1605,6 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden) updateRelativeTimes(); });
     window.addEventListener('focus', updateRelativeTimes);
 
-    let refreshing = false;
-    let refreshBannerTimer = 0;
-    async function readJson(response) {
-      const payload = await response.json().catch(() => ({}));
-      if (response.status === 401) {
-        window.location.href = '/login';
-        throw new Error('需要登录');
-      }
-      return payload;
-    }
-    function setRefreshUi({ busy, text, tone }) {
-      const refreshBtn = document.getElementById('refreshBtn');
-      const emptyBtn = document.getElementById('emptyRefreshBtn');
-      const label = refreshBtn ? refreshBtn.querySelector('.refresh-btn-label') : null;
-      const banner = document.getElementById('refreshBanner');
-      const bannerText = document.getElementById('refreshBannerText');
-      if (refreshBtn) {
-        refreshBtn.disabled = !!busy;
-        refreshBtn.classList.toggle('is-loading', !!busy);
-      }
-      if (label) label.textContent = busy ? '正在刷新…' : '刷新实时数据';
-      if (emptyBtn) {
-        emptyBtn.disabled = !!busy;
-        emptyBtn.textContent = busy ? '正在刷新…' : '刷新实时数据';
-      }
-      if (!banner || !bannerText) return;
-      window.clearTimeout(refreshBannerTimer);
-      banner.classList.toggle('is-error', tone === 'error');
-      banner.classList.toggle('is-success', tone === 'success');
-      if (text) {
-        bannerText.textContent = text;
-        banner.classList.add('is-visible');
-      } else {
-        banner.classList.remove('is-visible');
-      }
-      if (tone === 'success') {
-        refreshBannerTimer = window.setTimeout(() => {
-          banner.classList.remove('is-visible', 'is-success');
-        }, 1800);
-      }
-    }
-    const refreshBtn = document.getElementById('refreshBtn');
-    if (refreshBtn) {
-      refreshBtn.hidden = true;
-    }
-
     // ==========================================
     // 基础数据与元素引用
     // ==========================================
@@ -1835,9 +1817,9 @@
       const pctMin = readOptionalNumber(avgPctMinInput);
       const turnoverMax = readOptionalNumber(todayTurnHLMaxInput);
       const retailMax = readOptionalNumber(retailHLMaxInput);
-      if (pctMin !== null) HIGHLIGHT_RULE.avgPctMin = pctMin;
-      if (turnoverMax !== null) HIGHLIGHT_RULE.todayTurnoverMax = turnoverMax;
-      if (retailMax !== null) HIGHLIGHT_RULE.retailMax = retailMax;
+      HIGHLIGHT_RULE.avgPctMin = pctMin !== null ? pctMin : DEFAULT_HIGHLIGHT_RULE.avgPctMin;
+      HIGHLIGHT_RULE.todayTurnoverMax = turnoverMax !== null ? turnoverMax : DEFAULT_HIGHLIGHT_RULE.todayTurnoverMax;
+      HIGHLIGHT_RULE.retailMax = retailMax !== null ? retailMax : DEFAULT_HIGHLIGHT_RULE.retailMax;
     }
 
     function syncChips() {
@@ -1883,7 +1865,10 @@
         volumeRatioMaxInput.value !== '' ||
         (priceRangeSelect && priceRangeSelect.value !== 'all') ||
         (priceMinInput && priceMinInput.value !== '') ||
-        (priceMaxInput && priceMaxInput.value !== '');
+        (priceMaxInput && priceMaxInput.value !== '') ||
+        HIGHLIGHT_RULE.retailMax !== DEFAULT_HIGHLIGHT_RULE.retailMax ||
+        HIGHLIGHT_RULE.todayTurnoverMax !== DEFAULT_HIGHLIGHT_RULE.todayTurnoverMax ||
+        HIGHLIGHT_RULE.avgPctMin !== DEFAULT_HIGHLIGHT_RULE.avgPctMin;
       if (resetFiltersBtn) {
         resetFiltersBtn.classList.toggle('show', hasFilter);
       }
@@ -1908,6 +1893,10 @@
       if (priceRangeSelect) priceRangeSelect.value = 'all';
       if (priceMinInput) priceMinInput.value = '';
       if (priceMaxInput) priceMaxInput.value = '';
+      HIGHLIGHT_RULE.retailMax = DEFAULT_HIGHLIGHT_RULE.retailMax;
+      HIGHLIGHT_RULE.todayTurnoverMax = DEFAULT_HIGHLIGHT_RULE.todayTurnoverMax;
+      HIGHLIGHT_RULE.avgPctMin = DEFAULT_HIGHLIGHT_RULE.avgPctMin;
+      syncHighlightInputsFromRule();
       excludeStCheckbox.checked = true;
       onlyHighlightCheckbox.checked = defaultOnlyHighlight;
       daysRange.value = '0';
@@ -2032,11 +2021,12 @@
     function getRetailPresetRange(v) { return RETAIL_RANGES[v] || EMPTY_RANGE; }
     function getPriceRange(v) { return PRICE_RANGES[v] || EMPTY_RANGE; }
 
-    const HIGHLIGHT_RULE = {
+    const DEFAULT_HIGHLIGHT_RULE = {
       retailMax: __HL_RETAIL_MAX__,
       todayTurnoverMax: __HL_TODAY_TURN_MAX__,
       avgPctMin: __HL_AVG_PCT_MIN__,
     };
+    const HIGHLIGHT_RULE = { ...DEFAULT_HIGHLIGHT_RULE };
 
     function getAvgTurnover(item) { return item._m ? item._m.avgTurn : null; }
     function getAvgPct(item) { return item._m ? item._m.avgPct : null; }
@@ -2249,16 +2239,46 @@
         top.map(name => `<button type="button" class="ind-chip${current === name ? ' on' : ''}" data-ind="${escHtml(name)}">${escHtml(name)} <span class="badge-count">${counts[name]}</span></button>`).join('');
     }
 
-    function render(list) {
+    const RENDER_BATCH = 120;
+    let currentFilteredList = [];
+    let renderLimit = RENDER_BATCH;
+    let loadMoreObserver = null;
+
+    function detachLoadMoreObserver() {
+      if (loadMoreObserver) {
+        loadMoreObserver.disconnect();
+        loadMoreObserver = null;
+      }
+    }
+
+    function bindLoadMoreControl(totalLen) {
+      detachLoadMoreObserver();
+      const btn = document.getElementById('loadMoreBtn');
+      if (!btn || renderLimit >= totalLen) return;
+      const loadNext = () => {
+        if (renderLimit >= currentFilteredList.length) return;
+        renderLimit = Math.min(currentFilteredList.length, renderLimit + RENDER_BATCH);
+        render(currentFilteredList, false);
+      };
+      btn.addEventListener('click', loadNext);
+      if (typeof IntersectionObserver === 'function') {
+        loadMoreObserver = new IntersectionObserver((entries) => {
+          if (entries.some((e) => e.isIntersecting)) loadNext();
+        }, { rootMargin: '240px 0px' });
+        loadMoreObserver.observe(btn);
+      }
+    }
+
+    function render(list, resetLimit = true) {
+      currentFilteredList = list;
+      if (resetLimit) renderLimit = RENDER_BATCH;
+      detachLoadMoreObserver();
       if (!data.length) {
         container.innerHTML = `
           <div class="empty">
             <div class="empty-icon">📡</div>
-            <p>暂无数据，请先刷新</p>
-            <button type="button" id="emptyRefreshBtn">刷新实时数据</button>
+            <p>该导出快照暂无股票数据，请在应用内刷新后重新导出</p>
           </div>`;
-        const emptyBtn = document.getElementById('emptyRefreshBtn');
-        if (emptyBtn) emptyBtn.addEventListener('click', startRefresh);
         return;
       }
       if (!list.length) {
@@ -2272,8 +2292,13 @@
         if (resetBtn) resetBtn.addEventListener('click', resetAllFilters);
         return;
       }
+      const visible = list.length > renderLimit ? list.slice(0, renderLimit) : list;
+      const remaining = list.length - visible.length;
+      const moreHtml = remaining > 0
+        ? `<div class="load-more-wrap"><button type="button" id="loadMoreBtn" class="load-more-btn">继续加载（剩余 ${remaining} 只）</button></div>`
+        : '';
       if (viewMode === 'list') {
-        const rows = list.map(item => {
+        const rows = visible.map(item => {
           const todayPct = getTodayPct(item);
           const pctValue = normalizeNumber(item['连续涨跌幅']);
           const active = selectedCode === item['股票代码'] ? ' class="active"' : '';
@@ -2316,10 +2341,11 @@
               </thead>
               <tbody>${rows}</tbody>
             </table>
-          </div>`;
+          </div>${moreHtml}`;
+        bindLoadMoreControl(list.length);
         return;
       }
-      const grouped = groupByDays(list);
+      const grouped = groupByDays(visible);
       const sortedDays = Object.keys(grouped).map(Number).sort((a,b) => b - a);
       container.innerHTML = sortedDays.map(day => `
         <section class="group">
@@ -2328,7 +2354,8 @@
             <div class="t">天连涨 · <b>${grouped[day].length}</b> 只</div>
           </div>
           <div class="cards">${grouped[day].map(cardHtml).join('')}</div>
-        </section>`).join('');
+        </section>`).join('') + moreHtml;
+      bindLoadMoreControl(list.length);
     }
 
     function openDrawer(code, sourceEl) {
@@ -2475,60 +2502,6 @@
       activeRowEl = selectedCode ? container.querySelector(`[data-code="${CSS.escape(selectedCode)}"]`) : null;
     }
 
-    function applySnapshot(payload) {
-      data = Array.isArray(payload.rows) ? payload.rows : [];
-      indexRows(data);
-      industries = Array.isArray(payload.industries) ? payload.industries : [];
-      const timeText = String(payload.updated_at ?? payload.updatedAt ?? '') || '尚未刷新';
-      const totalCount = Math.max(0, Math.trunc(Number(payload.count ?? data.length) || 0));
-      const maxDaysNum = Math.max(0, Math.trunc(Number(payload.max_days ?? payload.maxDays ?? 0) || 0));
-      const quoteAtText = String(payload.quote_at ?? payload.quoteAt ?? '') || '--';
-      const refreshedAt = document.getElementById('refreshedAt');
-      if (refreshedAt) {
-        refreshedAt.dataset.refreshedAt = timeText;
-        refreshedAt.classList.remove('just-updated');
-        window.requestAnimationFrame(() => refreshedAt.classList.add('just-updated'));
-      }
-      const kpiTotal = document.getElementById('kpiTotal');
-      if (kpiTotal) {
-        kpiTotal.textContent = '';
-        kpiTotal.append(document.createTextNode(`${totalCount} `));
-        const unit = document.createElement('small');
-        unit.textContent = '只';
-        kpiTotal.append(unit);
-      }
-      const kpiMaxDays = document.getElementById('kpiMaxDays');
-      if (kpiMaxDays) {
-        kpiMaxDays.textContent = '';
-        kpiMaxDays.append(document.createTextNode(`${maxDaysNum} `));
-        const unit = document.createElement('small');
-        unit.textContent = '天';
-        kpiMaxDays.append(unit);
-      }
-      const kpiQuoteAt = document.getElementById('kpiQuoteAt');
-      if (kpiQuoteAt) kpiQuoteAt.textContent = quoteAtText;
-      const kpiGeneratedAt = document.getElementById('kpiGeneratedAt');
-      if (kpiGeneratedAt) kpiGeneratedAt.dataset.refreshedAt = timeText;
-      updateRelativeTimes();
-      if (daysRange) {
-        daysRange.max = String(maxDaysNum);
-        if (Number(daysRange.value) > Number(daysRange.max)) {
-          daysRange.value = '0';
-          if (daysValue) daysValue.textContent = '0';
-        }
-      }
-      if (industrySelect) {
-        const current = industrySelect.value || 'all';
-        industrySelect.innerHTML = ['<option value="all">全部行业</option>', ...industries.map(item => `<option value="${escHtml(item)}">${escHtml(item)}</option>`)].join('');
-        industrySelect.value = current === 'all' || industries.includes(current) ? current : 'all';
-      }
-      handleChange();
-      if (selectedCode) {
-        if (rowByCode.has(selectedCode)) openDrawer(selectedCode);
-        else closeDrawer();
-      }
-    }
-
     document.getElementById('dayPills').addEventListener('click', (e) => {
       const btn = e.target.closest('.day-chip');
       if (!btn) return;
@@ -2557,8 +2530,8 @@
     });
     mask.addEventListener('click', closeDrawer);
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && drawer.classList.contains('open')) {
-        closeDrawer();
+      if (drawer.classList.contains('open')) {
+        if (e.key === 'Escape') closeDrawer();
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;

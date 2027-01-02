@@ -1,5 +1,6 @@
+import { COILED_THRESHOLDS } from "./chipAnalysis"
 import {
-  getAvgTurnover,
+  getAvgTurnoverNullable,
   getOpenGainPct,
   getPrice,
   getRecentDailyPcts,
@@ -180,26 +181,26 @@ export const STRATEGIES: readonly StrategyDefinition[] = [
       }
 
       const highFloor = t.profitRatio >= 95 ? -15 : -12
-      const passOverhead = t.profitRatio >= 85 && t.fromHighPct >= highFloor
+      const passOverhead = t.profitRatio >= COILED_THRESHOLDS.profitMin && t.fromHighPct >= highFloor
       const needMaLevel = t.sampleDays >= 60 ? 2 : 1
       const passMa = t.maBullLevel >= needMaLevel
-      const passVol = t.upDownVolRatio == null || t.upDownVolRatio >= 1.15
+      const passVol = t.upDownVolRatio == null || t.upDownVolRatio >= COILED_THRESHOLDS.volRatioMin
       // 散户 ≤ +5% 排除主力明显派发，同时保留散户净流出（< 0）作为高契合度加分项，避免误伤小盘缩量蓄势股。
-      const passRetail = t.retail == null || t.retail <= 5
+      const passRetail = t.retail == null || t.retail <= COILED_THRESHOLDS.retailMax
       const passCore =
         passOverhead &&
         passMa &&
         passVol &&
         passRetail &&
-        t.costDiffPct >= 2 &&
-        t.ret5 >= 2
+        t.costDiffPct >= COILED_THRESHOLDS.costDiffMin &&
+        t.ret5 >= COILED_THRESHOLDS.ret5Min
 
       const isCoiled =
-        t.conc70 <= 12.5 &&
-        t.costDiffPct <= 20 &&
-        t.biasMa5 <= 7.5 &&
-        t.biasMa20 <= 18 &&
-        t.ret5 <= 16
+        t.conc70 <= COILED_THRESHOLDS.conc70Max &&
+        t.costDiffPct <= COILED_THRESHOLDS.costDiffMax &&
+        t.biasMa5 <= COILED_THRESHOLDS.biasMa5Max &&
+        t.biasMa20 <= COILED_THRESHOLDS.biasMa20Max &&
+        t.ret5 <= COILED_THRESHOLDS.ret5Max
       const isAccel =
         !isCoiled &&
         Boolean(options?.includeBreakoutAccel) &&
@@ -485,9 +486,11 @@ export const STRATEGIES: readonly StrategyDefinition[] = [
       if (!shouldHighlight(item, rule)) {
         return { matched: false, score: 0, stageLabel: "", stageTone: "muted", summaryBadge: "" }
       }
-      const avgTurn = getAvgTurnover(item)
+      const avgTurn = getAvgTurnoverNullable(item)
       const todayTurn = getTodayTurnover(item)
-      const passTurn = avgTurn <= 5.0 || (todayTurn != null && todayTurn <= 5.0)
+      const turnMetric =
+        avgTurn != null && todayTurn != null ? Math.min(avgTurn, todayTurn) : (avgTurn ?? todayTurn)
+      const passTurn = turnMetric != null && turnMetric <= 5.0
       const passChip =
         (t.conc70 == null || t.conc70 <= 16) &&
         (t.profitRatio == null || t.profitRatio >= 60)
@@ -495,7 +498,7 @@ export const STRATEGIES: readonly StrategyDefinition[] = [
 
       const base = matched ? 48 : 0
       const sRetail = t.retail != null ? clamp01((-t.retail - 5) / 10) * 20 : 6
-      const sTurn = clamp01((5 - Math.min(avgTurn, todayTurn ?? avgTurn)) / 4.5) * 14
+      const sTurn = turnMetric != null ? clamp01((5 - turnMetric) / 4.5) * 14 : 0
       const sProfit = t.profitRatio != null ? clamp01((t.profitRatio - 60) / 40) * 10 : 5
       const sConc = t.conc70 != null ? clamp01((16 - t.conc70) / 10) * 8 : 4
       const score = Math.round(Math.min(100, base + sRetail + sTurn + sProfit + sConc))
@@ -518,15 +521,44 @@ export function getStrategy(id: StrategyId): StrategyDefinition {
   return strategyById.get(id) ?? STRATEGIES[0]
 }
 
+const evalCache = new WeakMap<StockRow, Map<string, StrategyEvaluation>>()
+
+function strategyEvalCacheKey(
+  strategyId: StrategyId,
+  rule: HighlightRule,
+  options?: StrategyEvalOptions,
+): string {
+  if (strategyId === "chip-coiled-breakout") {
+    return options?.includeBreakoutAccel ? "chip-coiled-breakout:1" : "chip-coiled-breakout:0"
+  }
+  if (strategyId === "recent-uptrend-pullback") {
+    return options?.uptrendWithPullback ? "recent-uptrend-pullback:1" : "recent-uptrend-pullback:0"
+  }
+  if (strategyId === "low-buy-accumulation") {
+    return `low-buy-accumulation:${rule.retailMax}|${rule.todayTurnoverMax}|${rule.avgPctMin}`
+  }
+  return strategyId
+}
+
 export function evaluateStrategyRow(
   strategyId: StrategyId,
   item: StockRow,
   options?: StrategyEvalOptions,
 ): StrategyEvaluation {
   const def = getStrategy(strategyId)
-  const telemetry = getRowStrategyTelemetry(item)
   const rule = options?.rule ?? DEFAULT_HIGHLIGHT
-  return def.evaluate(item, telemetry, rule, options)
+  const cacheKey = strategyEvalCacheKey(def.id, rule, options)
+  let byKey = evalCache.get(item)
+  const hit = byKey?.get(cacheKey)
+  if (hit) return hit
+  const telemetry = getRowStrategyTelemetry(item)
+  const res = def.evaluate(item, telemetry, rule, options)
+  if (!byKey) {
+    byKey = new Map()
+    evalCache.set(item, byKey)
+  }
+  byKey.set(cacheKey, res)
+  return res
 }
 
 export function countStrategiesMatchesByBoard(
@@ -584,6 +616,27 @@ export function compareByStrategyScore(
   const pb = tb.profitRatio ?? -1
   if (pb !== pa) return pb - pa
   return (a["股票代码"] || "").localeCompare(b["股票代码"] || "")
+}
+
+export function sortByStrategyScore(
+  rows: StockRow[],
+  strategyId: StrategyId,
+  dir: "asc" | "desc" = "desc",
+  options?: StrategyEvalOptions,
+): StockRow[] {
+  const keyed = rows.map((row) => ({
+    row,
+    score: evaluateStrategyRow(strategyId, row, options).score,
+    profitRatio: getRowStrategyTelemetry(row).profitRatio ?? -1,
+    code: row["股票代码"] || "",
+  }))
+  const sign = dir === "asc" ? -1 : 1
+  keyed.sort((a, b) => {
+    if (b.score !== a.score) return (b.score - a.score) * sign
+    if (b.profitRatio !== a.profitRatio) return (b.profitRatio - a.profitRatio) * sign
+    return a.code.localeCompare(b.code) * sign
+  })
+  return keyed.map((entry) => entry.row)
 }
 
 export function groupByStrategyTier(

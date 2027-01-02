@@ -1,5 +1,17 @@
 .chip-diag-card {
+  --cyq-overhead: #38bdf8;
   gap: 8px;
+}
+
+html[data-theme="light"] .chip-diag-card {
+  --cyq-overhead: #0284c7;
+}
+
+.chip-skeleton-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 224px;
 }
 
 .chip-card-status {
@@ -70,7 +82,7 @@
 }
 
 .chip-ratio-overhead {
-  background: #38bdf8;
+  background: var(--cyq-overhead, #38bdf8);
   opacity: 0.85;
 }
 
@@ -81,12 +93,17 @@
   font-weight: 600;
 }
 
-.chip-cyan {
-  color: #38bdf8;
+.chip-overhead-breakdown {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--muted);
 }
 
-html[data-theme="light"] .chip-cyan {
-  color: #0284c7;
+.chip-cyan {
+  color: var(--cyq-overhead, #38bdf8);
 }
 
 .chip-metric-grid {
@@ -99,6 +116,7 @@ html[data-theme="light"] .chip-cyan {
   background: var(--surface-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-xs);
+  box-shadow: var(--shadow-card);
   padding: 6px 8px;
   display: flex;
   flex-direction: column;
@@ -122,6 +140,32 @@ html[data-theme="light"] .chip-cyan {
 
 .chip-m-v.is-warn {
   color: var(--gold);
+}
+
+.chip-m-sub {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chip-checks-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.chip-checks-head strong {
+  color: var(--text);
+}
+
+.chip-checks-hint {
+  font-size: 10px;
+  color: var(--muted-dark);
 }
 
 .chip-checks-row {

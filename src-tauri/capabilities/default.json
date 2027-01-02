@@ -12,7 +12,12 @@
     },
     {
       "identifier": "opener:allow-open-path",
-      "allow": [{ "path": "$APPDATA/exports/**" }]
+      "allow": [
+        { "path": "$APPDATA/exports/**" },
+        { "path": "$APPDATA/files/exports/**" },
+        { "path": "$DOCUMENT/gp-ladder/**" },
+        { "path": "$DOWNLOAD/gp-ladder/**" }
+      ]
     },
     "dialog:allow-save"
   ]

@@ -67,6 +67,7 @@ type Props = {
   strategyId?: StrategyId | null
   strategyPullbackOnly?: boolean
   strategyIncludeAccel?: boolean
+  precomputedGroups?: { day: number; items: StockRow[] }[]
   watchedCodes?: ReadonlySet<string>
   isWatched?: (code: string) => boolean
   onWatch?: (item: StockRow) => void
@@ -94,6 +95,7 @@ export const Ladder = memo(function Ladder({
   strategyId = null,
   strategyPullbackOnly = false,
   strategyIncludeAccel = false,
+  precomputedGroups,
   watchedCodes,
   isWatched,
   onWatch,
@@ -121,21 +123,39 @@ export const Ladder = memo(function Ladder({
   }, [filtered, viewMode, batchSize])
 
   const sentinelRef = useRef<HTMLDivElement>(null)
+  const sentinelVisibleRef = useRef(false)
   useEffect(() => {
-    if (!hasMore || typeof IntersectionObserver === "undefined") return
+    if (!hasMore || typeof IntersectionObserver === "undefined") {
+      sentinelVisibleRef.current = false
+      return
+    }
     const el = sentinelRef.current
     if (!el) return
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
+        const intersecting = entries.some((entry) => entry.isIntersecting)
+        sentinelVisibleRef.current = intersecting
+        if (intersecting) {
           loadMore()
         }
       },
       { rootMargin: "600px 0px" },
     )
     observer.observe(el)
-    return () => observer.disconnect()
-  }, [hasMore, loadMore, visibleLimit])
+    return () => {
+      sentinelVisibleRef.current = false
+      observer.disconnect()
+    }
+  }, [hasMore, loadMore])
+
+  // 若加载一批后哨兵仍停留在 rootMargin 视口内，IntersectionObserver 不会二次触发，此处通过 rAF 续载防止停滞。
+  useEffect(() => {
+    if (!hasMore || !sentinelVisibleRef.current) return
+    const frame = window.requestAnimationFrame(() => {
+      if (sentinelVisibleRef.current) loadMore()
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [visibleLimit, hasMore, loadMore])
 
   const rowByCode = useMemo(() => {
     const map = new Map<string, StockRow>()
@@ -202,17 +222,29 @@ export const Ladder = memo(function Ladder({
     [rule, strategyPullbackOnly, strategyIncludeAccel],
   )
 
-  const groups = useMemo(
-    () =>
-      viewMode === "cards"
-        ? strategyId
-          ? groupByStrategyTier(filtered, strategyId, strategyEvalOpts)
-          : recentUptrend
-            ? groupByUptrendDays(filtered)
-            : groupByDays(filtered)
-        : [],
-    [filtered, viewMode, recentUptrend, strategyId, strategyEvalOpts],
-  )
+  const groups = useMemo(() => {
+    if (viewMode !== "cards") return []
+    if (precomputedGroups) return precomputedGroups
+    return strategyId
+      ? groupByStrategyTier(filtered, strategyId, strategyEvalOpts)
+      : recentUptrend
+        ? groupByUptrendDays(filtered)
+        : groupByDays(filtered)
+  }, [precomputedGroups, filtered, viewMode, recentUptrend, strategyId, strategyEvalOpts])
+
+  const [collapsedTiers, setCollapsedTiers] = useState<ReadonlySet<number>>(() => new Set())
+  useEffect(() => {
+    setCollapsedTiers(new Set())
+  }, [board, strategyId, recentUptrend])
+
+  const toggleTierCollapse = useCallback((day: number) => {
+    setCollapsedTiers((cur) => {
+      const next = new Set(cur)
+      if (next.has(day)) next.delete(day)
+      else next.add(day)
+      return next
+    })
+  }, [])
 
   const containerRef = useRef<HTMLDivElement>(null)
   const lastScrolledKeyRef = useRef<string | null>(null)
@@ -305,6 +337,17 @@ export const Ladder = memo(function Ladder({
     return recentUptrend ? (getRecentUptrend(row)?.days ?? 0) : Number(row["连涨天数"]) || 0
   }, [selectedCode, rowByCode, recentUptrend, strategyId, strategyEvalOpts])
 
+  // 若外部跳转或快捷键选中了已折叠梯队内的标的，自动展开该梯队以便定位
+  useEffect(() => {
+    if (selectedDay == null) return
+    setCollapsedTiers((cur) => {
+      if (!cur.has(selectedDay)) return cur
+      const next = new Set(cur)
+      next.delete(selectedDay)
+      return next
+    })
+  }, [selectedDay])
+
   const copiedDay = useMemo(() => {
     if (!copiedCode) return null
     const row = rowByCode.get(copiedCode)
@@ -315,7 +358,7 @@ export const Ladder = memo(function Ladder({
 
   const checkWatched = useCallback(
     (code: string) => {
-      if (watchedCodes) return watchedCodes.has(normalizeStockCode(code))
+      if (watchedCodes) return watchedCodes.has(code) || watchedCodes.has(normalizeStockCode(code))
       return Boolean(isWatched?.(code))
     },
     [watchedCodes, isWatched],
@@ -323,13 +366,46 @@ export const Ladder = memo(function Ladder({
 
   if (!rows.length) {
     if (loading || refreshing) {
+      const statusText = refreshing ? "正在同步最新行情…" : "正在读取本地快照…"
       return (
-        <div className="empty-state-modern ladder-loading-state" role="status" aria-live="polite">
-          <div className="empty-icon-wrap">
+        <div className="ladder-skeleton" role="status" aria-live="polite" aria-busy="true">
+          <div className="ladder-skeleton-head">
             <span className="refresh-banner-spinner" aria-hidden="true" />
+            <span>{statusText}</span>
           </div>
-          <h3>{refreshing ? "正在同步最新行情…" : "正在读取本地快照…"}</h3>
-          <p>请稍候，数据就绪后将立即呈现。</p>
+          {viewMode === "list" ? (
+            <div className="table-wrap skeleton-table-wrap" aria-hidden="true">
+              {Array.from({ length: 8 }, (_, idx) => (
+                <div key={idx} className="skeleton-table-row">
+                  <span className="skeleton-block" style={{ width: 132, height: 14 }} />
+                  <span className="skeleton-block" style={{ width: 42, height: 14 }} />
+                  <span className="skeleton-block" style={{ width: 64, height: 14 }} />
+                  <span className="skeleton-block" style={{ width: 56, height: 14 }} />
+                  <span className="skeleton-block" style={{ width: 56, height: 14 }} />
+                  <span className="skeleton-block" style={{ width: 72, height: 14 }} />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="modern-cards-grid" aria-hidden="true">
+              {Array.from({ length: 6 }, (_, idx) => (
+                <div key={idx} className="skeleton-card">
+                  <div className="skeleton-card-row">
+                    <span className="skeleton-block" style={{ width: "48%", height: 15 }} />
+                    <span className="skeleton-block" style={{ width: 48, height: 13 }} />
+                  </div>
+                  <div className="skeleton-card-row">
+                    <span className="skeleton-block" style={{ width: "40%", height: 22 }} />
+                    <span className="skeleton-block" style={{ width: "34%", height: 14 }} />
+                  </div>
+                  <div className="skeleton-card-row skeleton-card-foot">
+                    <span className="skeleton-block" style={{ width: "58%", height: 11 }} />
+                    <span className="skeleton-block" style={{ width: "26%", height: 11 }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )
     }
@@ -391,7 +467,11 @@ export const Ladder = memo(function Ladder({
             <span className="table-sort-dir" aria-hidden="true">
               {sortDir === "asc" ? "↑" : "↓"}
             </span>
-          ) : null}
+          ) : (
+            <span className="table-sort-idle" aria-hidden="true">
+              ⇅
+            </span>
+          )}
         </button>
       </th>
     )
@@ -412,8 +492,9 @@ export const Ladder = memo(function Ladder({
                 ? "openGainPct"
                 : "pct"
     return (
-      <div ref={containerRef} className={`table-wrap${loading ? " is-loading-dim" : ""}`}>
-        <table className="list modern-table">
+      <div ref={containerRef} className={loading ? "is-loading-dim" : undefined}>
+        <div className="table-wrap">
+          <table className="list modern-table">
           <colgroup>
             <col className="col-w-stock" />
             <col className="col-w-day" />
@@ -488,14 +569,15 @@ export const Ladder = memo(function Ladder({
             })}
           </tbody>
         </table>
-        {hasMore ? (
-          <div ref={sentinelRef} className="ladder-load-more">
-            <button type="button" className="btn" onClick={loadMore}>
-              继续加载（剩余 {remainingCount} 只）
-            </button>
-          </div>
-        ) : null}
       </div>
+      {hasMore ? (
+        <div ref={sentinelRef} className="ladder-load-more">
+          <button type="button" className="btn" onClick={loadMore}>
+            继续加载（剩余 {remainingCount} 只）
+          </button>
+        </div>
+      ) : null}
+    </div>
     )
   }
 
@@ -523,6 +605,8 @@ export const Ladder = memo(function Ladder({
           strategyPullbackOnly={strategyPullbackOnly}
           strategyIncludeAccel={strategyIncludeAccel}
           isMobile={isMobile}
+          collapsed={collapsedTiers.has(group.day)}
+          onToggleCollapse={toggleTierCollapse}
           activeCode={group.day === selectedDay ? selectedCode : null}
           copiedCode={group.day === copiedDay ? copiedCode : null}
           watchedCodes={watchedCodes}
@@ -557,6 +641,8 @@ const LadderGroup = memo(function LadderGroup({
   strategyPullbackOnly,
   strategyIncludeAccel,
   isMobile,
+  collapsed,
+  onToggleCollapse,
   activeCode,
   copiedCode,
   watchedCodes,
@@ -578,6 +664,8 @@ const LadderGroup = memo(function LadderGroup({
   strategyPullbackOnly: boolean
   strategyIncludeAccel: boolean
   isMobile: boolean
+  collapsed: boolean
+  onToggleCollapse: (day: number) => void
   activeCode: string | null
   copiedCode: string | null
   watchedCodes?: ReadonlySet<string>
@@ -616,47 +704,67 @@ const LadderGroup = memo(function LadderGroup({
             ? "昨日连板"
             : "连板高度"
   return (
-    <section className={`group ${isTopTier ? "top-stage" : ""}`}>
+    <section className={`group ${isTopTier ? "top-stage" : ""}${collapsed ? " is-collapsed" : ""}`}>
       <div className="group-h modern-stage-header">
-        <div className="stage-left">
+        <button
+          type="button"
+          className={`stage-left stage-toggle-btn${collapsed ? " is-collapsed" : ""}`}
+          aria-expanded={!collapsed}
+          title={collapsed ? `展开 ${badgeText} 梯队` : `折叠 ${badgeText} 梯队`}
+          onClick={() => onToggleCollapse(day)}
+        >
+          <svg
+            className="stage-chevron"
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.4"
+            aria-hidden="true"
+          >
+            <polyline points="6 9 12 15 18 9" />
+          </svg>
           <span className={`stage-badge ${isTopTier ? "top-badge" : ""}${isFlatTier ? " is-flat" : ""}`}>
             {badgeText}
           </span>
           <span className="stage-title">{stageTitle}</span>
           <span className="stage-count">{totalCount} 只</span>
-        </div>
+        </button>
       </div>
 
-      <div className="cards modern-cards-grid">
-        {items.map((item) => {
-          const code = item["股票代码"]
-          const watched = watchedCodes
-            ? watchedCodes.has(normalizeStockCode(code))
-            : Boolean(isWatched?.(code))
-          return (
-            <StockCard
-              key={code}
-              item={item}
-              rule={rule}
-              active={activeCode === code}
-              copied={copiedCode === code}
-              isMobile={isMobile}
-              onSelect={onSelect}
-              onContextStock={onContextStock}
-              onCopyCode={onCopyCode}
-              consumeLongPressClick={consumeLongPressClick}
-              board={board}
-              dailyPctDays={dailyPctDays}
-              recentUptrend={recentUptrend}
-              strategyId={strategyId}
-              strategyPullbackOnly={strategyPullbackOnly}
-              strategyIncludeAccel={strategyIncludeAccel}
-              watched={watched}
-              onWatch={onWatch}
-            />
-          )
-        })}
-      </div>
+      {!collapsed ? (
+        <div className="cards modern-cards-grid">
+          {items.map((item) => {
+            const code = item["股票代码"]
+            const watched = watchedCodes
+              ? watchedCodes.has(code) || watchedCodes.has(normalizeStockCode(code))
+              : Boolean(isWatched?.(code))
+            return (
+              <StockCard
+                key={code}
+                item={item}
+                rule={rule}
+                active={activeCode === code}
+                copied={copiedCode === code}
+                isMobile={isMobile}
+                onSelect={onSelect}
+                onContextStock={onContextStock}
+                onCopyCode={onCopyCode}
+                consumeLongPressClick={consumeLongPressClick}
+                board={board}
+                dailyPctDays={dailyPctDays}
+                recentUptrend={recentUptrend}
+                strategyId={strategyId}
+                strategyPullbackOnly={strategyPullbackOnly}
+                strategyIncludeAccel={strategyIncludeAccel}
+                watched={watched}
+                onWatch={onWatch}
+              />
+            )
+          })}
+        </div>
+      ) : null}
     </section>
   )
 })
@@ -746,14 +854,15 @@ const StockTableRow = memo(function StockTableRow({
   const retail = getRetailIndex(item)
   const retailColor = retail === null ? "flat" : retail > 0 ? "up" : "down"
   const code = item["股票代码"]
-  const recentPcts = getRecentDailyPcts(item)
+  const showRecentTrail = Boolean(dailyPctDays || recentUptrend)
+  const recentPcts = showRecentTrail ? getRecentDailyPcts(item) : []
   const trailTake = uptrend
     ? uptrend.days
     : dailyPctDays && dailyPctDays >= 1
       ? Math.min(recentPcts.length, dailyPctDays)
       : Math.min(recentPcts.length, 5)
   const recentTitle =
-    recentPcts.length >= 2
+    showRecentTrail && recentPcts.length >= 2
       ? (() => {
           const slice = recentPcts.slice(recentPcts.length - Math.min(recentPcts.length, trailTake))
           return `近${slice.length}日逐日涨幅（旧→新）：${slice.map((v) => `${v > 0 ? "+" : ""}${v.toFixed(2)}%`).join(" / ")}`
@@ -787,7 +896,7 @@ const StockTableRow = memo(function StockTableRow({
     >
       <td>
         <div className="table-stock-cell">
-          <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0, maxWidth: "100%" }}>
+          <div className="table-stock-name-row">
             {hl ? <span className="hl-dot" title="满足精选规则" /> : null}
             <span className="table-stock-name" title={item["股票简称"]}>{item["股票简称"]}</span>
           </div>
@@ -983,12 +1092,37 @@ const StockCard = memo(function StockCard({
                   ? pctClass(openGainPct ?? todayPct ?? 0)
                   : "up"
 
+  const heroLabel =
+    strategyId === "jjzt-open-red"
+      ? "今开"
+      : strategyId === "zt-strong-first-board"
+        ? "连板"
+        : strategyId === "recent-uptrend-pullback" && uptrend
+          ? `${uptrend.days}日`
+          : stratEval && stratTel
+            ? stratTel.ret5 != null
+              ? "5日"
+              : "累计"
+            : uptrend
+              ? `${uptrend.days}日`
+              : board === "zt"
+                ? "连板"
+                : board === "jjzt"
+                  ? "今开"
+                  : days === 0
+                    ? "今日"
+                    : "累计"
+
+  const isHeroToday = !strategyId && !uptrend && board === "lxsz" && days === 0
+  const bodyPct = getBodyPct(item)
+  const hasStrategyBlock = Boolean(stratEval && stratTel)
+
   return (
     <article
       tabIndex={0}
       data-stock-code={code}
       aria-label={`${item["股票简称"] || ""} ${code || ""}`}
-      className={`stock-card-modern ${hl ? "highlight" : ""} ${active ? "active" : ""}`}
+      className={`stock-card-modern ${hl ? "highlight" : ""} ${active ? "active" : ""}${hasStrategyBlock ? " is-strategy-card" : ""}`}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return
         if (e.key === "Enter" || e.key === " ") {
@@ -1055,12 +1189,23 @@ const StockCard = memo(function StockCard({
 
       {/* Row 2: 核心涨幅/板数 + 现价 & 今日涨跌 */}
       <div className="card-row-mid">
-        <span className={`card-hero-val ${heroClass}`}>{heroValue}</span>
+        <div className="card-hero-wrap">
+          <span className="card-hero-label">{heroLabel}</span>
+          <span className={`card-hero-val ${heroClass}`}>{heroValue}</span>
+        </div>
         <div className="card-mid-right">
           <span className="card-price-num">{item["现价"] || "--"}</span>
-          <span className={`card-today-num ${pctClass(todayPct ?? 0)}`}>
-            {item["今日涨跌幅"] || "--"}
-          </span>
+          {isHeroToday ? (
+            item["实体涨幅"] ? (
+              <span className={`card-today-num ${pctClass(bodyPct ?? 0)}`} title="今日实体涨幅">
+                实 {item["实体涨幅"]}
+              </span>
+            ) : null
+          ) : (
+            <span className={`card-today-num ${pctClass(todayPct ?? 0)}`}>
+              {item["今日涨跌幅"] || "--"}
+            </span>
+          )}
         </div>
       </div>
 

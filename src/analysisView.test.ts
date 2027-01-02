@@ -93,4 +93,28 @@ describe("parseAnalysis", () => {
     expect(plans[0].type === "plan" ? plans[0].items.length : 0).toBe(1)
     expect(plans[1].type === "plan" ? plans[1].items.length : 0).toBe(1)
   })
+
+  it("preserves timestamps/ratios in list items, bold headings, and pipe-less GFM tables", () => {
+    const blocks = parseAnalysis(`## **核心结论**
+强势封板可观察。
+
+## 一、盘口 **细节**
+- 09:35 封板坚决，盈亏比 1:3 较佳
+- 量价结构: 放量突破前高
+
+指标 | 数值
+--- | ---
+获利盘 | 95%
+集中度 | 8.2%
+`)
+    expect(blocks[0]).toMatchObject({ type: "lead" })
+    expect(blocks.some((b) => b.type === "h" && b.text === "一、盘口 **细节**")).toBe(true)
+    const items = blocks.filter((b) => b.type === "item")
+    expect(items).toHaveLength(2)
+    expect(items[0]).toMatchObject({ type: "item", title: undefined })
+    expect(inlineText(items[0].type === "item" ? items[0].text : [])).toBe("09:35 封板坚决，盈亏比 1:3 较佳")
+    expect(items[1]).toMatchObject({ type: "item", title: "量价结构" })
+    const table = blocks.find((b) => b.type === "table")
+    expect(table?.type === "table" ? table.rows.length : 0).toBe(2)
+  })
 })

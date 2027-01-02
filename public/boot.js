@@ -2,8 +2,11 @@
   var ua = navigator.userAgent || ""
   var mobile = /Android|iPhone|iPad|iPod/i.test(ua) || window.innerWidth <= 720
   if (mobile) document.documentElement.classList.add("is-mobile")
+  var saved = null
   try {
-    var saved = window.localStorage.getItem("gp_theme_pref")
+    saved = window.localStorage.getItem("gp_theme_pref")
+  } catch (e) {}
+  try {
     var theme =
       saved === "light" || saved === "dark"
         ? saved

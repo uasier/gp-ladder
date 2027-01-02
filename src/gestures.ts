@@ -87,24 +87,51 @@ export function touchDistance(
   return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
 }
 
+function toElement(target: EventTarget | null): Element | null {
+  if (target instanceof Element) return target
+  if (typeof Node !== "undefined" && target instanceof Node) return target.parentElement
+  return null
+}
+
+function parentElementOf(node: Element): Element | null {
+  if (node.parentElement) return node.parentElement
+  return node.parentNode instanceof Element ? node.parentNode : null
+}
+
 /** 检查触摸起点是否位于横向滚动容器、输入控件或显式禁用横向手势的区域内，避免手势冲突。 */
 export function hasHorizontalScrollAncestor(
   target: EventTarget | null,
   boundary: HTMLElement | null,
 ): boolean {
-  let node = target instanceof HTMLElement ? target : null
+  let node = toElement(target)
   while (node && node !== boundary) {
-    const tag = node.tagName
+    const tag = node.tagName.toUpperCase()
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true
-    if (node.dataset?.gestureIgnore === "horizontal" || node.dataset?.gestureIgnore === "all") {
-      return true
-    }
-    if (node.scrollWidth > node.clientWidth + 4) {
+    const ignore = node.getAttribute("data-gesture-ignore")
+    if (ignore === "horizontal" || ignore === "all") return true
+    if (node instanceof HTMLElement && node.scrollWidth > node.clientWidth + 4) {
       const style = typeof window !== "undefined" ? window.getComputedStyle?.(node) : null
       const ox = style?.overflowX
       if (ox === "auto" || ox === "scroll" || ox === "overlay") return true
     }
-    node = node.parentElement
+    node = parentElementOf(node)
+  }
+  return false
+}
+
+/** 检查触摸起点是否处于已有横向偏移或输入控件中（用于边缘右滑呼出侧栏的温和避让）。 */
+export function hasScrolledHorizontalOrInputAncestor(
+  target: EventTarget | null,
+  boundary: HTMLElement | null,
+): boolean {
+  let node = toElement(target)
+  while (node && node !== boundary) {
+    const tag = node.tagName.toUpperCase()
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true
+    const ignore = node.getAttribute("data-gesture-ignore")
+    if (ignore === "horizontal" || ignore === "all") return true
+    if (node instanceof HTMLElement && node.scrollLeft > 2) return true
+    node = parentElementOf(node)
   }
   return false
 }
@@ -114,18 +141,18 @@ export function hasScrolledVerticalAncestor(
   target: EventTarget | null,
   boundary: HTMLElement | null,
 ): boolean {
-  let node = target instanceof HTMLElement ? target : null
+  let node = toElement(target)
   while (node && node !== boundary) {
-    if (node.dataset?.gestureIgnore === "pull" || node.dataset?.gestureIgnore === "all") {
-      return true
-    }
-    if (node.scrollTop > 1) return true
-    node = node.parentElement
+    const ignore = node.getAttribute("data-gesture-ignore")
+    if (ignore === "pull" || ignore === "all") return true
+    if (node instanceof HTMLElement && node.scrollTop > 1) return true
+    node = parentElementOf(node)
   }
   return false
 }
 
 export function isInteractiveTouchTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  return Boolean(target.closest("button, a, input, select, textarea, label"))
+  const el = toElement(target)
+  if (!el) return false
+  return Boolean(el.closest("button, a, input, select, textarea, label"))
 }

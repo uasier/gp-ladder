@@ -65,7 +65,7 @@
   color: var(--up);
 }
 
-/* 2x2 紧致盘面指标 */
+/* 紧致盘面指标 */
 .ws-kpi-mini {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -74,6 +74,23 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   overflow: hidden;
+  box-shadow: var(--shadow-card);
+}
+
+.ws-kpi-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.ws-kpi-meta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ws-kpi-cell {
@@ -231,9 +248,9 @@
 }
 
 .ws-toggle-chip.is-up.on {
-  border-color: var(--up-border);
-  background: var(--up-bg);
-  color: var(--up);
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-light);
 }
 
 .ws-toggle-chip.is-trend {
@@ -307,15 +324,16 @@
 }
 
 .ws-daily-chip.on {
-  border-color: var(--up-border);
-  background: var(--up-bg);
-  color: var(--up);
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-light);
   font-weight: 650;
 }
 
 .ws-daily-inputs {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 5px;
 }
 
@@ -323,9 +341,9 @@
 .ws-daily-range {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  height: 26px;
-  padding: 0 5px;
+  gap: 4px;
+  height: 27px;
+  padding: 0 7px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border);
   background: var(--surface-input);
@@ -340,11 +358,12 @@
 }
 
 .ws-daily-days {
-  flex: 0 0 auto;
+  justify-content: space-between;
 }
 
 .ws-daily-days input {
-  width: 26px;
+  flex: 1 1 auto;
+  min-width: 36px;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -402,6 +421,20 @@
   color: var(--up);
 }
 
+.ws-clear-link {
+  display: inline;
+  padding: 0 2px;
+  color: var(--accent-light);
+  font-size: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ws-clear-link:hover {
+  color: var(--accent);
+}
+
 /* 梯队与行业导航列表 */
 .ws-rail-list {
   display: flex;
@@ -430,8 +463,16 @@
   top: 2px;
   bottom: 2px;
   border-radius: 3px;
-  background: var(--surface-subtle-hover);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
   pointer-events: none;
+}
+
+.ws-rail-row.is-high:not(.on) .ws-rail-bar {
+  background: var(--up-bg);
+}
+
+.ws-rail-row.on .ws-rail-bar {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .ws-rail-row:hover {
@@ -561,6 +602,15 @@ html[data-theme="light"] .ws-seg-4 button.on {
 }
 
 /* 窄屏下侧栏退化为左抽屉 */
+@keyframes sidebar-slide-in {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
 @media (max-width: 960px) {
   .ws-sidebar-mask {
     display: block;
@@ -568,6 +618,8 @@ html[data-theme="light"] .ws-seg-4 button.on {
     inset: 0;
     background: rgba(0, 0, 0, 0.48);
     z-index: 54;
+    transition: opacity 0.2s ease;
+    animation: fade-in 0.16s ease both;
   }
   .ws-sidebar {
     position: fixed;
@@ -578,6 +630,9 @@ html[data-theme="light"] .ws-seg-4 button.on {
     z-index: 55;
     box-shadow: var(--shadow-lg);
     overscroll-behavior: contain;
+    transition: transform 0.22s var(--ease-spring);
+    animation: sidebar-slide-in 0.2s var(--ease-spring) both;
+    will-change: transform;
   }
   .ws-mobile-head {
     display: flex;

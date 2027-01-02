@@ -5,12 +5,15 @@
   background: var(--surface);
   width: min(560px, calc(100vw - 32px));
   max-height: min(88vh, 820px);
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   overscroll-behavior: contain;
   contain: layout style;
 }
 
 .watch-editor header {
+  flex: 0 0 auto;
   align-items: flex-start;
 }
 
@@ -48,9 +51,36 @@
   margin: -4px 0 12px;
 }
 
+.watch-lookup-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--accent-light, var(--accent));
+}
+
+.watch-fill-price-btn {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.watch-fill-price-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-card-hover);
+}
+
 html.is-mobile .watch-editor {
   width: 100%;
   max-height: 92dvh;
-  border-radius: 20px 20px 0 0;
+  border-radius: 18px 18px 0 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
   padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  animation: mobile-sheet-slide-up 0.24s var(--ease-spring);
 }

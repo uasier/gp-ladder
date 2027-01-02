@@ -2,6 +2,7 @@ type CacheEntry<T> = { at: number; value: T }
 
 export type AsyncTtlCache<T> = {
   load: (code: string, now?: number) => Promise<T>
+  peek: (code: string, now?: number) => T | undefined
   clear: (code?: string) => void
 }
 
@@ -63,6 +64,14 @@ export function createAsyncTtlCache<T>(
         })
       inflight.set(normalized, { epoch, gen, promise: request })
       return request
+    },
+    peek(code: string, now?: number): T | undefined {
+      const normalized = normalize(code)
+      if (!normalized) return undefined
+      const cached = cache.get(normalized)
+      if (!cached) return undefined
+      const checkTime = now ?? Date.now()
+      return checkTime - cached.at < ttlMs ? cached.value : undefined
     },
     clear(code?: string) {
       if (!code) {

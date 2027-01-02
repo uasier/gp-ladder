@@ -9,6 +9,7 @@ import {
   evaluateStrategyRow,
   groupByStrategyTier,
   parseSealMinutes,
+  sortByStrategyScore,
 } from "./strategies"
 import { DEFAULT_HIGHLIGHT, type StockRow } from "./types"
 
@@ -204,6 +205,17 @@ describe("multi-source grouped strategy registry", () => {
     // 低吸吸筹（精选 + 低换手 + 筹码收敛）
     expect(evaluateStrategyRow("low-buy-accumulation", ytgLike, { rule: DEFAULT_HIGHLIGHT }).matched).toBe(true)
     expect(evaluateStrategyRow("low-buy-accumulation", szxxLike, { rule: DEFAULT_HIGHLIGHT }).matched).toBe(false)
+    // 缺失平均换手与今日换手时不得按 0% 放行低吸吸筹
+    const missingTurnRow: StockRow = {
+      ...ytgLike,
+      股票代码: "009999",
+      今日换手率: "6.50%",
+      累计换手率: "",
+      "平均换手/天": "",
+    }
+    expect(
+      evaluateStrategyRow("low-buy-accumulation", missingTurnRow, { rule: DEFAULT_HIGHLIGHT }).matched,
+    ).toBe(false)
 
     // 昨涨今红·竞价接力
     const eJjzt = evaluateStrategyRow("jjzt-open-red", jjztSample)
@@ -250,5 +262,31 @@ describe("multi-source grouped strategy registry", () => {
     expect(cov.hasChipMetrics).toBe(true)
     expect(cov.maxSampleDays).toBe(65)
     expect(cov.hasZeroDays).toBe(true)
+  })
+
+  it("memoizes evaluateStrategyRow per row & option key and matches sortByStrategyScore to comparator", () => {
+    const ev1 = evaluateStrategyRow("chip-coiled-breakout", dmClimax, { includeBreakoutAccel: false })
+    const ev2 = evaluateStrategyRow("chip-coiled-breakout", dmClimax, { includeBreakoutAccel: false })
+    const evAccel = evaluateStrategyRow("chip-coiled-breakout", dmClimax, { includeBreakoutAccel: true })
+    expect(ev2).toBe(ev1)
+    expect(ev1.matched).toBe(false)
+    expect(evAccel.matched).toBe(true)
+
+    const sample = [trappedRow, szxxLike, cdsyLike, ytgLike, dmClimax]
+    const expectedDesc = [...sample]
+      .sort((a, b) => compareByStrategyScore("chip-coiled-breakout", a, b))
+      .map((r) => r["股票代码"])
+    const fastDesc = sortByStrategyScore(sample, "chip-coiled-breakout", "desc").map(
+      (r) => r["股票代码"],
+    )
+    expect(fastDesc).toEqual(expectedDesc)
+
+    const expectedAsc = [...sample]
+      .sort((a, b) => -compareByStrategyScore("chip-coiled-breakout", a, b))
+      .map((r) => r["股票代码"])
+    const fastAsc = sortByStrategyScore(sample, "chip-coiled-breakout", "asc").map(
+      (r) => r["股票代码"],
+    )
+    expect(fastAsc).toEqual(expectedAsc)
   })
 })

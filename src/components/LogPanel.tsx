@@ -73,36 +73,11 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
 
   useEffect(() => {
     if (!shouldLoadLogs) return
-    let cancelled = false
-    getAppLogs(500)
-      .then((rows) => {
-        if (!cancelled) setEntries(toKeyed(rows))
-      })
-      .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
-  }, [shouldLoadLogs])
-
-  useEffect(() => {
-    if (!open || path) return
-    let cancelled = false
-    getAppLogPath()
-      .then((p) => {
-        if (!cancelled) setPath(p)
-      })
-      .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
-  }, [open, path])
-
-  useEffect(() => {
-    if (!shouldLoadLogs) return
 
     let cancelled = false
     let buf: AppLogEntry[] = []
     let timer: number | null = null
+    let unlisten: (() => void) | null = null
     const flush = () => {
       timer = null
       if (cancelled || buf.length === 0) {
@@ -126,18 +101,57 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
         return next.length > 800 ? next.slice(-800) : next
       })
     }
-    const pending = onAppLog((entry) => {
+    const startStream = (initialRows?: AppLogEntry[]) => {
       if (cancelled) return
-      buf.push(entry)
-      if (timer == null) timer = window.setTimeout(flush, 80)
-    }, { pollIntervalMs: 1200 })
+      void onAppLog(
+        (entry) => {
+          if (cancelled) return
+          buf.push(entry)
+          if (timer == null) timer = window.setTimeout(flush, 80)
+        },
+        { pollIntervalMs: 1200, initialEntries: initialRows },
+      )
+        .then((fn) => {
+          if (cancelled) fn()
+          else unlisten = fn
+        })
+        .catch(() => undefined)
+    }
+
+    // 先拉取初始 500 条日志并把游标无缝交接给增量订阅/轮询，避免切入瞬间丢日志或后到初始包覆盖实时日志。
+    void getAppLogs(500)
+      .then((rows) => {
+        if (cancelled) return
+        setEntries(toKeyed(rows))
+        startStream(rows)
+      })
+      .catch(() => {
+        startStream()
+      })
+
     return () => {
       cancelled = true
       if (timer != null) window.clearTimeout(timer)
       buf = []
-      pending.then((un) => un()).catch(() => undefined)
+      if (unlisten) {
+        unlisten()
+        unlisten = null
+      }
     }
   }, [shouldLoadLogs])
+
+  useEffect(() => {
+    if (!open || path) return
+    let cancelled = false
+    getAppLogPath()
+      .then((p) => {
+        if (!cancelled) setPath(p)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [open, path])
 
   const wasOpenRef = useRef(false)
 
@@ -188,6 +202,10 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
     el.scrollTop = el.scrollHeight
   }
 
+  const lastToneClass =
+    last?.level === "error" ? " is-error" : last?.level === "warn" ? " is-warn" : ""
+  const isFiltered = Boolean(keyword.trim() || onlyErrors)
+
   return (
     <section className={`log-panel ${open ? "open" : ""}`} aria-label="系统运行日志">
       <button type="button" className="log-bar" onClick={onToggle} aria-expanded={open}>
@@ -195,7 +213,7 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
           运行日志
           {errors > 0 ? <em className="log-badge">{errors}</em> : null}
         </span>
-        <span className="log-bar-last" title={last?.message}>
+        <span className={`log-bar-last${lastToneClass}`} title={last?.message}>
           {last ? `${last.timeText}  ${last.message}` : "暂无日志"}
         </span>
         <span className="muted">{open ? "收起" : "展开"}</span>
@@ -206,17 +224,37 @@ export const LogPanel = memo(function LogPanel({ open, onToggle }: Props) {
             <span className="muted path" title={path ?? ""}>
               {path ?? "日志文件尚未就绪"}
             </span>
-            <input
-              type="search"
-              className="log-filter-input"
-              aria-label="筛选日志关键词"
-              placeholder="筛选日志…"
-              value={keyword}
-              onChange={(e) => {
-                setKeyword(e.target.value)
-                setRenderLimit(LOG_RENDER_STEP)
-              }}
-            />
+            <div className="log-filter-wrap">
+              <input
+                type="search"
+                className="log-filter-input"
+                aria-label="筛选日志关键词"
+                placeholder="筛选日志…"
+                value={keyword}
+                onChange={(e) => {
+                  setKeyword(e.target.value)
+                  setRenderLimit(LOG_RENDER_STEP)
+                }}
+              />
+              {keyword ? (
+                <button
+                  type="button"
+                  className="log-filter-clear"
+                  aria-label="清空日志筛选"
+                  onClick={() => {
+                    setKeyword("")
+                    setRenderLimit(LOG_RENDER_STEP)
+                  }}
+                >
+                  ✕
+                </button>
+              ) : null}
+            </div>
+            {isFiltered ? (
+              <span className="log-count-meta font-mono">
+                {visibleEntries.length}/{entries.length}
+              </span>
+            ) : null}
             <button
               type="button"
               className={`btn${onlyErrors ? " primary" : ""}`}

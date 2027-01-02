@@ -16,12 +16,29 @@ export const RefreshBanner = memo(function RefreshBanner({
   onAction,
 }: Props) {
   if (!text || !tone) return null
+  const isToast = tone === "success" || tone === "error"
   return (
     <div
-      className={`refresh-banner is-visible ${tone === "error" ? "is-error" : ""} ${tone === "success" ? "is-success" : ""}`}
+      className={`refresh-banner is-visible${isToast ? " is-toast" : " is-busy"}${tone === "error" ? " is-error" : ""}${tone === "success" ? " is-success" : ""}`}
       role={tone === "error" ? "alert" : "status"}
     >
-      {tone === "busy" ? <span className="refresh-banner-spinner" aria-hidden="true" /> : null}
+      {tone === "busy" ? (
+        <span className="refresh-banner-spinner" aria-hidden="true" />
+      ) : tone === "success" ? (
+        <span className="refresh-banner-icon" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
+            <polyline points="20 6 9 17 4 12" />
+          </svg>
+        </span>
+      ) : (
+        <span className="refresh-banner-icon" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3">
+            <circle cx="12" cy="12" r="9" />
+            <line x1="12" y1="8" x2="12" y2="12.5" />
+            <circle cx="12" cy="16" r="0.8" fill="currentColor" />
+          </svg>
+        </span>
+      )}
       <span className="refresh-banner-text">{text}</span>
       {actionLabel && onAction ? (
         <button type="button" className="refresh-banner-action" onClick={onAction}>

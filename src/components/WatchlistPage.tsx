@@ -2,7 +2,6 @@ import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState
 import "./WatchlistPage.css"
 import type { RefObject } from "react"
 import type { BoardKind } from "../types"
-import { useCopyFeedback } from "../hooks/useCopyFeedback"
 import { pctClass } from "../stock"
 import { TonghuashunButton } from "./TonghuashunButton"
 import {
@@ -74,7 +73,7 @@ type Props = {
   onAdd: () => void
   onEdit: (entry: WatchEntry) => void
   onRemove: (code: string) => void | Promise<void>
-  onBatchAdd?: (items: WatchInput[]) => Promise<BatchWatchAddResult>
+  onBatchAdd?: (items: WatchInput[], prefetchedQuotes?: WatchQuote[]) => Promise<BatchWatchAddResult>
   onBatchRemove?: (codes: string[]) => Promise<void>
   onBatchGroup?: (codes: string[], group: string) => Promise<void>
   onOpen: (entry: WatchEntry) => void
@@ -136,7 +135,7 @@ function hasActiveTextSelection(): boolean {
   return Boolean(sel && !sel.isCollapsed && sel.toString().trim().length > 0)
 }
 
-export function WatchlistPage({
+export const WatchlistPage = memo(function WatchlistPage({
   items,
   quotes,
   loaded,
@@ -173,6 +172,51 @@ export function WatchlistPage({
   const [exportNote, setExportNote] = useState<{ tone: "ok" | "error"; text: string } | null>(null)
   const [pendingCode, setPendingCode] = useState<string | null>(null)
   const [removing, setRemoving] = useState(false)
+  const removingRef = useRef(false)
+  const lastVisibleCodesKeyRef = useRef("")
+  const [copiedCode, setCopiedCode] = useState<string | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current)
+    }
+  }, [])
+
+  const handleCopyCode = useCallback(async (code: string) => {
+    let ok = false
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(code)
+        ok = true
+      } catch {
+        // fallback below
+      }
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement("textarea")
+        ta.value = code
+        ta.setAttribute("readonly", "")
+        ta.style.position = "fixed"
+        ta.style.opacity = "0"
+        ta.style.pointerEvents = "none"
+        document.body.appendChild(ta)
+        ta.select()
+        ok = document.execCommand("copy")
+        document.body.removeChild(ta)
+      } catch {
+        ok = false
+      }
+    }
+    if (!ok) return
+    if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current)
+    setCopiedCode(code)
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null
+      setCopiedCode((cur) => (cur === code ? null : cur))
+    }, 1400)
+  }, [])
   const [batchModalOpen, setBatchModalOpen] = useState(false)
   const [selectedCodes, setSelectedCodes] = useState<Set<string>>(() => new Set())
   const [batchGroupDraft, setBatchGroupDraft] = useState("")
@@ -296,14 +340,22 @@ export function WatchlistPage({
 
   useEffect(() => {
     if (!selectedCode || typeof document === "undefined") return
+    const safeCode =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(selectedCode)
+        : selectedCode.replace(/["\\]/g, "\\$&")
     document
-      .querySelector<HTMLElement>(`.watch-page [data-stock-code="${selectedCode}"]`)
+      .querySelector<HTMLElement>(`.watch-page [data-stock-code="${safeCode}"]`)
       ?.scrollIntoView?.({ block: "nearest" })
   }, [selectedCode])
 
   useEffect(() => {
     if (!onVisibleCodesChange) return
-    onVisibleCodesChange(visible.map((item) => item.code))
+    const codes = visible.map((item) => item.code)
+    const key = codes.join(",")
+    if (key === lastVisibleCodesKeyRef.current) return
+    lastVisibleCodesKeyRef.current = key
+    onVisibleCodesChange(codes)
   }, [visible, onVisibleCodesChange])
 
   useEffect(() => {
@@ -353,18 +405,17 @@ export function WatchlistPage({
       Object.values(query.ranges).filter((r) => Boolean(r && (r.min.trim() || r.max.trim()))).length,
     [query.ranges],
   )
-  const hasWatchFilter = useMemo(
+  const hasWatchChipFilter = useMemo(
     () =>
       Boolean(
-        query.keyword.trim() ||
-          query.market ||
+        query.market ||
           query.industry ||
           query.group ||
           activeAlertFilter ||
           activePnlFilter ||
           activeRangeCount > 0,
       ),
-    [query.keyword, query.market, query.industry, query.group, activeAlertFilter, activePnlFilter, activeRangeCount],
+    [query.market, query.industry, query.group, activeAlertFilter, activePnlFilter, activeRangeCount],
   )
   const visibleCodeSet = useMemo(() => new Set(visible.map((item) => item.code)), [visible])
   const visibleSelectedCodes = useMemo(
@@ -524,6 +575,8 @@ export function WatchlistPage({
 
   const confirmRemove = useCallback(
     async (code: string) => {
+      if (removingRef.current) return
+      removingRef.current = true
       setRemoving(true)
       try {
         await onRemove(code)
@@ -531,6 +584,7 @@ export function WatchlistPage({
       } catch {
         /* 上层已提示失败，保留确认状态以便重试。 */
       } finally {
+        removingRef.current = false
         if (mountedRef.current) setRemoving(false)
       }
     },
@@ -916,7 +970,7 @@ export function WatchlistPage({
                 aria-expanded={columnsOpen}
                 onClick={() => togglePanel("columns")}
               >
-                展示字段
+                展示字段 {columns.length}/{WATCH_COLUMNS.length}
               </button>
               <button
                 type="button"
@@ -928,6 +982,16 @@ export function WatchlistPage({
               >
                 导出 Excel
               </button>
+              {prefs.view === "cards" && (onBatchGroup || onBatchRemove) && visible.length > 0 ? (
+                <button
+                  type="button"
+                  className={`btn watch-tool-btn${allVisibleSelected ? " is-on" : ""}`}
+                  aria-pressed={allVisibleSelected}
+                  onClick={toggleSelectAllVisible}
+                >
+                  {allVisibleSelected ? "取消全选" : "全选当前"}
+                </button>
+              ) : null}
             </div>
 
             <span className="watch-count font-mono">
@@ -936,8 +1000,17 @@ export function WatchlistPage({
           </div>
 
           {/* 生效筛选条件胶囊条 */}
-          {hasWatchFilter ? (
+          {hasWatchChipFilter ? (
             <div className="watch-active-pills" aria-label="当前生效筛选">
+              {query.keyword.trim() ? (
+                <button
+                  type="button"
+                  className="active-pill"
+                  onClick={() => setQuery((prev) => ({ ...prev, keyword: "" }))}
+                >
+                  关键词：{query.keyword.trim()} ✕
+                </button>
+              ) : null}
               {activePnlFilter ? (
                 <button
                   type="button"
@@ -1083,7 +1156,10 @@ export function WatchlistPage({
                   <button type="button" className="btn" onClick={() => setColumnsOpen(false)}>收起</button>
                 </div>
               </div>
-              <p>代码和简称始终显示。这里的顺序同时用于列表和 Excel。</p>
+              <p>
+                代码和简称始终显示。这里的顺序同时用于列表和 Excel。
+                {prefs.view === "cards" ? "（当前为卡片视图，字段配置仅作用于列表与导出）" : ""}
+              </p>
               <ul className="watch-column-list">
                 {prefs.order.map((id, index) => {
                   const column = columnById(id)
@@ -1102,21 +1178,23 @@ export function WatchlistPage({
                       <span>
                         <button
                           type="button"
-                          className="btn"
+                          className="btn watch-col-move-btn"
                           aria-label={`上移 ${column.label}`}
+                          title={`上移 ${column.label}`}
                           disabled={index === 0}
                           onClick={() => commitPrefs((prev) => ({ ...prev, order: moveColumn(prev.order, id, -1) }))}
                         >
-                          上移
+                          ↑
                         </button>
                         <button
                           type="button"
-                          className="btn"
+                          className="btn watch-col-move-btn"
                           aria-label={`下移 ${column.label}`}
+                          title={`下移 ${column.label}`}
                           disabled={index === prefs.order.length - 1}
                           onClick={() => commitPrefs((prev) => ({ ...prev, order: moveColumn(prev.order, id, 1) }))}
                         >
-                          下移
+                          ↓
                         </button>
                       </span>
                     </li>
@@ -1184,6 +1262,114 @@ export function WatchlistPage({
               ) : null}
             </div>
           ) : null}
+
+          {visible.length === 0 ? (
+            <div className="empty-state-modern">
+              <div className="empty-icon-wrap">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+              </div>
+              <h3>没有符合筛选条件的自选</h3>
+              <p>
+                {filtered.errors.length > 0
+                  ? `筛选区间存在问题：${filtered.errors.join("；")}`
+                  : `当前已筛选条件过滤掉了全部 ${items.length} 只自选，可重置筛选查看全部。`}
+              </p>
+              <button type="button" className="btn primary" onClick={resetQuery}>重置筛选</button>
+            </div>
+          ) : prefs.view === "list" ? (
+            <div className={`watch-table-wrap${onBatchGroup || onBatchRemove ? " has-check" : ""}`}>
+              <table className="watch-table">
+                <thead>
+                  <tr>
+                    {(onBatchGroup || onBatchRemove) ? (
+                      <th className="watch-check-col sticky-col-check">
+                        <input
+                          type="checkbox"
+                          aria-label="全选当前自选"
+                          checked={allVisibleSelected}
+                          onChange={toggleSelectAllVisible}
+                        />
+                      </th>
+                    ) : null}
+                    {columns.map((id, colIdx) => {
+                      const column = columnById(id)
+                      const numeric = column.kind !== "text" && column.kind !== "date"
+                      const ariaSort = column.sortKey
+                        ? (sortKey === column.sortKey ? (sortDir === "asc" ? "ascending" : "descending") : "none")
+                        : undefined
+                      const pinClass = colIdx === 0 ? "sticky-col-first" : ""
+                      return (
+                        <th key={id} className={`${numeric ? "num" : ""} ${pinClass}`.trim() || undefined} aria-sort={ariaSort}>
+                          {column.sortKey ? (
+                            <SortButton
+                              label={exportHeader(id)}
+                              active={sortKey === column.sortKey}
+                              dir={sortDir}
+                              onClick={() => toggleSort(column.sortKey!)}
+                            />
+                          ) : exportHeader(id)}
+                        </th>
+                      )
+                    })}
+                    <th className="sticky-actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visible.map((item) => (
+                    <WatchTableRow
+                      key={item.code}
+                      item={item}
+                      quote={quotes[item.code]}
+                      columns={columns}
+                      selectable={Boolean(onBatchGroup || onBatchRemove)}
+                      selected={selectedCodes.has(item.code)}
+                      active={selectedCode === item.code}
+                      onToggleSelect={toggleSelectCode}
+                      pending={pendingCode === item.code}
+                      removing={pendingCode === item.code && removing}
+                      copied={copiedCode === item.code}
+                      onCopyCode={handleCopyCode}
+                      onOpen={onOpen}
+                      onAnalyze={onAnalyze}
+                      onEdit={onEdit}
+                      onAskRemove={handleAskRemove}
+                      onCancelRemove={handleCancelRemove}
+                      onConfirmRemove={handleConfirmRemove}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="watch-cards">
+              {visible.map((item) => (
+                <WatchCard
+                  key={item.code}
+                  item={item}
+                  quote={quotes[item.code]}
+                  selectable={Boolean(onBatchGroup || onBatchRemove)}
+                  selected={selectedCodes.has(item.code)}
+                  active={selectedCode === item.code}
+                  onToggleSelect={toggleSelectCode}
+                  pending={pendingCode === item.code}
+                  removing={pendingCode === item.code && removing}
+                  copied={copiedCode === item.code}
+                  onCopyCode={handleCopyCode}
+                  onRefresh={onRefresh}
+                  refreshing={refreshing}
+                  onOpen={onOpen}
+                  onAnalyze={onAnalyze}
+                  onEdit={onEdit}
+                  onAskRemove={handleAskRemove}
+                  onCancelRemove={handleCancelRemove}
+                  onConfirmRemove={handleConfirmRemove}
+                />
+              ))}
+            </div>
+          )}
 
           {selectedCodes.size > 0 && (onBatchGroup || onBatchRemove) ? (
             <div className="watch-batch-bar" role="region" aria-label="批量操作">
@@ -1275,101 +1461,6 @@ export function WatchlistPage({
               </div>
             </div>
           ) : null}
-
-          {visible.length === 0 ? (
-            <div className="empty-state-modern">
-              <h3>没有符合筛选条件的自选</h3>
-              <p>
-                {filtered.errors.length > 0
-                  ? `筛选区间存在问题：${filtered.errors.join("；")}`
-                  : `当前已筛选条件过滤掉了全部 ${items.length} 只自选，可重置筛选查看全部。`}
-              </p>
-              <button type="button" className="btn primary" onClick={resetQuery}>重置筛选</button>
-            </div>
-          ) : prefs.view === "list" ? (
-            <div className="watch-table-wrap">
-              <table className="watch-table">
-                <thead>
-                  <tr>
-                    {(onBatchGroup || onBatchRemove) ? (
-                      <th className="watch-check-col">
-                        <input
-                          type="checkbox"
-                          aria-label="全选当前自选"
-                          checked={allVisibleSelected}
-                          onChange={toggleSelectAllVisible}
-                        />
-                      </th>
-                    ) : null}
-                    {columns.map((id) => {
-                      const column = columnById(id)
-                      const numeric = column.kind !== "text" && column.kind !== "date"
-                      const ariaSort = column.sortKey
-                        ? (sortKey === column.sortKey ? (sortDir === "asc" ? "ascending" : "descending") : "none")
-                        : undefined
-                      return (
-                        <th key={id} className={numeric ? "num" : undefined} aria-sort={ariaSort}>
-                          {column.sortKey ? (
-                            <SortButton
-                              label={exportHeader(id)}
-                              active={sortKey === column.sortKey}
-                              dir={sortDir}
-                              onClick={() => toggleSort(column.sortKey!)}
-                            />
-                          ) : exportHeader(id)}
-                        </th>
-                      )
-                    })}
-                    <th className="sticky-actions">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visible.map((item) => (
-                    <WatchTableRow
-                      key={item.code}
-                      item={item}
-                      quote={quotes[item.code]}
-                      columns={columns}
-                      selectable={Boolean(onBatchGroup || onBatchRemove)}
-                      selected={selectedCodes.has(item.code)}
-                      active={selectedCode === item.code}
-                      onToggleSelect={toggleSelectCode}
-                      pending={pendingCode === item.code}
-                      removing={removing}
-                      onOpen={onOpen}
-                      onAnalyze={onAnalyze}
-                      onEdit={onEdit}
-                      onAskRemove={handleAskRemove}
-                      onCancelRemove={handleCancelRemove}
-                      onConfirmRemove={handleConfirmRemove}
-                    />
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="watch-cards">
-              {visible.map((item) => (
-                <WatchCard
-                  key={item.code}
-                  item={item}
-                  quote={quotes[item.code]}
-                  selectable={Boolean(onBatchGroup || onBatchRemove)}
-                  selected={selectedCodes.has(item.code)}
-                  active={selectedCode === item.code}
-                  onToggleSelect={toggleSelectCode}
-                  pending={pendingCode === item.code}
-                  removing={removing}
-                  onOpen={onOpen}
-                  onAnalyze={onAnalyze}
-                  onEdit={onEdit}
-                  onAskRemove={handleAskRemove}
-                  onCancelRemove={handleCancelRemove}
-                  onConfirmRemove={handleConfirmRemove}
-                />
-              ))}
-            </div>
-          )}
         </>
       )}
 
@@ -1385,7 +1476,7 @@ export function WatchlistPage({
       ) : null}
     </section>
   )
-}
+})
 
 function formatTableNumber(id: WatchColumnId, cell: ReturnType<typeof watchCell>): string {
   if (cell.kind === "number") {
@@ -1416,11 +1507,16 @@ type TargetGauge = {
 }
 
 function buildTargetGauge(entry: WatchEntry, quote?: WatchQuote): TargetGauge | null {
-  const stop = entry.stopPrice != null && Number.isFinite(entry.stopPrice) ? entry.stopPrice : null
-  const target = entry.targetPrice != null && Number.isFinite(entry.targetPrice) ? entry.targetPrice : null
-  if (stop == null && target == null) return null
-
+  const stop =
+    entry.stopPrice != null && Number.isFinite(entry.stopPrice) && entry.stopPrice > 0
+      ? entry.stopPrice
+      : null
+  const target =
+    entry.targetPrice != null && Number.isFinite(entry.targetPrice) && entry.targetPrice > 0
+      ? entry.targetPrice
+      : null
   const cost = entry.addedPrice
+  if ((stop == null && target == null) || !Number.isFinite(cost) || cost <= 0) return null
   const cur =
     quote?.price != null && Number.isFinite(quote.price) && quote.price > 0 ? quote.price : null
   const points = [cost]
@@ -1464,9 +1560,15 @@ function buildTargetGauge(entry: WatchEntry, quote?: WatchQuote): TargetGauge | 
   }
 }
 
-function InlineCodeCopy({ code }: { code: string }) {
-  const { copied, failed, copy } = useCopyFeedback(1400, code)
-
+function InlineCodeCopy({
+  code,
+  copied,
+  onCopyCode,
+}: {
+  code: string
+  copied: boolean
+  onCopyCode: (code: string) => void
+}) {
   return (
     <button
       type="button"
@@ -1474,10 +1576,10 @@ function InlineCodeCopy({ code }: { code: string }) {
       title="点击复制股票代码"
       onClick={(e) => {
         e.stopPropagation()
-        void copy(code)
+        void onCopyCode(code)
       }}
     >
-      {copied ? "已复制 ✓" : failed ? "复制失败" : code}
+      {copied ? "已复制 ✓" : code}
     </button>
   )
 }
@@ -1489,6 +1591,8 @@ const WatchTableRow = memo(function WatchTableRow({
   selectable,
   selected,
   active,
+  copied,
+  onCopyCode,
   onToggleSelect,
   pending,
   removing,
@@ -1503,6 +1607,8 @@ const WatchTableRow = memo(function WatchTableRow({
   selectable: boolean
   selected: boolean
   active: boolean
+  copied: boolean
+  onCopyCode: (code: string) => void
   onToggleSelect: (code: string) => void
   onOpen: (entry: WatchEntry) => void
 }) {
@@ -1516,7 +1622,15 @@ const WatchTableRow = memo(function WatchTableRow({
   return (
     <tr
       data-stock-code={item.code}
+      tabIndex={0}
       className={`${pending ? "is-pending" : ""} ${selected ? "is-selected" : ""} ${active ? "is-active" : ""} ${alertClass}`.trim()}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault()
+          onOpen(item)
+        }
+      }}
       onClick={(e) => {
         const target = e.target as HTMLElement | null
         if (target?.closest("button, a, input, label, select")) return
@@ -1525,7 +1639,7 @@ const WatchTableRow = memo(function WatchTableRow({
       }}
     >
       {selectable ? (
-        <td className="watch-check-col" onClick={(e) => e.stopPropagation()}>
+        <td className="watch-check-col sticky-col-check" onClick={(e) => e.stopPropagation()}>
           <input
             type="checkbox"
             aria-label={`选择 ${item.name} ${item.code}`}
@@ -1534,19 +1648,20 @@ const WatchTableRow = memo(function WatchTableRow({
           />
         </td>
       ) : null}
-      {columns.map((id) => {
+      {columns.map((id, colIdx) => {
         const column = columnById(id)
         const cell = watchCell(id, item, quote)
         const numeric = column.kind !== "text" && column.kind !== "date"
         const tone = id === "todayPct" || id === "sinceAdded" ? pctClass(cell.kind === "number" ? cell.value : null) : ""
+        const pinClass = colIdx === 0 ? "sticky-col-first" : ""
         return (
-          <td key={id} className={`${numeric ? "num" : ""} ${tone}`.trim()}>
+          <td key={id} className={`${numeric ? "num" : ""} ${tone} ${pinClass}`.trim()}>
             {id === "name" ? (
               <button type="button" className="watch-name" onClick={() => onOpen(item)}>
                 <strong>{item.name}</strong>
               </button>
             ) : id === "code" ? (
-              <InlineCodeCopy code={item.code} />
+              <InlineCodeCopy code={item.code} copied={copied} onCopyCode={onCopyCode} />
             ) : id === "group" ? (
               item.group?.trim() ? <span className="watch-group-tag">{item.group.trim()}</span> : "--"
             ) : id === "alert" ? (
@@ -1585,8 +1700,13 @@ function columnLabel(key: WatchSortKey): string {
 
 function SortButton({ label, active, dir, onClick }: { label: string; active: boolean; dir: WatchSortDir; onClick: () => void }) {
   return (
-    <button type="button" className={active ? "on" : ""} onClick={onClick}>
-      {label}{active ? (dir === "asc" ? " ↑" : " ↓") : ""}
+    <button type="button" className={`watch-sort-th-btn${active ? " on" : ""}`} onClick={onClick}>
+      <span>{label}</span>
+      {active ? (
+        <span aria-hidden="true">{dir === "asc" ? "↑" : "↓"}</span>
+      ) : (
+        <span className="watch-sort-idle" aria-hidden="true">⇅</span>
+      )}
     </button>
   )
 }
@@ -1597,7 +1717,11 @@ const WatchCard = memo(function WatchCard({
   selectable,
   selected,
   active,
+  copied,
+  onCopyCode,
   onToggleSelect,
+  onRefresh,
+  refreshing,
   onOpen,
   onAnalyze,
   pending,
@@ -1610,7 +1734,11 @@ const WatchCard = memo(function WatchCard({
   selectable: boolean
   selected: boolean
   active: boolean
+  copied: boolean
+  onCopyCode: (code: string) => void
   onToggleSelect: (code: string) => void
+  onRefresh: () => void
+  refreshing: boolean
   onOpen: (entry: WatchEntry) => void
 }) {
   const change = changeSinceAdded(item.addedPrice, quote?.price)
@@ -1637,7 +1765,15 @@ const WatchCard = memo(function WatchCard({
   return (
     <article
       data-stock-code={item.code}
+      tabIndex={0}
       className={`watch-card ${pending ? "is-pending" : ""} ${selected ? "is-selected" : ""} ${active ? "is-active" : ""} ${alertToneClass}`.trim()}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault()
+          onOpen(item)
+        }
+      }}
       onClick={(e) => {
         const target = e.target as HTMLElement | null
         if (target?.closest("button, a, input, label, select")) return
@@ -1666,7 +1802,7 @@ const WatchCard = memo(function WatchCard({
           >
             <strong>{item.name}</strong>
           </button>
-          <InlineCodeCopy code={item.code} />
+          <InlineCodeCopy code={item.code} copied={copied} onCopyCode={onCopyCode} />
           {industry || market ? (
             <span className="watch-card-meta-tag" title={`${market}${industry ? ` · ${industry}` : ""}`}>
               {industry || market}
@@ -1782,10 +1918,20 @@ const WatchCard = memo(function WatchCard({
             {quote?.volumeRatio != null ? <span>量比 {quote.volumeRatio.toFixed(2)}</span> : null}
             {quote?.amount != null ? <span>额 {formatAmount(quote.amount) || "0.00万"}</span> : null}
           </>
+        ) : quote ? (
+          <span className="muted">行情已同步 · 暂无额外量价指标</span>
         ) : (
-          <span className="muted">
-            {quote ? "行情已同步 · 暂无额外量价指标" : "点击刷新行情同步实时现价与量比"}
-          </span>
+          <button
+            type="button"
+            className="watch-sync-link"
+            disabled={refreshing}
+            onClick={(e) => {
+              e.stopPropagation()
+              onRefresh()
+            }}
+          >
+            {refreshing ? "正在同步实时行情…" : "点击刷新行情同步实时现价与量比"}
+          </button>
         )}
         <span className="watch-card-source">{sourceLabel(item.source)}</span>
       </div>

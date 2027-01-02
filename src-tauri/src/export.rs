@@ -43,11 +43,25 @@ const EXTRA_FIELDS: &[&str] = &[
     "炸板次数",
     "涨停统计",
     "流通市值",
+    "总市值",
+    "筛选条件",
     "今开涨幅",
     "实体涨幅",
     "昨日连板",
     "昨日封板",
     "近日涨幅",
+    "筹码获利盘",
+    "筹码集中度",
+    "筹码成本",
+    "筹码主峰",
+    "距高点",
+    "MA5乖离",
+    "MA20乖离",
+    "均线多头",
+    "阳阴量比",
+    "近5日涨幅",
+    "近5日均换手",
+    "筹码样本日",
 ];
 
 const LADDER_TEMPLATE: &str = include_str!("../templates/ladder.html");
@@ -296,10 +310,30 @@ fn generate_html_content(snapshot: &Snapshot) -> String {
     .into_owned()
 }
 
+/// 前端本地生成的 `.xlsx` 导出字节上限（4 MB）。
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub const MAX_XLSX_EXPORT_BYTES: usize = 4_000_000;
+
+/// 将 Android 等平台通过 JSON 数组传入的 IPC 字节体解码为 `Vec<u8>`，先校验长度上限再分配。
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub fn decode_json_bytes(values: &[serde_json::Value], max_len: usize) -> Result<Vec<u8>, String> {
+    if values.len() > max_len {
+        return Err("不是有效的 Excel 文件".into());
+    }
+    let mut out = Vec::with_capacity(values.len());
+    for v in values {
+        let Some(byte) = v.as_u64().and_then(|n| u8::try_from(n).ok()) else {
+            return Err("导出内容无效".into());
+        };
+        out.push(byte);
+    }
+    Ok(out)
+}
+
 /// 把前端本地生成的 xlsx 写入用户选择的路径，或移动端应用导出目录。
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub fn write_xlsx_export(base: &Path, path: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    if bytes.len() < 4 || bytes.len() > 4_000_000 || &bytes[..4] != b"PK\x03\x04" {
+    if bytes.len() < 4 || bytes.len() > MAX_XLSX_EXPORT_BYTES || &bytes[..4] != b"PK\x03\x04" {
         return Err("不是有效的 Excel 文件".into());
     }
     let dest = join_export_path(base, path)?;
@@ -579,6 +613,17 @@ mod tests {
             "/tmp/自选 2026.xlsx"
         );
         assert!(percent_decode_utf8("%zz").is_err());
+        // Android postMessage IPC JSON 字节数组解码校验
+        let json_vals = vec![
+            serde_json::json!(0x50),
+            serde_json::json!(0x4b),
+            serde_json::json!(0x03),
+            serde_json::json!(0x04),
+        ];
+        assert_eq!(decode_json_bytes(&json_vals, MAX_XLSX_EXPORT_BYTES).unwrap(), b"PK\x03\x04");
+        assert!(decode_json_bytes(&[serde_json::json!(256)], MAX_XLSX_EXPORT_BYTES).is_err());
+        assert!(decode_json_bytes(&[serde_json::json!(-1)], MAX_XLSX_EXPORT_BYTES).is_err());
+        assert!(decode_json_bytes(&json_vals, 2).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -621,6 +666,9 @@ mod tests {
         assert!(!html.contains("</script><script>alert(1)</script>"));
         assert!(!html.contains("\" onclick=\"x"));
         assert!(html.contains("&quot; onclick=&quot;x"));
+        assert!(!html.contains("startRefresh"));
+        assert!(EXTRA_FIELDS.contains(&"总市值"));
+        assert!(EXTRA_FIELDS.contains(&"筛选条件"));
         assert_eq!(escape_csv("line1\rline2"), "\"line1\rline2\"");
         assert_eq!(escape_csv("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
         assert_eq!(escape_csv("  =SUM(A1)"), "'  =SUM(A1)");

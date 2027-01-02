@@ -77,6 +77,10 @@ export function loadHolderCount(code: string): Promise<HolderCount> {
   return holderCache.load(code)
 }
 
+export function peekHolderCount(code: string): HolderCount | undefined {
+  return holderCache.peek(code)
+}
+
 export function clearHolderCount(code?: string) {
   holderCache.clear(code)
 }

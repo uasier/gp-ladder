@@ -11,6 +11,7 @@ import { copyText } from "../clipboard"
 import { useDialogFocus } from "../hooks/useDialogFocus"
 import { useIsMobile } from "../hooks/useIsMobile"
 import { useSheetSwipeClose } from "../hooks/useMobileGestures"
+import { parseTimestamp } from "../time"
 import { AnalysisArticle } from "./AnalysisArticle"
 
 type Props = {
@@ -38,8 +39,9 @@ function scoreTone(score: number | null): string {
 
 function formatRecordTime(raw: string): string {
   if (!raw) return "--"
-  const parsed = new Date(raw)
-  if (Number.isNaN(parsed.getTime())) return raw.slice(0, 16)
+  const ts = parseTimestamp(raw)
+  if (ts == null) return raw.slice(0, 16)
+  const parsed = new Date(ts)
   const pad = (n: number) => String(n).padStart(2, "0")
   return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
 }
@@ -60,6 +62,8 @@ export function AiHistoryModal({
   const [tab, setTab] = useState<"analyze" | "pick">("analyze")
   const [keyword, setKeyword] = useState(initialKeyword)
   const [pickKeyword, setPickKeyword] = useState("")
+  const [sceneFilter, setSceneFilter] = useState<"all" | "lxsz" | "zt" | "jjzt">("all")
+  const [analyzeSort, setAnalyzeSort] = useState<"time" | "score">("time")
   const [compareIds, setCompareIds] = useState<string[]>([])
   const [comparing, setComparing] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
@@ -94,11 +98,63 @@ export function AiHistoryModal({
     if (initialKeyword) setTab("analyze")
     setKeyword(initialKeyword)
     setPickKeyword("")
+    setSceneFilter("all")
+    setAnalyzeSort("time")
     setComparing(false)
     setConfirmClear(false)
     setPendingDeleteId(null)
     setCopyFeedback(null)
   }, [open, initialKeyword])
+
+  const escStateRef = useRef({
+    confirmClear,
+    pendingDeleteId,
+    comparing,
+    tab,
+    keyword,
+    pickKeyword,
+    onClose,
+  })
+  escStateRef.current = {
+    confirmClear,
+    pendingDeleteId,
+    comparing,
+    tab,
+    keyword,
+    pickKeyword,
+    onClose,
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
+      if (e.key !== "Escape") return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      const cur = escStateRef.current
+      const activeEl = typeof document !== "undefined" ? document.activeElement : null
+      const inSearchInput =
+        activeEl instanceof HTMLInputElement &&
+        panelRef.current?.contains(activeEl) &&
+        (activeEl.type === "search" || activeEl.type === "text")
+      if (cur.confirmClear) {
+        setConfirmClear(false)
+      } else if (cur.pendingDeleteId) {
+        setPendingDeleteId(null)
+      } else if (cur.comparing) {
+        setComparing(false)
+      } else if (inSearchInput && cur.tab === "analyze" && cur.keyword.trim()) {
+        setKeyword("")
+      } else if (inSearchInput && cur.tab === "pick" && cur.pickKeyword.trim()) {
+        setPickKeyword("")
+      } else {
+        cur.onClose()
+      }
+    }
+    window.addEventListener("keydown", onKeyDown, true)
+    return () => window.removeEventListener("keydown", onKeyDown, true)
+  }, [open])
 
   useEffect(() => {
     const valid = new Set(analyzeRecords.map((r) => r.id))
@@ -111,16 +167,22 @@ export function AiHistoryModal({
 
   const filteredAnalyze = useMemo(() => {
     const q = keyword.trim().toLowerCase()
-    if (!q) return analyzeRecords
-    return analyzeRecords.filter(
-      (r) =>
+    const base = analyzeRecords.filter((r) => {
+      if (sceneFilter !== "all" && r.scene !== sceneFilter) return false
+      if (!q) return true
+      return (
         r.code.toLowerCase().includes(q) ||
         r.name.toLowerCase().includes(q) ||
         r.scoreLabel.toLowerCase().includes(q) ||
         r.scoreReason.toLowerCase().includes(q) ||
-        r.analysis.toLowerCase().includes(q),
-    )
-  }, [analyzeRecords, keyword])
+        r.analysis.toLowerCase().includes(q)
+      )
+    })
+    if (analyzeSort === "score") {
+      return [...base].sort((a, b) => (b.score ?? -1) - (a.score ?? -1))
+    }
+    return base
+  }, [analyzeRecords, keyword, sceneFilter, analyzeSort])
 
   const filteredPick = useMemo(() => {
     const q = pickKeyword.trim().toLowerCase()
@@ -187,6 +249,7 @@ export function AiHistoryModal({
   return (
     <div
       className="modal-backdrop"
+      style={sheetSwipe.maskStyle}
       onMouseDown={(e) => {
         backdropDownRef.current = e.target === e.currentTarget
       }}
@@ -262,21 +325,71 @@ export function AiHistoryModal({
         </div>
 
         {tab === "analyze" ? (
-          <div id="ai-history-panel-analyze" role="tabpanel" aria-labelledby="ai-history-tab-analyze" style={{ display: "contents" }}>
+          <div id="ai-history-panel-analyze" role="tabpanel" aria-labelledby="ai-history-tab-analyze" className="ai-history-tabpanel">
             <div className="ai-history-toolbar">
               {comparing ? (
                 <span className="muted" style={{ fontSize: 12, flex: "1 1 auto" }}>
                   正在并排对比 {compareRecords.length} 条复盘记录
                 </span>
               ) : (
-                <input
-                  type="search"
-                  className="ai-history-search"
-                  placeholder="搜索代码、名称、评级或复盘正文…"
-                  aria-label="搜索复盘档案"
-                  value={keyword}
-                  onChange={(e) => setKeyword(e.target.value)}
-                />
+                <>
+                  <div className="ai-history-search-wrap">
+                    <input
+                      type="search"
+                      className="ai-history-search"
+                      placeholder="搜索代码、名称、评级或复盘正文…"
+                      aria-label="搜索复盘档案"
+                      value={keyword}
+                      onChange={(e) => setKeyword(e.target.value)}
+                    />
+                    {keyword ? (
+                      <button
+                        type="button"
+                        className="ai-search-clear"
+                        aria-label="清空搜索"
+                        onClick={() => setKeyword("")}
+                      >
+                        ✕
+                      </button>
+                    ) : null}
+                  </div>
+                  {analyzeRecords.length > 0 && (keyword.trim() || sceneFilter !== "all") ? (
+                    <span className="ai-history-count font-mono">
+                      显示 {filteredAnalyze.length}/{analyzeRecords.length}
+                    </span>
+                  ) : null}
+                  {analyzeRecords.length > 0 ? (
+                    <div className="ai-history-filters" role="group" aria-label="按场景筛选与排序">
+                      {(
+                        [
+                          ["all", "全部"],
+                          ["lxsz", "连涨"],
+                          ["zt", "涨停"],
+                          ["jjzt", "昨涨今红"],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          className={`ai-filter-pill${sceneFilter === key ? " on" : ""}`}
+                          aria-pressed={sceneFilter === key}
+                          onClick={() => setSceneFilter(key)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className={`ai-filter-pill${analyzeSort === "score" ? " on" : ""}`}
+                        aria-pressed={analyzeSort === "score"}
+                        onClick={() => setAnalyzeSort((s) => (s === "time" ? "score" : "time"))}
+                        title="在按时间倒序与按短线评分高到低之间切换"
+                      >
+                        {analyzeSort === "score" ? "评分↓" : "时间↓"}
+                      </button>
+                    </div>
+                  ) : null}
+                </>
               )}
               {comparing ? (
                 <button type="button" className="btn primary" onClick={() => setComparing(false)}>
@@ -383,8 +496,15 @@ export function AiHistoryModal({
                   ) : (
                     <>
                       <span>没有匹配的复盘记录</span>
-                      <button type="button" className="btn" onClick={() => setKeyword("")}>
-                        清空搜索
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setKeyword("")
+                          setSceneFilter("all")
+                        }}
+                      >
+                        清空筛选
                       </button>
                     </>
                   )}
@@ -395,7 +515,15 @@ export function AiHistoryModal({
                     const checked = compareIds.includes(rec.id)
                     const delta = scoreDeltaForRecord(analyzeRecords, rec)
                     return (
-                      <li key={rec.id} className={`ai-history-item${checked ? " is-checked" : ""}`}>
+                      <li
+                        key={rec.id}
+                        className={`ai-history-item is-clickable${checked ? " is-checked" : ""}`}
+                        onClick={(e) => {
+                          if ((e.target as HTMLElement | null)?.closest("button, input, label, a")) return
+                          onReopenAnalyze(rec)
+                          onClose()
+                        }}
+                      >
                         <label className="ai-history-check">
                           <input
                             type="checkbox"
@@ -433,7 +561,7 @@ export function AiHistoryModal({
                         <div className="ai-history-actions">
                           <button
                             type="button"
-                            className="btn"
+                            className="btn primary"
                             onClick={() => {
                               onReopenAnalyze(rec)
                               onClose()
@@ -464,7 +592,7 @@ export function AiHistoryModal({
                           ) : (
                             <button
                               type="button"
-                              className="btn danger"
+                              className="btn ai-del-ghost"
                               aria-label={`删除 ${rec.name} 复盘记录`}
                               onClick={() => setPendingDeleteId(rec.id)}
                             >
@@ -480,17 +608,34 @@ export function AiHistoryModal({
             </div>
           </div>
         ) : (
-          <div id="ai-history-panel-pick" role="tabpanel" aria-labelledby="ai-history-tab-pick" style={{ display: "contents" }}>
+          <div id="ai-history-panel-pick" role="tabpanel" aria-labelledby="ai-history-tab-pick" className="ai-history-tabpanel">
             {pickRecords.length > 0 ? (
               <div className="ai-history-toolbar">
-                <input
-                  type="search"
-                  className="ai-history-search"
-                  placeholder="搜索选股标的、代码、榜单或综述…"
-                  aria-label="搜索 AI 选股档案"
-                  value={pickKeyword}
-                  onChange={(e) => setPickKeyword(e.target.value)}
-                />
+                <div className="ai-history-search-wrap">
+                  <input
+                    type="search"
+                    className="ai-history-search"
+                    placeholder="搜索选股标的、代码、榜单或综述…"
+                    aria-label="搜索 AI 选股档案"
+                    value={pickKeyword}
+                    onChange={(e) => setPickKeyword(e.target.value)}
+                  />
+                  {pickKeyword ? (
+                    <button
+                      type="button"
+                      className="ai-search-clear"
+                      aria-label="清空搜索"
+                      onClick={() => setPickKeyword("")}
+                    >
+                      ✕
+                    </button>
+                  ) : null}
+                </div>
+                {pickKeyword.trim() ? (
+                  <span className="ai-history-count font-mono">
+                    显示 {filteredPick.length}/{pickRecords.length}
+                  </span>
+                ) : null}
               </div>
             ) : null}
             <div className="ai-history-body">
@@ -510,7 +655,15 @@ export function AiHistoryModal({
               ) : (
                 <ul className="ai-history-list">
                   {filteredPick.map((rec) => (
-                    <li key={rec.id} className="ai-history-item">
+                    <li
+                      key={rec.id}
+                      className="ai-history-item is-clickable"
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement | null)?.closest("button, input, label, a")) return
+                        onReopenPick(rec)
+                        onClose()
+                      }}
+                    >
                       <div className="ai-history-main">
                         <div className="ai-history-row">
                           <span className="ai-scene-pill">{sceneLabel(rec.result.scene)}</span>
@@ -570,7 +723,7 @@ export function AiHistoryModal({
                         ) : (
                           <button
                             type="button"
-                            className="btn danger"
+                            className="btn ai-del-ghost"
                             aria-label="删除该条选股记录"
                             onClick={() => setPendingDeleteId(rec.id)}
                           >

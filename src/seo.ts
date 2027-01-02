@@ -12,7 +12,7 @@ export const RELEASES_URL = `${REPO_URL}/releases`
  * 上限 350 字符；中文名打头，附带 gp-ladder，避免和同名 LadderGP 科研仓库撞车。
  */
 export const GITHUB_DESCRIPTION =
-  "连涨天梯 (gp-ladder)：A股连涨榜、东方财富涨停天梯与昨日涨停工作台，支持 90 日 K 线、自选提醒与 AI 复盘。Open-source A-share app for macOS / Windows / Android."
+  "连涨天梯 (gp-ladder)：A股连涨榜、涨停天梯、7 大内置量化策略与昨日涨停工作台，支持 260 日 K 线与 CYQ 筹码诊断、自选提醒与 DeepSeek 流式复盘。Open-source A-share app for macOS / Windows / Android."
 
 /** GitHub Topics，最多 20 个；英文精确匹配 github.com/topics/* 聚合页。 */
 export const GITHUB_TOPICS = [
@@ -40,16 +40,18 @@ export const GITHUB_TOPICS = [
 
 export const SITE_NAME = "连涨天梯"
 
-/** 首页 title：约 25–30 个汉字，覆盖三个榜单名称。 */
-export const TITLE = "连涨天梯 - A股连涨榜、涨停天梯与昨日涨停工作台"
+/** 首页 title：覆盖连涨、涨停、策略与筹码核心定位。 */
+export const TITLE = "连涨天梯 - A股连涨、涨停梯队、量化策略与 CYQ 筹码工作台"
 
 /** 首页 description：约 80–120 字，给百度/Google 摘要用。 */
 export const DESCRIPTION =
-  "连涨天梯是开源的 A 股桌面与 Android 行情工作台：本机行情库计算连涨天梯与涨停连板，叠加东方财富涨停池、昨日涨停、90 日 K 线、板块热度、自选提醒与 DeepSeek 短线复盘。"
+  "连涨天梯是开源的 A 股桌面与 Android 行情工作台：智能增量同步全市场日线，内置 7 大量化策略、260 日 K 线与 CYQ 筹码诊断、自选池盈亏游标与 DeepSeek 流式复盘。"
 
 export const KEYWORDS = [
   "连涨天梯",
   "涨停天梯",
+  "量化策略",
+  "CYQ筹码",
   "昨日涨停",
   "连涨榜",
   "涨停池",
@@ -58,11 +60,10 @@ export const KEYWORDS = [
   "东方财富",
   "A股",
   "短线",
-  "竞价",
   "gp-ladder",
 ].join(",")
 
-export const OG_IMAGE_ALT = "连涨天梯：A股连涨榜、涨停天梯与昨日涨停工作台"
+export const OG_IMAGE_ALT = "连涨天梯：A股连涨、涨停、量化策略与 CYQ 筹码工作台"
 
 export const OG_IMAGE_URL = `${SITE_URL}/og.png`
 
@@ -143,17 +144,17 @@ export const FAQ_ITEMS: { question: string; answer: string }[] = [
   {
     question: "连涨天梯是什么软件？",
     answer:
-      "连涨天梯是开源的 A 股行情浏览工作台，可在 macOS、Windows 和 Android 上使用。它由本机行情库计算连涨榜与涨停连板，叠加东方财富涨停池、昨日涨停与实时行情，支持 K 线、筛选、自选提醒与导出，不构成投资建议。",
+      "连涨天梯是开源的 A 股行情与策略工作台，可在 macOS、Windows 和 Android 上使用。它以 SQLite WAL 本地行情库智能增量同步全市场，内置 7 大量化策略、260 日前复权 K 线与 CYQ 筹码分布峰、自选池盈亏追踪及 DeepSeek 流式复盘，不构成投资建议。",
   },
   {
-    question: "连涨榜、涨停天梯和昨日涨停分别看什么？",
+    question: "连涨、涨停、策略和自选池分别看什么？",
     answer:
-      "连涨榜按本机行情库收盘价计算连续上涨天数与累计涨幅；涨停天梯结合连板高度与东方财富涨停池封板数据；昨日涨停看昨天涨停、今日竞价后仍红盘且涨幅在 2% 到 8% 的标的。",
+      "连涨页追踪全市场连涨天数与连续每日涨幅；涨停页结合连板高度、首封时间与炸板次数；策略页内置筹码轻·蓄势突破、真空低波、3–5 日趋势、稳健小阳、昨涨今红、早盘首板、低吸吸筹 7 套量化筛选模型；自选池提供分组、批量导入、KPI 概览与目标/止损价提醒。",
   },
   {
     question: "数据从哪里来？需要一直联网吗？",
     answer:
-      "行情与涨停池来自东方财富及交易所公开数据，连涨与连板由本机行情库计算。打开软件只读本地快照；点击「刷新」才会联网同步。数据源结构若变更，解析可能失败。",
+      "行情与涨停池来自东方财富及交易所公开数据（支持腾讯备源自动降级），采用智能增量同步：盘中仅拉取当日单通道，盘后或休市零重复复用。打开软件只读本地快照，点击「刷新」才会联网同步。",
   },
   {
     question: "如何下载连涨天梯？",

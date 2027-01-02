@@ -35,7 +35,6 @@ const MAX_DATACENTER_PAGES: u32 = 40;
 const SZSE_URL: &str = "https://www.szse.cn/api/report/ShowReport/data";
 const MAX_SZSE_PAGES: u32 = 300;
 const MAX_CACHE_ENTRIES: usize = 32;
-const LIVE_DATE_TTL: Duration = Duration::from_secs(60);
 const LIVE_CLOCK_DEDUP_TTL: Duration = Duration::from_secs(3);
 
 type HistoryCache = HashMap<(String, bool), Arc<DailyQuotes>>;
@@ -75,11 +74,7 @@ pub fn trim_caches() {
             }
         }
     }
-    if let Ok(mut guard) = LIVE_QUOTE_DATE.lock() {
-        if guard.as_ref().is_some_and(|(at, _)| at.elapsed() >= LIVE_DATE_TTL) {
-            *guard = None;
-        }
-    }
+    // LIVE_QUOTE_DATE 单调递增，用于 known_newer_live_date 跳过历史日无效探针，无需按 TTL 清除。
     if let Ok(mut guard) = LIVE_CLOCK_CACHE.lock() {
         if guard
             .as_ref()
@@ -163,7 +158,9 @@ pub(crate) fn probe_market_clock(cancel: Option<&AtomicBool>) -> Result<MarketCl
         finalized_close,
     };
     if let Ok(mut guard) = LIVE_QUOTE_DATE.lock() {
-        *guard = Some((Instant::now(), date));
+        if guard.as_ref().is_none_or(|(_, cur)| date >= *cur) {
+            *guard = Some((Instant::now(), date));
+        }
     }
     if let Ok(mut guard) = LIVE_CLOCK_CACHE.lock() {
         *guard = Some((Instant::now(), clock.clone()));
@@ -223,9 +220,8 @@ fn fetch_live_bundle_via_ulist(
     on_progress(&format!("正在增量拉取 {date} 实时全市场 1/{total_batches}"));
     let queue = Mutex::new(chunks.into_iter().rev().collect::<Vec<_>>());
     let collected = Mutex::new(Vec::<Vec<Value>>::with_capacity(total_batches));
-    let failed_batches = AtomicUsize::new(0);
+    let failed_chunks = Mutex::new(Vec::<(String, String)>::new());
     let completed = AtomicUsize::new(0);
-    let last_err = Mutex::new(String::new());
     let workers = 4.min(total_batches);
     let report_lock = Mutex::new(on_progress);
 
@@ -233,9 +229,8 @@ fn fetch_live_bundle_via_ulist(
         for _ in 0..workers {
             let queue = &queue;
             let collected = &collected;
-            let failed_batches = &failed_batches;
+            let failed_chunks = &failed_chunks;
             let completed = &completed;
-            let last_err = &last_err;
             let report_lock = &report_lock;
             scope.spawn(move || loop {
                 if is_cancelled(cancel) {
@@ -252,7 +247,7 @@ fn fetch_live_bundle_via_ulist(
                     ("fltt", "2".into()),
                     ("invt", "2".into()),
                     ("fields", CLIST_FIELDS.into()),
-                    ("secids", secids),
+                    ("secids", secids.clone()),
                 ];
                 match quotes::fetch_ulist_with_retry(&query, Duration::from_secs(12), cancel) {
                     Ok(items) => {
@@ -262,9 +257,8 @@ fn fetch_live_bundle_via_ulist(
                     }
                     Err(err) if err == "已取消" => break,
                     Err(err) => {
-                        failed_batches.fetch_add(1, Ordering::Relaxed);
-                        if let Ok(mut slot) = last_err.lock() {
-                            *slot = err;
+                        if let Ok(mut failed) = failed_chunks.lock() {
+                            failed.push((secids, err));
                         }
                     }
                 }
@@ -280,6 +274,48 @@ fn fetch_live_bundle_via_ulist(
     if is_cancelled(cancel) {
         return Err("已取消".into());
     }
+
+    // 对偶发失败的少数批次自动退避重试 1 次，避免静默丢批并污染盘后终态快照。
+    let mut failed_list = failed_chunks
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut last_err = failed_list
+        .last()
+        .map(|(_, e)| e.clone())
+        .unwrap_or_default();
+    if !failed_list.is_empty() && failed_list.len() <= 4 {
+        let mut still_failed = Vec::new();
+        for (secids, _) in failed_list.drain(..) {
+            if is_cancelled(cancel) {
+                return Err("已取消".into());
+            }
+            std::thread::sleep(Duration::from_millis(350));
+            if is_cancelled(cancel) {
+                return Err("已取消".into());
+            }
+            let query = [
+                ("fltt", "2".into()),
+                ("invt", "2".into()),
+                ("fields", CLIST_FIELDS.into()),
+                ("secids", secids.clone()),
+            ];
+            match quotes::fetch_ulist_with_retry(&query, Duration::from_secs(12), cancel) {
+                Ok(items) => {
+                    if let Ok(mut guard) = collected.lock() {
+                        guard.push(items);
+                    }
+                }
+                Err(err) if err == "已取消" => return Err(err),
+                Err(err) => {
+                    last_err = err.clone();
+                    still_failed.push((secids, err));
+                }
+            }
+        }
+        failed_list = still_failed;
+    }
+    let remaining_failed = failed_list.len();
+
     let mut quote_map = HashMap::with_capacity(secid_pairs.len());
     let mut metrics_map = HashMap::with_capacity(secid_pairs.len());
     let mut max_quote_ts: Option<f64> = None;
@@ -292,10 +328,22 @@ fn fetch_live_bundle_via_ulist(
                 let metrics = QuoteMetrics::from_eastmoney(&item);
                 if let Some(ts) = metrics.quote_ts.filter(|v| v.is_finite() && *v > 0.0) {
                     max_quote_ts = Some(max_quote_ts.map_or(ts, |cur| cur.max(ts)));
+                    // 剔除时间戳早于目标交易日的停牌/过期报价，避免将停牌旧价误记为当日成交。
+                    if shanghai_date(ts).as_deref().is_some_and(|item_date| item_date < date) {
+                        continue;
+                    }
                 }
                 metrics_map.insert(quote.code.clone(), metrics);
                 quote_map.insert(quote.code.clone(), quote);
             }
+        }
+    }
+    // 校验批次最大行情时间戳确实属于目标交易日，防止 09:15 跨日切换窗口把当日行情错写到前一交易日。
+    if let Some(observed_date) = max_quote_ts.and_then(shanghai_date) {
+        if observed_date != date {
+            return Err(format!(
+                "ulist 实时快照交易日为 {observed_date}，与目标日 {date} 不一致，回退全市场通道"
+            ));
         }
     }
     let expected = secid_pairs.len();
@@ -304,24 +352,38 @@ fn fetch_live_bundle_via_ulist(
     if assembled.rows.len() < MIN_FULL_MARKET_QUOTES
         || assembled.rows.len().saturating_mul(100) < expected.saturating_mul(70)
     {
-        let err = last_err
-            .into_inner()
-            .unwrap_or_else(|e| e.into_inner());
-        return Err(if err.is_empty() {
+        return Err(if last_err.is_empty() {
             format!(
                 "实时行情有效报价不足（有效 {} / 预期 {expected}）",
                 assembled.rows.len()
             )
         } else {
-            format!("实时行情不完整: {err}")
+            format!("实时行情不完整: {last_err}")
         });
     }
-    let effective_final = finalized_close
+    let mut effective_final = finalized_close
         || max_quote_ts.is_some_and(|ts| {
             is_post_close_at(date, ts, Utc::now().with_timezone(&shanghai_offset()))
         });
     let mut assembled = assembled;
-    if effective_final {
+    if remaining_failed > 0 {
+        applog::warn(
+            "quotes",
+            format!(
+                "{date} ulist 增量快照仍有 {remaining_failed}/{total_batches} 批失败（已得 {}/{expected} 只）: {last_err}",
+                assembled.rows.len()
+            ),
+        );
+        // 盘后定稿或覆蓋不足 95% 时拒绝落盘残缺快照，交由外层回退 clist 通道补齐。
+        if effective_final || assembled.rows.len().saturating_mul(100) < expected.saturating_mul(95) {
+            return Err(format!(
+                "ulist 仍有 {remaining_failed} 批失败（{}/{expected} 只），回退全市场通道",
+                assembled.rows.len()
+            ));
+        }
+        effective_final = false;
+        assembled.source = "eastmoney-partial".into();
+    } else if effective_final {
         assembled.source = "eastmoney-close".into();
     }
     let bundle = LiveMarketBundle {
@@ -330,7 +392,10 @@ fn fetch_live_bundle_via_ulist(
         quotes: Arc::new(assembled),
         metrics: Arc::new(metrics_map),
     };
-    remember_live_bundle(&bundle);
+    // 仅完整快照写入跨板块复用缓存，避免盘中残缺批次污染后续刷新。
+    if remaining_failed == 0 {
+        remember_live_bundle(&bundle);
+    }
     applog::info(
         "quotes",
         format!(
@@ -347,14 +412,15 @@ pub(crate) fn discover_universe_codes_via_valuation(
 ) -> Result<Vec<String>, String> {
     let mut try_dates = vec![date.to_string()];
     if let Ok(parsed) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
-        for offset in 1..=7 {
+        // 覆盖春节/国庆 7-8 天长假窗口，最多向前回溯 14 个自然日 / 10 个工作日
+        for offset in 1..=14 {
             let d = parsed - chrono::Duration::days(offset);
             if !matches!(
                 chrono::Datelike::weekday(&d),
                 chrono::Weekday::Sat | chrono::Weekday::Sun
             ) {
                 try_dates.push(d.format("%Y-%m-%d").to_string());
-                if try_dates.len() >= 4 {
+                if try_dates.len() >= 10 {
                     break;
                 }
             }
@@ -454,11 +520,17 @@ pub(crate) fn fetch_live_market_bundle(
         Ok(LiveProbe::Match(first, total)) => {
             let (mut quotes, metrics, max_ts) =
                 fetch_live_rest_with_metrics(&clock.date, first, total, cancel)?;
-            let effective_final = clock.finalized_close
+            let is_partial = quotes.source == "eastmoney-partial";
+            let mut effective_final = clock.finalized_close
                 || max_ts.is_some_and(|ts| {
                     is_post_close_at(&clock.date, ts, Utc::now().with_timezone(&shanghai_offset()))
                 });
-            if effective_final {
+            if is_partial {
+                if effective_final {
+                    return Err("当日全市场行情分页缺失，拒绝写入盘后定稿".into());
+                }
+                effective_final = false;
+            } else if effective_final {
                 quotes.source = "eastmoney-close".into();
             }
             let bundle = LiveMarketBundle {
@@ -467,7 +539,9 @@ pub(crate) fn fetch_live_market_bundle(
                 quotes: Arc::new(quotes),
                 metrics: Arc::new(metrics),
             };
-            remember_live_bundle(&bundle);
+            if !is_partial {
+                remember_live_bundle(&bundle);
+            }
             Ok(bundle)
         }
         Ok(LiveProbe::OtherDate) => Err("实时列表日期与市场探针不一致".into()),
@@ -538,24 +612,49 @@ fn fetch_quotes(
     if let Some(cached) = cached_history(&date, with_exchange) {
         return Ok(cached);
     }
+    if let Some(bundle) = cached_live_bundle(&date, Duration::from_secs(60)) {
+        return Ok(bundle.quotes);
+    }
     applog::info("quotes", format!("正在获取 {date} 全市场基本行情"));
     match probe_live(&date, cancel) {
         Ok(LiveProbe::Match(first, total)) => {
             match fetch_live_rest_with_metrics(&date, first, total, cancel) {
                 Ok((mut quotes, metrics, max_ts)) => {
-                    let finalized = max_ts.is_some_and(|ts| {
+                    let is_partial = quotes.source == "eastmoney-partial";
+                    let mut finalized = max_ts.is_some_and(|ts| {
                         is_post_close_at(&date, ts, Utc::now().with_timezone(&shanghai_offset()))
                     });
-                    if finalized {
+                    if is_partial && finalized {
+                        applog::warn(
+                            "quotes",
+                            format!("{date} 当日实时分页残缺，盘后改查历史收盘数据源"),
+                        );
+                        return match fetch_historical(&date, with_exchange, cancel) {
+                            Ok((hist_quotes, complete)) => {
+                                let arc = Arc::new(hist_quotes);
+                                if complete {
+                                    remember_history(&date, with_exchange, &arc);
+                                }
+                                Ok(arc)
+                            }
+                            Err(hist) if hist == "已取消" => Err(hist),
+                            Err(hist) => Err(hist),
+                        };
+                    }
+                    if is_partial {
+                        finalized = false;
+                    } else if finalized {
                         quotes.source = "eastmoney-close".into();
                     }
                     let arc = Arc::new(quotes);
-                    remember_live_bundle(&LiveMarketBundle {
-                        date: date.clone(),
-                        finalized_close: finalized,
-                        quotes: Arc::clone(&arc),
-                        metrics: Arc::new(metrics),
-                    });
+                    if !is_partial {
+                        remember_live_bundle(&LiveMarketBundle {
+                            date: date.clone(),
+                            finalized_close: finalized,
+                            quotes: Arc::clone(&arc),
+                            metrics: Arc::new(metrics),
+                        });
+                    }
                     applog::info(
                         "quotes",
                         format!("{date} 当日行情 {} 只，来源 {}", arc.count, arc.source),
@@ -702,10 +801,11 @@ fn known_newer_live_date(date: &str) -> bool {
     let Ok(guard) = LIVE_QUOTE_DATE.lock() else {
         return false;
     };
-    let Some((at, live_date)) = guard.as_ref() else {
+    let Some((_, live_date)) = guard.as_ref() else {
         return false;
     };
-    at.elapsed() < LIVE_DATE_TTL && date < live_date.as_str()
+    // 严格早于已观测到的最新交易日的历史日期永不会再变回“实时日”，无需受 60 秒 TTL 限制。
+    date < live_date.as_str()
 }
 
 fn probe_live(date: &str, cancel: Option<&AtomicBool>) -> Result<LiveProbe, String> {
@@ -719,7 +819,9 @@ fn probe_live(date: &str, cancel: Option<&AtomicBool>) -> Result<LiveProbe, Stri
     match quote_date_of(&items) {
         Some(quote_date) => {
             if let Ok(mut guard) = LIVE_QUOTE_DATE.lock() {
-                *guard = Some((Instant::now(), quote_date.clone()));
+                if guard.as_ref().is_none_or(|(_, cur)| quote_date >= *cur) {
+                    *guard = Some((Instant::now(), quote_date.clone()));
+                }
             }
             if quote_date == date {
                 Ok(LiveProbe::Match(items, total))
@@ -799,6 +901,7 @@ fn fetch_live_rest_with_metrics(
             map.insert(quote.code.clone(), quote);
         }
     }
+    let mut had_page_failures = false;
     if pages > 1 {
         let queue = Mutex::new((2..=pages).rev().map(|page| page as u32).collect::<Vec<_>>());
         let extra = Mutex::new(Vec::<Vec<(DailyQuote, QuoteMetrics)>>::with_capacity(
@@ -891,6 +994,7 @@ fn fetch_live_rest_with_metrics(
             return Err(format!("东方财富第 {page} 页拉取失败: {err}"));
         }
         if !remaining_failures.is_empty() {
+            had_page_failures = true;
             applog::warn(
                 "quotes",
                 format!(
@@ -908,7 +1012,12 @@ fn fetch_live_rest_with_metrics(
             map.len()
         ));
     }
-    let assembled = assemble(date, "eastmoney-live", map)?;
+    let source = if had_page_failures {
+        "eastmoney-partial"
+    } else {
+        "eastmoney-live"
+    };
+    let assembled = assemble(date, source, map)?;
     // 盘前集合竞价期间（09:15–09:24）大多数股票尚无有效成交价，避免将仅含零星报价的快照写入全市场行情库。
     const MIN_FULL_MARKET_QUOTES: usize = 3_000;
     if assembled.rows.len() < MIN_FULL_MARKET_QUOTES
@@ -972,6 +1081,8 @@ fn fetch_historical(
         return Err("已取消".into());
     }
     let mut errors = Vec::new();
+    let mut val_err = false;
+    let mut szse_err = false;
     let mut has_valuation = false;
     let mut has_flow = false;
     let mut map = HashMap::with_capacity(5600);
@@ -985,7 +1096,10 @@ fn fetch_historical(
                 }
             }
         }
-        Err(err) => errors.push(err),
+        Err(err) => {
+            val_err = true;
+            errors.push(err);
+        }
     }
     match flow {
         Ok(rows) if rows.is_empty() => {}
@@ -997,7 +1111,11 @@ fn fetch_historical(
                 }
             }
         }
-        Err(err) => errors.push(err),
+        Err(err) => {
+            // 资金流表仅为换手补充源；当估值表已完备时，资金流偶发报错不应降级整日为 partial。
+            applog::warn("quotes", format!("{date} 资金流补充表不可用，降级仅用估值表收盘价: {err}"));
+            errors.push(err);
+        }
     }
     let mut used_szse = false;
     match szse {
@@ -1010,6 +1128,7 @@ fn fetch_historical(
         }
         Err(err) => {
             applog::warn("quotes", format!("{date} 深交所行情不可用，深市开高低收留空: {err}"));
+            szse_err = true;
             errors.push(err);
         }
     }
@@ -1029,10 +1148,10 @@ fn fetch_historical(
         .filter(|row| row.close.is_some() || row.open.is_some())
         .count();
     let has_eastmoney = has_valuation || has_flow;
-    // 估值表（RPT_VALUEANALYSIS_DET）已覆盖全市场 5500+ 收盘价与涨跌幅；历史日资金流表恒为空时同样视作完备历史收盘（eastmoney-val）。
-    let complete = errors.is_empty()
+    // 估值表（RPT_VALUEANALYSIS_DET）已覆盖全市场 5500+ 收盘价与涨跌幅；历史日资金流表空或瞬态失败时同样视作完备历史收盘（eastmoney-val）。
+    let complete = !val_err
         && has_valuation
-        && (!with_exchange || used_szse)
+        && (!with_exchange || (used_szse && !szse_err))
         && priced_count >= MIN_FULL_MARKET_QUOTES;
     let source = match (used_szse, has_eastmoney, has_flow, complete) {
         (true, true, _, true) => "eastmoney+szse",
@@ -1175,7 +1294,14 @@ fn fetch_clist_page(
         let full = format!(
             "{url}?pn={page}&pz={PAGE_SIZE}&po=1&np=1&fltt=2&invt=2&fid=f12&fs={CLIST_FS}&fields={CLIST_FIELDS}"
         );
-        match http::get_json(&full, &[], &headers, Duration::from_secs(12), trust_env) {
+        match http::get_json_cancelable(
+            &full,
+            &[],
+            &headers,
+            Duration::from_secs(12),
+            trust_env,
+            cancel,
+        ) {
             Ok(payload) => {
                 let total = payload
                     .pointer("/data/total")
@@ -1420,14 +1546,16 @@ fn fetch_datacenter_page(
         if is_cancelled(cancel) {
             return Err("已取消".into());
         }
-        match http::get_json(
+        match http::get_json_cancelable(
             DATACENTER_URL,
             &query,
             &headers,
             Duration::from_secs(15),
             trust_env,
+            cancel,
         ) {
             Ok(payload) => return Ok(payload),
+            Err(err) if err == "已取消" => return Err(err),
             Err(err) => last = err,
         }
     }

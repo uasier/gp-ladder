@@ -12,10 +12,10 @@ use crate::workspace;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Query, Request, State};
 use axum::http::header::{
-    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderValue, HOST, ORIGIN,
-    REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, HeaderValue, HOST,
+    IF_NONE_MATCH, ORIGIN, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
 };
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -35,6 +35,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tower_http::compression::CompressionLayer;
+use tower_http::CompressionLevel;
 use tower_http::services::{ServeDir, ServeFile};
 
 const MAX_WEB_EXPORT_FILES: usize = 50;
@@ -119,19 +120,49 @@ struct BoardQuery {
     board: Option<String>,
 }
 
+fn if_none_match_hits(headers: &HeaderMap, etag: &str) -> bool {
+    let Some(raw) = headers.get(IF_NONE_MATCH).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let target = etag.trim().strip_prefix("W/").unwrap_or(etag.trim());
+    raw.split(',').any(|part| {
+        let candidate = part.trim();
+        candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == target
+    })
+}
+
 async fn get_snapshot(
     State(st): State<AppState>,
     Query(q): Query<BoardQuery>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let cfg = st.settings.get()?;
     let state = Arc::clone(&st.refresh);
     let kind = BoardKind::parse(q.board.as_deref());
-    let bytes = block_in(move || Ok(refresh::load_ladder_json(state.as_ref(), &cfg, kind))).await?;
-    Ok((
+    let (bytes, etag) =
+        block_in(move || Ok(refresh::load_ladder_json_with_etag(state.as_ref(), &cfg, kind)))
+            .await?;
+    let etag_val = HeaderValue::from_str(&etag).ok();
+    if if_none_match_hits(&headers, &etag) {
+        let mut res = StatusCode::NOT_MODIFIED.into_response();
+        let h = res.headers_mut();
+        if let Some(val) = etag_val {
+            h.insert(ETAG, val);
+        }
+        h.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        return Ok(res);
+    }
+    let mut res = (
         [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
         Bytes::from_owner(bytes),
     )
-        .into_response())
+        .into_response();
+    let h = res.headers_mut();
+    if let Some(val) = etag_val {
+        h.insert(ETAG, val);
+    }
+    h.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    Ok(res)
 }
 
 async fn start_refresh(
@@ -302,6 +333,68 @@ async fn export_snapshot(
     })
     .await
     .map(Json)
+}
+
+#[derive(Deserialize, Default)]
+struct ExportDownloadQuery {
+    name: Option<String>,
+}
+
+async fn download_exported_file(
+    State(st): State<AppState>,
+    Query(q): Query<ExportDownloadQuery>,
+) -> Result<Response, ApiError> {
+    let raw = q.name.as_deref().unwrap_or("").trim();
+    if raw.is_empty()
+        || raw.contains('/')
+        || raw.contains('\\')
+        || raw.starts_with('.')
+        || raw.contains("..")
+    {
+        return Err(ApiError::bad("非法导出文件名"));
+    }
+    let target = st.exports_dir.join(raw);
+    let bytes = tokio::fs::read(&target)
+        .await
+        .map_err(|_| ApiError::status(StatusCode::NOT_FOUND, "导出文件不存在或已过期"))?;
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "html" => "text/html; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    let safe_ascii: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut encoded = String::with_capacity(raw.len() * 3);
+    for b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(*b as char);
+        } else {
+            encoded.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let disposition = format!("attachment; filename=\"{safe_ascii}\"; filename*=UTF-8''{encoded}");
+    let mut res = ([(CONTENT_TYPE, HeaderValue::from_static(mime))], bytes).into_response();
+    if let Ok(val) = HeaderValue::from_str(&disposition) {
+        res.headers_mut()
+            .insert(axum::http::header::CONTENT_DISPOSITION, val);
+    }
+    res.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(res)
 }
 
 struct CancelOnDropSseStream {
@@ -507,16 +600,134 @@ struct HistorySnapshotQuery {
     date: Option<String>,
 }
 
+struct CachedHistoryEntry {
+    key: (std::path::PathBuf, BoardKind, String, u64),
+    bytes: Arc<[u8]>,
+    etag: String,
+    touched: std::time::Instant,
+}
+
+fn history_snap_cache() -> &'static std::sync::Mutex<Vec<CachedHistoryEntry>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<CachedHistoryEntry>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn history_etag_for(bytes: &[u8], board: BoardKind, date: &str, db_gen: u64) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in board
+        .as_str()
+        .as_bytes()
+        .iter()
+        .chain(date.as_bytes())
+        .chain(&db_gen.to_le_bytes())
+        .chain(bytes)
+    {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!(
+        "W/\"hist-{}-g{}-{}-{:016x}\"",
+        board.as_str(),
+        db_gen,
+        bytes.len(),
+        h
+    )
+}
+
 async fn get_history_snapshot(
     State(st): State<AppState>,
     Query(q): Query<HistorySnapshotQuery>,
-) -> Result<Json<crate::types::Snapshot>, ApiError> {
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     let cfg = st.settings.get()?;
     let kind = BoardKind::parse(q.board.as_deref());
-    let date = q.date.unwrap_or_default();
-    block_in(move || service::get_history_snapshot(&cfg, kind, &date))
-        .await
-        .map(Json)
+    let date = q.date.unwrap_or_default().trim().to_string();
+    let cache_dir = crate::market_db::db_dir_near(&settings::resolved_cache_path(&cfg));
+    let today = chrono::Utc::now()
+        .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap())
+        .format("%Y-%m-%d")
+        .to_string();
+    let is_past_date = crate::market_db::is_iso_date(&date) && date < today;
+    let db_gen = crate::market_sqlite::db_write_generation();
+
+    let (bytes, etag) = if is_past_date {
+        let key = (cache_dir.clone(), kind, date.clone(), db_gen);
+        let hit = {
+            let mut guard = history_snap_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.iter_mut().find(|e| e.key == key).map(|e| {
+                e.touched = std::time::Instant::now();
+                (Arc::clone(&e.bytes), e.etag.clone())
+            })
+        };
+        if let Some(found) = hit {
+            found
+        } else {
+            let cfg_clone = Arc::clone(&cfg);
+            let date_clone = date.clone();
+            let snap =
+                block_in(move || service::get_history_snapshot(&cfg_clone, kind, &date_clone))
+                    .await?;
+            let raw = serde_json::to_vec(&snap)
+                .map_err(|e| ApiError::status(StatusCode::INTERNAL_SERVER_ERROR, format!("序列化历史快照失败: {e}")))?;
+            let after_gen = crate::market_sqlite::db_write_generation();
+            let etag = history_etag_for(&raw, kind, &date, after_gen);
+            let arc: Arc<[u8]> = Arc::from(raw);
+            if after_gen == db_gen {
+                let mut guard = history_snap_cache()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.retain(|e| {
+                    !(e.key.0 == key.0 && e.key.1 == key.1 && e.key.2 == key.2)
+                });
+                if guard.len() >= 4 {
+                    if let Some((oldest_idx, _)) =
+                        guard.iter().enumerate().min_by_key(|(_, e)| e.touched)
+                    {
+                        guard.remove(oldest_idx);
+                    }
+                }
+                guard.push(CachedHistoryEntry {
+                    key,
+                    bytes: Arc::clone(&arc),
+                    etag: etag.clone(),
+                    touched: std::time::Instant::now(),
+                });
+            }
+            (arc, etag)
+        }
+    } else {
+        let date_clone = date.clone();
+        let snap = block_in(move || service::get_history_snapshot(&cfg, kind, &date_clone)).await?;
+        let raw = serde_json::to_vec(&snap)
+            .map_err(|e| ApiError::status(StatusCode::INTERNAL_SERVER_ERROR, format!("序列化历史快照失败: {e}")))?;
+        let etag = history_etag_for(&raw, kind, &date, crate::market_sqlite::db_write_generation());
+        (Arc::from(raw), etag)
+    };
+
+    let etag_val = HeaderValue::from_str(&etag).ok();
+    if if_none_match_hits(&headers, &etag) {
+        let mut res = StatusCode::NOT_MODIFIED.into_response();
+        let h = res.headers_mut();
+        if let Some(val) = etag_val {
+            h.insert(ETAG, val);
+        }
+        h.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        return Ok(res);
+    }
+    let mut res = (
+        [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+        Bytes::from_owner(bytes),
+    )
+        .into_response();
+    let h = res.headers_mut();
+    if let Some(val) = etag_val {
+        h.insert(ETAG, val);
+    }
+    h.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    Ok(res)
 }
 
 async fn get_holder_count(
@@ -554,7 +765,12 @@ struct OpenReleaseBody {
 
 async fn check_update(Query(q): Query<UpdateQuery>) -> Result<Json<update::UpdateCheck>, ApiError> {
     let force = q.force.unwrap_or(0) != 0;
-    block_in(move || update::check_update(force)).await.map(Json)
+    let mut info = block_in(move || update::check_update(force)).await?;
+    // Web 模式运行在服务端（常见为 Linux 容器），不可将服务端平台的安装包推送给 macOS/Windows/移动端浏览器。
+    info.asset_name.clear();
+    info.asset_url.clear();
+    info.asset_digest.clear();
+    Ok(Json(info))
 }
 
 async fn list_releases() -> Result<Json<Vec<update::ReleaseInfo>>, ApiError> {
@@ -571,19 +787,15 @@ async fn open_release_page(Json(body): Json<OpenReleaseBody>) -> Result<Json<Val
 }
 
 async fn install_update() -> Result<Json<Value>, ApiError> {
-    // Web 模式不下载安装包，只返回 GitHub 资源地址给浏览器。
+    // Web 模式不代客户端挑选服务端架构包，统一返回官方 Release 页面地址供用户按本机系统下载。
     let info = block_in(|| update::check_update(true)).await?;
     if !info.available {
         return Err(ApiError::bad("当前已是最新版本"));
     }
-    let raw = if !info.asset_url.trim().is_empty() {
-        info.asset_url
-    } else if !info.html_url.trim().is_empty() {
-        info.html_url
-    } else {
-        return Err(ApiError::bad("GitHub Release 中没有适合当前系统的安装包"));
-    };
-    let path = update::validate_release_url(&raw)?;
+    if info.html_url.trim().is_empty() {
+        return Err(ApiError::bad("未获取到发布页地址"));
+    }
+    let path = update::validate_release_url(&info.html_url)?;
     Ok(Json(json!({ "path": path })))
 }
 
@@ -628,6 +840,7 @@ fn api_router() -> Router<AppState> {
         .route("/watchlist/quotes", post(watchlist_quotes))
         .route("/runtime", get(probe_runtime))
         .route("/export", post(export_snapshot))
+        .route("/export/download", get(download_exported_file))
         .route("/holders", get(get_holder_count))
         .route("/character", get(get_stock_character))
         .route("/kline", get(get_stock_kline))
@@ -835,7 +1048,9 @@ async fn csrf_and_security_headers(req: Request, next: Next) -> Response {
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html"));
     if is_api {
-        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if !headers.contains_key(CACHE_CONTROL) {
+            headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        }
     } else if is_immutable_asset && is_success && !is_html {
         headers.insert(
             CACHE_CONTROL,
@@ -878,7 +1093,7 @@ pub(crate) fn build_app(state: AppState, dist: &std::path::Path) -> Router {
         });
     }
 
-    app.layer(CompressionLayer::new())
+    app.layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
         .layer(middleware::from_fn(csrf_and_security_headers))
         .with_state(state)
 }
@@ -1049,8 +1264,31 @@ mod tests {
                 .send()
                 .map_err(|e| e.to_string())?;
             assert_eq!(snap.status().as_u16(), 200);
+            let snap_etag = snap
+                .headers()
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+                .expect("snapshot response should include ETag");
+            assert_eq!(
+                snap.headers()
+                    .get("cache-control")
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-cache")
+            );
             let snap_json: Value = snap.json().map_err(|e| e.to_string())?;
             assert_eq!(snap_json["count"].as_u64(), Some(1));
+
+            let snap_304 = client
+                .get(format!("{base}/api/snapshot"))
+                .header("If-None-Match", &snap_etag)
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(snap_304.status().as_u16(), 304);
+            assert_eq!(
+                snap_304.headers().get("etag").and_then(|v| v.to_str().ok()),
+                Some(snap_etag.as_str())
+            );
 
             let asset = client
                 .get(format!("{base}/assets/app-abc123.js"))
@@ -1146,6 +1384,24 @@ mod tests {
             let out_path = exp_body["path"].as_str().unwrap_or("");
             assert!(out_path.contains("exports") && out_path.ends_with("evil.json"));
             assert!(!std::path::Path::new("/tmp/escape/evil.json").exists());
+
+            let dl_ok = client
+                .get(format!("{base}/api/export/download?name=evil.json"))
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(dl_ok.status().as_u16(), 200);
+            assert!(dl_ok
+                .headers()
+                .get("content-disposition")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .contains("evil.json"));
+
+            let dl_bad = client
+                .get(format!("{base}/api/export/download?name=../snapshot.json"))
+                .send()
+                .map_err(|e| e.to_string())?;
+            assert_eq!(dl_bad.status().as_u16(), 400);
             Ok(())
         })
         .await

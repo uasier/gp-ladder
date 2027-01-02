@@ -150,6 +150,7 @@ enum LimitClass {
 struct CacheEntry {
     at: Instant,
     computed_on: NaiveDate,
+    computed_before_close: bool,
     view: Arc<CharacterView>,
 }
 
@@ -290,61 +291,61 @@ fn cached_kline_fresh(code: &str) -> Option<Arc<StockKlineView>> {
     })
 }
 
+/// 单飞拉取并缓存 260 日前复权 K 线，供 `lookup_stock_kline` 与 `fetch_and_evaluate` 共享，避免抽屉并发打开时重复请求 `fqt=1`。
+fn fetch_adjusted_kline_shared(code: &str) -> Result<Arc<StockKlineView>, String> {
+    if let Some(view) = cached_kline_fresh(code) {
+        return Ok(view);
+    }
+    let (tx, rx) = mpsc::channel();
+    let leader = {
+        let mut flights = kline_flight_map().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(waiters) = flights.get_mut(code) {
+            waiters.push(tx);
+            false
+        } else {
+            flights.insert(code.to_string(), Vec::new());
+            true
+        }
+    };
+    if !leader {
+        return rx.recv().unwrap_or_else(|_| Err("日 K 拉取未完成".into()));
+    }
+    let mut guard = KlineFlightGuard { code, result: None };
+    let fetched = if let Some(view) = cached_kline_fresh(code) {
+        Ok(view)
+    } else {
+        let secid = quote_secid(code).ok_or_else(|| "暂不支持该股票代码".to_string())?;
+        match fetch_kline(&secid, 1) {
+            Ok(parsed) if parsed.code == code && !parsed.bars.is_empty() => Ok(
+                cache_kline_bars(code, &parsed.name, &parsed.bars, "东方财富前复权日K"),
+            ),
+            Ok(_) | Err(_) => match fetch_tencent_kline(code, KLINE_LIMIT) {
+                Ok(parsed) if !parsed.bars.is_empty() => {
+                    applog::warn(
+                        "kline",
+                        format!("{code} 东方财富日 K 不可用，已切换腾讯财经日 K"),
+                    );
+                    Ok(cache_kline_bars(
+                        code,
+                        &parsed.name,
+                        &parsed.bars,
+                        "腾讯财经前复权日K",
+                    ))
+                }
+                Ok(_) => Err("日 K 数据源没有返回有效 K 线".into()),
+                Err(err) => Err(err),
+            },
+        }
+    };
+    guard.result = Some(fetched.clone());
+    drop(guard);
+    fetched
+}
+
 pub fn lookup_stock_kline(code: &str, limit: usize) -> Result<StockKlineView, String> {
     let code = normalize_code(code)?;
     let take = limit.clamp(10, KLINE_LIMIT);
-    let full = if let Some(view) = cached_kline_fresh(&code) {
-        view
-    } else {
-        let (tx, rx) = mpsc::channel();
-        let leader = {
-            let mut flights = kline_flight_map().lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(waiters) = flights.get_mut(&code) {
-                waiters.push(tx);
-                false
-            } else {
-                flights.insert(code.clone(), Vec::new());
-                true
-            }
-        };
-        if !leader {
-            rx.recv().unwrap_or_else(|_| Err("日 K 拉取未完成".into()))?
-        } else {
-            let mut guard = KlineFlightGuard {
-                code: &code,
-                result: None,
-            };
-            let fetched = if let Some(view) = cached_kline_fresh(&code) {
-                Ok(view)
-            } else {
-                let secid = quote_secid(&code).ok_or_else(|| "暂不支持该股票代码".to_string())?;
-                match fetch_kline(&secid, 1) {
-                    Ok(parsed) if parsed.code == code && !parsed.bars.is_empty() => Ok(
-                        cache_kline_bars(&code, &parsed.name, &parsed.bars, "东方财富前复权日K"),
-                    ),
-                    Ok(_) | Err(_) => match fetch_tencent_kline(&code, KLINE_LIMIT) {
-                        Ok(parsed) if !parsed.bars.is_empty() => {
-                            applog::warn(
-                                "kline",
-                                format!("{code} 东方财富日 K 不可用，已切换腾讯财经日 K"),
-                            );
-                            Ok(cache_kline_bars(
-                                &code,
-                                &parsed.name,
-                                &parsed.bars,
-                                "腾讯财经前复权日K",
-                            ))
-                        }
-                        Ok(_) => Err("日 K 数据源没有返回有效 K 线".into()),
-                        Err(err) => Err(err),
-                    },
-                }
-            };
-            guard.result = Some(fetched.clone());
-            drop(guard);
-            fetched?
-        }
-    };
+    let full = fetch_adjusted_kline_shared(&code)?;
     let start = full.bars.len().saturating_sub(take);
     Ok(StockKlineView {
         code: full.code.clone(),
@@ -508,6 +509,7 @@ fn lookup_cached(code: &str, fetch: impl Fn() -> Result<CharacterView, String>) 
             CacheEntry {
                 at: Instant::now(),
                 computed_on: now.date_naive(),
+                computed_before_close: is_before_close(now),
                 view: Arc::clone(view),
             },
         );
@@ -521,7 +523,10 @@ fn is_entry_fresh(entry: &CacheEntry, now: DateTime<FixedOffset>) -> bool {
     if entry.at.elapsed() >= CACHE_TTL {
         return false;
     }
-    if entry.view.dropped_today && (!is_before_close(now) || now.date_naive() > entry.computed_on) {
+    // 盘前/盘中算出的股性（无论当日 K 线是否已出）在 15:05 盘后或跨日后均须失效重算，避免锁死缺少当日收盘线的旧缓存。
+    if (entry.view.dropped_today || entry.computed_before_close)
+        && (!is_before_close(now) || now.date_naive() > entry.computed_on)
+    {
         return false;
     }
     true
@@ -539,7 +544,7 @@ fn fetch_and_evaluate(code: &str) -> Result<CharacterView, String> {
     let secid = quote_secid(code).ok_or_else(|| "暂不支持该股票代码".to_string())?;
     let (raw, adjusted) = std::thread::scope(|scope| {
         let raw_handle = scope.spawn(|| fetch_kline(&secid, 0));
-        let adj_handle = scope.spawn(|| fetch_kline(&secid, 1));
+        let adj_handle = scope.spawn(|| fetch_adjusted_kline_shared(code));
         (
             raw_handle
                 .join()
@@ -554,10 +559,13 @@ fn fetch_and_evaluate(code: &str) -> Result<CharacterView, String> {
     if raw.code != code || adjusted.code != code {
         return Err("日 K 返回的代码和请求不一致".into());
     }
-    let name = if !raw.name.is_empty() { raw.name } else { adjusted.name };
-    let _ = cache_kline_bars(code, &name, &adjusted.bars, "东方财富前复权日K");
+    let name = if !raw.name.is_empty() {
+        raw.name
+    } else {
+        adjusted.name.clone()
+    };
     let listing_start = raw.bars.len() < KLINE_LIMIT && adjusted.bars.len() < KLINE_LIMIT;
-    let days = join_bars(&raw.bars, &adjusted.bars);
+    let days = join_bars_from_kline(&raw.bars, &adjusted.bars);
     if days.is_empty() {
         return Ok(empty_view(code, &name, "日 K 没有可用的收盘价"));
     }
@@ -683,8 +691,11 @@ fn parse_kline_line(line: &str) -> Option<ParsedBar> {
     })
 }
 
-fn join_bars(raw: &[ParsedBar], adjusted: &[ParsedBar]) -> Vec<DayInput> {
-    let adjusted: HashMap<NaiveDate, &ParsedBar> = adjusted.iter().map(|bar| (bar.date, bar)).collect();
+fn join_bars_from_kline(raw: &[ParsedBar], adjusted: &[KlineBar]) -> Vec<DayInput> {
+    let adjusted: HashMap<NaiveDate, &KlineBar> = adjusted
+        .iter()
+        .filter_map(|bar| Some((NaiveDate::parse_from_str(&bar.date, "%Y-%m-%d").ok()?, bar)))
+        .collect();
     let mut days = Vec::new();
     for bar in raw {
         let Some(adj) = adjusted.get(&bar.date) else {
@@ -1479,11 +1490,22 @@ mod tests {
         let entry = CacheEntry {
             at: Instant::now(),
             computed_on: NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
+            computed_before_close: true,
             view: Arc::new(intraday),
         };
         assert!(is_entry_fresh(&entry, shanghai(2026, 4, 1, 14, 50)));
         assert!(!is_entry_fresh(&entry, shanghai(2026, 4, 1, 15, 6)));
         assert!(!is_entry_fresh(&entry, shanghai(2026, 4, 2, 10, 0)));
+
+        // 09:20 盘前算出的缓存（dropped_today = false）在 15:05 盘后也必须失效
+        let pre_open = CacheEntry {
+            at: Instant::now(),
+            computed_on: NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
+            computed_before_close: true,
+            view: Arc::new(blank_view("600519", "贵州茅台")),
+        };
+        assert!(is_entry_fresh(&pre_open, shanghai(2026, 4, 1, 10, 0)));
+        assert!(!is_entry_fresh(&pre_open, shanghai(2026, 4, 1, 15, 6)));
     }
 
     #[test]

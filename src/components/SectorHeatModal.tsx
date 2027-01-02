@@ -85,6 +85,7 @@ export function SectorHeatModal({
   return (
     <div
       className="modal-backdrop"
+      style={sheetSwipe.maskStyle}
       onMouseDown={(e) => {
         backdropDownRef.current = e.target === e.currentTarget
       }}
@@ -103,7 +104,7 @@ export function SectorHeatModal({
         aria-labelledby="sector-heat-title"
         tabIndex={-1}
       >
-        <div className="sheet-grab-bar" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
+        <div className="sheet-grab-bar is-flush" aria-hidden="true" {...sheetSwipe.handleTouchProps} />
         <header {...sheetSwipe.handleTouchProps}>
           <div>
             <h2 id="sector-heat-title">板块热度与梯队透视</h2>
@@ -121,20 +122,42 @@ export function SectorHeatModal({
         </header>
 
         <div className="sector-heat-controls">
-          <input
-            type="search"
-            className="sector-heat-search"
-            placeholder="搜索板块或领涨龙头…"
-            aria-label="搜索板块或领涨龙头"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+          <div className="sector-search-wrap">
+            <input
+              type="search"
+              className="sector-heat-search"
+              placeholder="搜索板块或领涨龙头…"
+              aria-label="搜索板块或领涨龙头"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === "Escape" && search) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setSearch("")
+                }
+              }}
+            />
+            {search ? (
+              <button
+                type="button"
+                className="sector-search-clear"
+                aria-label="清空板块搜索"
+                onClick={() => setSearch("")}
+              >
+                ✕
+              </button>
+            ) : null}
+          </div>
           <div className="sector-heat-sorts" role="group" aria-label="板块排序方式">
             {SORT_TABS.map((tab) => (
               <button
                 key={tab.key}
                 type="button"
-                className={sortBy === tab.key ? "on" : ""}
+                className={`${sortBy === tab.key ? "on" : ""}${
+                  tab.key === "highlightCount" || tab.key === "retailOutRatio" ? " sector-hide-sm" : ""
+                }`.trim()}
                 aria-pressed={sortBy === tab.key}
                 onClick={() => setSortBy(tab.key)}
               >
@@ -158,12 +181,61 @@ export function SectorHeatModal({
             <table className="sector-heat-table">
               <thead>
                 <tr>
-                  <th>行业板块</th>
-                  <th className="num">标的数</th>
-                  <th className="num">最高梯队</th>
-                  <th className="num">今日均涨</th>
-                  <th className="num sector-hide-sm">精选</th>
-                  <th className="num sector-hide-sm">散户净流出</th>
+                  <th>
+                    <button
+                      type="button"
+                      className={`sector-th-sort${sortBy === "heat" ? " is-active" : ""}`}
+                      onClick={() => setSortBy("heat")}
+                      title="按综合热度排序"
+                    >
+                      行业板块{sortBy === "heat" ? " ↓" : ""}
+                    </button>
+                  </th>
+                  <th className="num">
+                    <button
+                      type="button"
+                      className={`sector-th-sort${sortBy === "count" ? " is-active" : ""}`}
+                      onClick={() => setSortBy("count")}
+                    >
+                      标的数{sortBy === "count" ? " ↓" : ""}
+                    </button>
+                  </th>
+                  <th className="num">
+                    <button
+                      type="button"
+                      className={`sector-th-sort${sortBy === "maxDays" ? " is-active" : ""}`}
+                      onClick={() => setSortBy("maxDays")}
+                    >
+                      最高梯队{sortBy === "maxDays" ? " ↓" : ""}
+                    </button>
+                  </th>
+                  <th className="num">
+                    <button
+                      type="button"
+                      className={`sector-th-sort${sortBy === "avgTodayPct" ? " is-active" : ""}`}
+                      onClick={() => setSortBy("avgTodayPct")}
+                    >
+                      今日均涨{sortBy === "avgTodayPct" ? " ↓" : ""}
+                    </button>
+                  </th>
+                  <th className="num sector-hide-sm">
+                    <button
+                      type="button"
+                      className={`sector-th-sort${sortBy === "highlightCount" ? " is-active" : ""}`}
+                      onClick={() => setSortBy("highlightCount")}
+                    >
+                      精选{sortBy === "highlightCount" ? " ↓" : ""}
+                    </button>
+                  </th>
+                  <th className="num sector-hide-sm">
+                    <button
+                      type="button"
+                      className={`sector-th-sort${sortBy === "retailOutRatio" ? " is-active" : ""}`}
+                      onClick={() => setSortBy("retailOutRatio")}
+                    >
+                      散户净流出{sortBy === "retailOutRatio" ? " ↓" : ""}
+                    </button>
+                  </th>
                   <th>领涨龙头</th>
                 </tr>
               </thead>
@@ -195,7 +267,11 @@ export function SectorHeatModal({
                               {String(rank).padStart(2, "0")}
                             </span>
                             <strong>{row.name}</strong>
-                            {isActive ? <span className="badge">已筛选</span> : null}
+                            {isActive ? (
+                              <span className="badge">已筛选</span>
+                            ) : (
+                              <span className="sector-filter-cue" aria-hidden="true">筛选 →</span>
+                            )}
                           </div>
                           <div className="sector-heat-bar-track" aria-hidden="true">
                             <div className="sector-heat-bar-fill" style={{ width: `${pctWidth}%` }} />
@@ -206,8 +282,14 @@ export function SectorHeatModal({
                         <strong>{row.count}</strong>
                       </td>
                       <td className="num font-mono">
-                        <span className="tier-number-highlight">{row.maxDays}</span>
-                        <span className="muted"> {unit}</span>
+                        {row.maxDays > 0 ? (
+                          <>
+                            <span className="tier-number-highlight">{row.maxDays}</span>
+                            <span className="muted"> {unit}</span>
+                          </>
+                        ) : (
+                          <span className="muted">--</span>
+                        )}
                       </td>
                       <td className={`num font-mono ${pctClass(row.avgTodayPct)}`}>
                         {row.avgTodayPct == null
@@ -239,9 +321,16 @@ export function SectorHeatModal({
                             }}
                           >
                             <span>{row.leaderName}</span>
-                            <span className="sector-leader-tier">
-                              {row.leaderDays}
-                              {unit}
+                            <span
+                              className={`sector-leader-tier${
+                                row.leaderDays <= 0 ? ` ${pctClass(row.leaderTodayPct)}` : ""
+                              }`}
+                            >
+                              {row.leaderDays > 0
+                                ? `${row.leaderDays}${unit}`
+                                : row.leaderTodayPct != null
+                                  ? `${row.leaderTodayPct > 0 ? "+" : ""}${row.leaderTodayPct.toFixed(1)}%`
+                                  : "领涨"}
                             </span>
                           </button>
                         ) : (

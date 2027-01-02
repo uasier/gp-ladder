@@ -1,7 +1,283 @@
 {
-  "latest": "v1.0.0",
-  "updatedAt": "2026-12-29T01:55:33.682Z",
+  "latest": "v1.2.0",
+  "updatedAt": "2027-01-02T06:05:54.522Z",
   "releases": [
+    {
+      "tag_name": "v1.2.0",
+      "name": "连涨天梯 v1.2.0",
+      "body": "# 连涨天梯 v1.2.0\n\n本版本围绕**移动端原生手势操作、自选池交互与视觉重构、全端深度体验与稳定性治理**进行了三轮系统性打磨，大幅提升移动端单手浏览与桌面端高频复盘效率。\n\n## 新增功能\n\n- **移动端原生手势操作体系（内置防误触与滚动避让）**：\n  - **下拉刷新**：在连涨、涨停、策略与自选池顶部下拉出现阻尼指示条，超过阈值轻震提示并松手立即同步行情 / 刷新现价；内层滚动未回顶时自动避让。\n  - **左边缘呼出 & 侧栏左滑关闭**：屏幕左边缘 28px 内右滑呼出筛选栏；抽屉打开后向左滑实时跟手位移并平滑淡出遮罩关闭。\n  - **主区左右轻滑切换一级板块**：支持 `连涨天梯 ↔ 涨停天梯 ↔ 策略 ↔ 自选池` 顺滑横滑切换并显示边缘目标提示胶囊，自动避让策略条、表格、分组栏与输入框等横向滚动区域。\n  - **标的详情抽屉切股 & 下滑关闭**：抽屉内左右滑动快速切换上/下一只标的（自动避让 K 线擦动区），支持在把手区、标题区或正文滚回顶部后继续下拉平滑关闭。\n  - **K 线图双指捏合缩放**：双指张开放大、捏拢缩小在 `20日 ↔ 45日 ↔ 90日 ↔ 260日` 周期之间平滑切换（并阻止整页浏览器缩放），双击快速取消已固定十字线。\n  - **全量底部浮层统一触控把手**：AI 分析浮窗、AI 选股、设置、高级筛选、板块热度、AI 档案、自选编辑与批量导入 8 个底部浮层统一支持顶部把手跟手下拉关闭，流式生成、保存或有未保存修改时自动拦截保护。\n- **自选池页面重构与卡片升级**：\n  - 全新扁平终端多列组合卡片视图，突出自选以来盈亏主指标、当日涨跌、连涨/连板与换手/量比微遥测、内联代码一键复制与单股一键发起 DeepSeek 短线复盘。\n  - 新增 **4 格交互式组合 KPI 看板**（盈亏分布「高于成本 / 低于成本」一键筛选、自选以来均盈与胜率、今日组合红绿表现、价格提醒监控「达目标 / 触止损」一键筛选）。\n  - 卡片内嵌**目标价 / 止损价 / 成本价 / 现价可视化位置标尺**，实时标示距目标与距止损百分比空间；分组胶囊栏展示实时计数并适配移动端横滑。\n\n## 优化与修复\n\n- **排序、筹码与导出一致性**：\n  - 新增 `profitRatio`（筹码获利盘）、`firstSeal`（首次封板，早封排前）、`openGainPct`（今开涨幅）独立排序键并补齐下拉选项，消除策略表双排序箭头冲突；CSV 导出补齐全部 12 个筹码与策略字段，空筛选结果导出不再静默回退全量数据。\n  - 前端筹码诊断缺失换手率校准与后端保持一致，修复负乖离率文案 `+-` 拼接瑕疵；策略板块热度透视保留 `连涨天数=0` 回调命中股。\n  - 修复 260 日 K 线蜡烛宽度过宽导致重叠成带，以及短周期窄幅区间 CYQ 筹码峰柱高溢出和空区间留白问题。\n- **全端交互、状态竞态与无障碍治理**：\n  - 修复选中标的时向下滚动触发分批加载被强行拉回顶部、历史回溯同帧跨板查看 AI 选股误重入历史回溯、AI 选股收起后后台完成被静默吞掉、AI 选股代码/名称错配误分析他股、批量导入前 50 只重复死锁与超限代码被清空等核心缺陷。\n  - 拆分跨懒加载分片共享 CSS（`AnalysisArticle.css`），修复对比模式下样式缺失与部分深/浅色徽章 WCAG AA 对比度；两张主表格改用 `border-collapse: separate` 修复粘性表头/列丢边框与移动端操作列遮挡问题。\n  - 统一 `Esc` 按视觉 `z-index` 逐层关闭、补齐窄屏侧栏与设置弹窗捕获阶段 `Esc`/未保存修改守卫、修复日志栏重开卡顶与浮窗流式自动跟底抢滚动，并为各选项卡与切换控件补全 WAI-ARIA 键盘导航。\n\n## 安装包\n\n- macOS Apple Silicon：`gp-ladder_1.2.0_aarch64.dmg`\n- macOS Intel：`gp-ladder_1.2.0_x64.dmg`\n- Windows 64 位：`gp-ladder_1.2.0_x64-setup.exe`\n- Android ARM64：`gp-ladder_1.2.0_aarch64.apk`\n\n项目主页：https://uasier.github.io/gp-ladder/\n\n应用内「设置 → 关于」可检查更新并下载当前系统的安装包。\n\nmacOS 安装包已做临时签名，尚未 Apple 公证。如系统提示「文件已损坏」，将 App 拖到「应用程序」后，在终端执行：\n\n```bash\nxattr -cr /Applications/连涨天梯.app\ncodesign --force --deep --sign - /Applications/连涨天梯.app\nopen /Applications/连涨天梯.app\n```\n\nWindows 如遇 SmartScreen，选择「仍要运行」。Android 安装包使用固定发布证书签名，已安装 v0.2.7 及以上版本可直接覆盖升级（保留本机数据与自选）。\n\n完整变更：https://github.com/uasier/gp-ladder/compare/v1.1.2...v1.2.0\n",
+      "published_at": "2027-01-02T03:17:01Z",
+      "prerelease": false,
+      "html_url": "https://github.com/uasier/gp-ladder/releases/tag/v1.2.0",
+      "assets": [
+        {
+          "name": "gp-ladder_1.2.0_aarch64.apk",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.2.0/gp-ladder_1.2.0_aarch64.apk",
+          "size": 15917673,
+          "digest": "sha256:b1bf8f509ed24298931d976129abaa676ecaeddb4c82c8a40ee0f126cfca0ec3"
+        },
+        {
+          "name": "gp-ladder_1.2.0_aarch64.app.tar.gz",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.2.0/gp-ladder_1.2.0_aarch64.app.tar.gz",
+          "size": 6696185,
+          "digest": "sha256:8923d07938ca184b353e64631c68eacd50d7cdb10d45407dc79ad515ded22066"
+        },
+        {
+          "name": "gp-ladder_1.2.0_aarch64.dmg",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.2.0/gp-ladder_1.2.0_aarch64.dmg",
+          "size": 7137564,
+          "digest": "sha256:1e46e2b5dc1b900eeff64b7e82e2f2504505050b3a1f057049008324b434b367"
+        },
+        {
+          "name": "gp-ladder_1.2.0_x64-setup.exe",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.2.0/gp-ladder_1.2.0_x64-setup.exe",
+          "size": 5555614,
+          "digest": "sha256:537801c795b0b53dbd12021fcbb1b45f7003abdea49ea715800c960a56748209"
+        },
+        {
+          "name": "gp-ladder_1.2.0_x64.app.tar.gz",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.2.0/gp-ladder_1.2.0_x64.app.tar.gz",
+          "size": 7238717,
+          "digest": "sha256:35dd371556fd659115998804bd6f5c98fb9933952a6151a49fdc0ad46d21a289"
+        },
+        {
+          "name": "gp-ladder_1.2.0_x64.dmg",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.2.0/gp-ladder_1.2.0_x64.dmg",
+          "size": 7667831,
+          "digest": "sha256:8765c58968a32db714c7b0a6b62db107a98513c046c9a6c398f0839a90d66eae"
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.1.2",
+      "name": "连涨天梯 v1.1.2",
+      "body": "# 连涨天梯 v1.1.2\n\n本版本修复**历史换手率缺失导致 CYQ 筹码失真与老历史反复重拉**的底层缺陷，并微调主策略 S1（`筹码轻·蓄势突破`）边界条件、新增一键 **`+ 含已加速`** 开关。\n\n## 修复与优化\n\n- **修复历史换手率缺失导致的 CYQ 筹码失真（解决活跃突破股被误杀）**：\n  - 东财 `RPT_DMSK_TS_STOCKNEW` 仅保留最新 1 个交易日，此前所有历史日均缺换手率且被迫按固定 `1.5%` 衰减，导致高换手活跃股（如神州信息）远古老筹码无法消化、集中度与成本严重偏移。\n  - 改为**个股自身已观测换手率（含爆量阻尼）+ 当日涨跌幅振幅自校准估算**（零额外请求），使本机 CYQ 集中度与成本贴合真实日 K 误差 `< 0.5%`。\n  - 引入 `筹码算法版本 = \"2\"`：升级后首次打开 App 即从本机 SQLite 零外网自动重算更新旧快照中的筹码指标。\n- **彻底终结历史日 `eastmoney-partial` 重复补齐**：\n  - 已知晚于历史请求日时直接跳过必空的 `RPT_DMSK_TS_STOCKNEW`，每补 1 天历史从 13 次请求再降至 **2 次请求**，并将完整全市场历史估值日线定稿为 `eastmoney-val`。\n  - SQLite Schema 升级至 `v2`，自动将本机已有 `≥ 3000` 只标的的旧 `eastmoney-partial` 历史日一次性升级为终态 `eastmoney-val`，盘后/休市刷新真正做到零重复补历史。\n- **主策略 S1（`筹码轻·蓄势突破`）阈值微调 + 新增 `+ 含已加速` 开关**：\n  - `距高点` 门槛放宽至 `≥ -12%`（当获利盘 `≥ 95%` 时放宽至 `-15%`），避免被数月前孤立上影针卡边误杀（如彩蝶实业）。\n  - `散户指数` 硬门槛调整为 `≤ +5%`（排除主力明显派发，同时保留 `散户 < 0` 作为高契合度重点加分项），不再误伤小盘缩量蓄势股。\n  - 在 S1 摘要栏新增紧凑开关 **`+ 含已加速`**：默认保持低乖离真蓄势买点（神州信息、彩蝶实业、盐田港稳定命中）；一键开启后同步纳入筹码真空且已放量突破主升的标的（如达梦数据），并以金色 `筹码真空·放量加速` 徽章明确区分阶段。\n\n## 安装包\n\n- macOS Apple Silicon：`gp-ladder_1.1.2_aarch64.dmg`\n- macOS Intel：`gp-ladder_1.1.2_x64.dmg`\n- Windows 64 位：`gp-ladder_1.1.2_x64-setup.exe`\n- Android ARM64：`gp-ladder_1.1.2_aarch64.apk`\n\n项目主页：https://uasier.github.io/gp-ladder/\n\n应用内「设置 → 关于」可检查更新并下载当前系统的安装包。\n\nmacOS 安装包已做临时签名，尚未 Apple 公证。如系统提示「文件已损坏」，将 App 拖到「应用程序」后，在终端执行：\n\n```bash\nxattr -cr /Applications/连涨天梯.app\ncodesign --force --deep --sign - /Applications/连涨天梯.app\nopen /Applications/连涨天梯.app\n```\n\nWindows 如遇 SmartScreen，选择「仍要运行」。Android 安装包使用固定发布证书签名，已安装 v0.2.7 及以上版本可直接覆盖升级（保留本机数据与自选）。\n\n完整变更：https://github.com/uasier/gp-ladder/compare/v1.1.1...v1.1.2\n",
+      "published_at": "2027-01-01T14:57:06Z",
+      "prerelease": false,
+      "html_url": "https://github.com/uasier/gp-ladder/releases/tag/v1.1.2",
+      "assets": [
+        {
+          "name": "gp-ladder_1.1.2_aarch64.apk",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.2/gp-ladder_1.1.2_aarch64.apk",
+          "size": 15893065,
+          "digest": "sha256:0c0e6ca83073363ad4c8e92bde98afa10b0b1375aa40d86005b9ef0b59aa5eb5"
+        },
+        {
+          "name": "gp-ladder_1.1.2_aarch64.app.tar.gz",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.2/gp-ladder_1.1.2_aarch64.app.tar.gz",
+          "size": 6670698,
+          "digest": "sha256:64776be896d66deca01d2153bdfc9fb99b62f0d663a3b4a84aca532510392fe1"
+        },
+        {
+          "name": "gp-ladder_1.1.2_aarch64.dmg",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.2/gp-ladder_1.1.2_aarch64.dmg",
+          "size": 7108661,
+          "digest": "sha256:0beb62e3d89467e64e1df01f66084d95529b77f0f90e7849d071c6fe42516ecd"
+        },
+        {
+          "name": "gp-ladder_1.1.2_x64-setup.exe",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.2/gp-ladder_1.1.2_x64-setup.exe",
+          "size": 5533296,
+          "digest": "sha256:ece8a73aa32632859a47509b685733cc0506efc823551b58847a5a81ca4c67ce"
+        },
+        {
+          "name": "gp-ladder_1.1.2_x64.app.tar.gz",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.2/gp-ladder_1.1.2_x64.app.tar.gz",
+          "size": 7214618,
+          "digest": "sha256:26df7f03398ee9934038cab62e1352e8d3aecfd257083df4186a905cc8ed0dd7"
+        },
+        {
+          "name": "gp-ladder_1.1.2_x64.dmg",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.2/gp-ladder_1.1.2_x64.dmg",
+          "size": 7644502,
+          "digest": "sha256:b4e18bf08a66542641a56ea91d5f68af5b3ecb83b9d83ed9488139321c8d78b6"
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.1.1",
+      "name": "连涨天梯 v1.1.1",
+      "body": "# 连涨天梯 v1.1.1\n\n本版本重点优化**移动端「策略」板块展示空间**与**行情数据增量拉取策略**，彻底告别移动端规则栏遮挡筛选结果及每次刷新都全量双拉行情的体验痛点。\n\n## 优化与修复\n\n- **移动端「策略」板块布局重构**：\n  - 策略切换条重构为**单行横滑轨道**（选中策略自动滚入视口，移动端精简展示短名与实时命中数），不再多行折行挤占屏幕。\n  - 策略说明与规则条件胶囊改为**默认折叠**，常驻区压缩为一行极简摘要条 + `规则 (N) ▾` 按需展开按钮（展开面板限高可滚），移动端策略栏高度从 ~500px 降至 **~72px**。\n  - 移动端顶栏操作条与副栏筛选胶囊统一改为单行横滑（并修复左侧按钮横滑截断问题）；主内容区改为整区纵向滚动，表格视图支持独立横向滑动，确保任何屏幕尺寸与横竖屏下筛选结果始终清晰可读。\n- **智能增量数据拉取引擎（大幅降低请求次数与耗时）**：\n  - **市场时钟探针 + 盘后收盘自动定稿**：刷新前先发 1 次 `<1KB` 探针确认当前 A 股真实最新交易日与盘后状态；上海时间 15:05 后且行情时间 ≥ 15:00 自动定稿为 `eastmoney-close`（完整保留 OHLC/成交量/昨收），次日不再重拉昨日历史；盘后、晚间、周末与节假日再次刷新直接 **零重复复用（1 请求，~80ms）**。\n  - **单通道 20 字段融合拉取**：盘中刷新全市场基于本机股票池走 `ulist.np/get`（400 只/批，约 **14 次请求**）一次性带回日线与量比、市值、散户净额/指数等全部实时扩展字段，`enrich` 阶段**零重复外网请求**，告别原先 `clist` + `ulist` 共 110+ 次双拉请求（每个新交易日首次刷新自动 2 页并集发现新股）。\n  - **涨停榜轻量化直拉路径**：单独刷新「涨停」且本地尚无当日全市场快照时，直接拉取东方财富涨停池（1 请求）+ 仅补这几十只涨停股实时指标（1 批）+ SQLite 索引补历史（`<2ms`），**2–3 次请求（~250ms）**完成，无需扫描全市场 5400 只；若刚刷新过连涨榜，15 秒内直接复用内存快照。\n  - **渐进式历史回填 + 6× 大分页**：历史估值表分页由 `500` 提至 `5000`（单日请求数近乎减半）；`maxPages = 0` 改为智能增量模式——冷启动先补齐 **20 日**让全部 7 套策略立即可用，盘中不阻塞拉取老历史，盘后每次刷新渐进补齐 **6 天**直至覆盖 90 天。\n- **设置页与状态提示同步**：\n  - 更新「设置 → 抓取引擎」说明文案，刷新完成横幅清晰提示「跳过重复拉取」或待盘后渐进补齐的历史天数。\n\n## 安装包\n\n- macOS Apple Silicon：`gp-ladder_1.1.1_aarch64.dmg`\n- macOS Intel：`gp-ladder_1.1.1_x64.dmg`\n- Windows 64 位：`gp-ladder_1.1.1_x64-setup.exe`\n- Android ARM64：`gp-ladder_1.1.1_aarch64.apk`\n\n项目主页：https://uasier.github.io/gp-ladder/\n\n应用内「设置 → 关于」可检查更新并下载当前系统的安装包。\n\nmacOS 安装包已做临时签名，尚未 Apple 公证。如系统提示「文件已损坏」，将 App 拖到「应用程序」后，在终端执行：\n\n```bash\nxattr -cr /Applications/连涨天梯.app\ncodesign --force --deep --sign - /Applications/连涨天梯.app\nopen /Applications/连涨天梯.app\n```\n\nWindows 如遇 SmartScreen，选择「仍要运行」。Android 安装包使用固定发布证书签名，已安装 v0.2.7 及以上版本可直接覆盖升级（保留本机数据与自选）。\n\n完整变更：https://github.com/uasier/gp-ladder/compare/v1.1.0...v1.1.1\n",
+      "published_at": "2027-01-01T12:16:58Z",
+      "prerelease": false,
+      "html_url": "https://github.com/uasier/gp-ladder/releases/tag/v1.1.1",
+      "assets": [
+        {
+          "name": "gp-ladder_1.1.1_aarch64.apk",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.1/gp-ladder_1.1.1_aarch64.apk",
+          "size": 15879933,
+          "digest": "sha256:7bf582ab89d3a41b23806a78d1c762d10ef27f98d3069d5d7340fb9c6a97d62d"
+        },
+        {
+          "name": "gp-ladder_1.1.1_aarch64.app.tar.gz",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.1/gp-ladder_1.1.1_aarch64.app.tar.gz",
+          "size": 6665112,
+          "digest": "sha256:1a2a172210fc39b8c0b5f1a1f3f79c8b2761f270b6b20baf88871d2435009c64"
+        },
+        {
+          "name": "gp-ladder_1.1.1_aarch64.dmg",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.1/gp-ladder_1.1.1_aarch64.dmg",
+          "size": 7102640,
+          "digest": "sha256:af2fae50a12e0ad7c5f23900ac5f99efa62b467c59e3b61c60798e51df7b9aa3"
+        },
+        {
+          "name": "gp-ladder_1.1.1_x64-setup.exe",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.1/gp-ladder_1.1.1_x64-setup.exe",
+          "size": 5526273,
+          "digest": "sha256:fa26e62de60bc18472b5fe577c35cda04052357bd1a1156ca039d1bc2e4adfed"
+        },
+        {
+          "name": "gp-ladder_1.1.1_x64.app.tar.gz",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.1/gp-ladder_1.1.1_x64.app.tar.gz",
+          "size": 7207030,
+          "digest": "sha256:053fbcc901fc21d7c9d4ea114c7fc9068ab918637d655767499bf0a81c404b75"
+        },
+        {
+          "name": "gp-ladder_1.1.1_x64.dmg",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.1/gp-ladder_1.1.1_x64.dmg",
+          "size": 7640306,
+          "digest": "sha256:40fa07240a511de627f8c7cf206c80911d1a9202de23d53ab304159933d0c069"
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.1.0",
+      "name": "连涨天梯 v1.1.0",
+      "body": "# 连涨天梯 v1.1.0\n\n本版本全新推出**多数据源「策略」板块**（内置 3 大分组共 7 套可切换策略），并将 **CYQ 筹码峰分布图** 与 **筹码结构与蓄势诊断卡** 深度融入股票详情面板，同时将顶栏主导航精简为更清晰的 4 大入口。\n\n## 新增功能\n\n- **全新「策略」板块（3 大分组 · 7 套策略 · 多数据源自动切换）**：\n  - **筹码与趋势**（全市场数据源）：\n    - **S1 筹码轻·蓄势突破（默认第一策略）**：全市场自动扫描上方无密集套牢（获利盘 ≥ 85%、距阶段高点 -10%~0%）、下方单峰锁定（70% 集中度 ≤ 12.5%、成本溢价 2%~20%）、均线多头与阳阴量比 ≥ 1.15x、主力承接（散户指数 < 0）且低乖离真蓄势（MA5 乖离 ≤ 7.5%、MA20 乖离 ≤ 18%、5 日涨幅 2%~16%）的标的，自动剔除已高潮过热股。\n    - **S2 真空新高·低波慢牛**：筛选获利盘 ≥ 95%、贴近阶段新高、低换手底峰锁仓、温和沿 5 日线爬坡的低波稳健标的。\n    - **S3 近3-5日趋势·震荡上行**：统一融合「趋势发现」，支持策略栏内一键切换 `+ 仅看含回调`。\n    - **S4 稳健小阳·主力吸筹**：融合近 3 日每日 0%–2% 稳健小阳 + 散户净流出 + 温和换手战法。\n  - **短线接力**（昨涨池 / 涨停池多数据源无缝切换）：\n    - **S5 昨涨今红·竞价接力**：完整融入原「昨涨今红」板块，切换即自动加载昨日涨停今红池、复用竞价刷新与专属 AI 提示词。\n    - **S6 早盘强封·干净首板**：从涨停池衍生，筛选连板=1、10:00 前早盘封板、零炸板且主力承接良好的首板股。\n  - **资金低吸**（全市场数据源）：\n    - **S7 低吸吸筹·控盘整理**：升级融合原「低吸吸筹」，聚焦精选规则 + 缩量换手 ≤ 5% + 筹码收敛标的。\n  - 进入策略页自动零外网预读本地各榜单缓存并实时显示全部策略命中数；卡片按「高契合 / 标准命中」分档，并按策略数据源定制展示筹码遥测、今开竞价、首封封单或逐日涨跌轨迹。\n- **股票详情融合 CYQ 筹码峰与蓄势诊断卡**：\n  - 前复权日 K 拉取与缓存升级至最多 **260 个交易日**（约完整一年，保持单次请求缓存）。\n  - K 线图右侧直接叠加 **CYQ 筹码峰分布柱状图**（红色下方获利盘 / 青色上方套牢盘 + 平均成本金虚线），支持一键开关 `筹码峰` 且交互十字线精准对齐 K 线区。\n  - 新增 **「筹码结构与蓄势诊断」卡片**：与 K 线共用缓存、零额外请求，直接呈现阶段定位徽章（临界蓄势 / 真空慢牛 / 加速高潮 / 上方承压 / 温和整理）、获利盘比例条、70%/90% 集中度、主筹峰与平均成本、MA5/MA20 乖离、4 维蓄势体检、关键支撑阻力位与一句话技术诊断。\n- **后端全市场 CYQ 筹码与历史回填**：\n  - 本地行情库回溯扩至 90 自然日（保留 180 天、最多加载 125 个交易日），内置逆序前复权除权校正，全市场刷新时一次计算 CYQ 获利盘、70% 集中度、平均成本、主筹峰、阶段高点距离、MA5/MA20 乖离、均线多头与 10 日阳阴量比；旧缓存启动时零外网自动回填。\n- **信息架构精简**：\n  - 顶栏收敛为 **`连涨` | `涨停` | `策略` | `自选池`** 4 个一级入口；原侧栏「策略方案」更名为 **「自定义模板」**，专供保存个人自定义筛选组合。\n\n## 安装包\n\n- macOS Apple Silicon：`gp-ladder_1.1.0_aarch64.dmg`\n- macOS Intel：`gp-ladder_1.1.0_x64.dmg`\n- Windows 64 位：`gp-ladder_1.1.0_x64-setup.exe`\n- Android ARM64：`gp-ladder_1.1.0_aarch64.apk`\n\n项目主页：https://uasier.github.io/gp-ladder/\n\n应用内「设置 → 关于」可检查更新并下载当前系统的安装包。\n\nmacOS 安装包已做临时签名，尚未 Apple 公证。如系统提示「文件已损坏」，将 App 拖到「应用程序」后，在终端执行：\n\n```bash\nxattr -cr /Applications/连涨天梯.app\ncodesign --force --deep --sign - /Applications/连涨天梯.app\nopen /Applications/连涨天梯.app\n```\n\nWindows 如遇 SmartScreen，选择「仍要运行」。Android 安装包使用固定发布证书签名，已安装 v0.2.7 及以上版本可直接覆盖升级（保留本机数据与自选）。\n\n完整变更：https://github.com/uasier/gp-ladder/compare/v1.0.2...v1.1.0\n",
+      "published_at": "2027-01-01T11:27:52Z",
+      "prerelease": false,
+      "html_url": "https://github.com/uasier/gp-ladder/releases/tag/v1.1.0",
+      "assets": [
+        {
+          "name": "gp-ladder_1.1.0_aarch64.apk",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.0/gp-ladder_1.1.0_aarch64.apk",
+          "size": 15797777,
+          "digest": "sha256:cb7860fda2d4fffe06d5b4ace46e82894a1ccd93bd5ee7650270bc1a284b388e"
+        },
+        {
+          "name": "gp-ladder_1.1.0_aarch64.app.tar.gz",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.0/gp-ladder_1.1.0_aarch64.app.tar.gz",
+          "size": 6621690,
+          "digest": "sha256:1c744f3b0ed1b4136ec6592903f2e1ea386c8d05b080861595e4b14209bd25da"
+        },
+        {
+          "name": "gp-ladder_1.1.0_aarch64.dmg",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.0/gp-ladder_1.1.0_aarch64.dmg",
+          "size": 7061200,
+          "digest": "sha256:83f776843ea8d4436e90db7e56536658afec3da80f64f113d4ce2cc571d8cf74"
+        },
+        {
+          "name": "gp-ladder_1.1.0_x64-setup.exe",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.0/gp-ladder_1.1.0_x64-setup.exe",
+          "size": 5483416,
+          "digest": "sha256:92ea90c4f37cba6811624505d5aeda034513805ecdd073934f10e4e8b552c9be"
+        },
+        {
+          "name": "gp-ladder_1.1.0_x64.app.tar.gz",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.0/gp-ladder_1.1.0_x64.app.tar.gz",
+          "size": 7157484,
+          "digest": "sha256:efa757f9c4026518c3f7ab68df2ea1c5debdf0fea168737f34518a5a125cc10d"
+        },
+        {
+          "name": "gp-ladder_1.1.0_x64.dmg",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.1.0/gp-ladder_1.1.0_x64.dmg",
+          "size": 7601103,
+          "digest": "sha256:51ee8abf1b92f41eb8f97b1978b14d0db4ca103f4bf9516e27908476ca2c7302"
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.0.2",
+      "name": "连涨天梯 v1.0.2",
+      "body": "# 连涨天梯 v1.0.2\n\n本版本将「连涨」榜单升级为**全市场数据刷新**（不再仅限当日上涨标的），并新增**一键发现近期上涨趋势**功能，快速筛出最近 3–5 个交易日整体持续上涨（允许中间或当日出现温和回调）的趋势标的。\n\n## 新增功能\n\n- **全市场行情刷新（覆盖当日平盘与回调股）**：\n  - 后端刷新不再过滤当日平盘或下跌股，而是纳入最新交易日全市场全部有效非停牌 A 股（当日平盘/回调股记 `连涨天数 = 0`，停牌股仍自动排除），并为全市场每只标的完整生成最多 15 个不断档交易日的逐日涨幅、当日涨跌幅与换手率，同时支持历史切片回溯。\n  - 侧栏盘面概览自动展示全市场总数与连涨家数，连涨梯队新增 `今日平/跌` 分组，卡片/表格/详情抽屉均已适配 `0 天` 回调态展示。\n  - 历史回溯晋级对比（晋级 / 新进 / 掉队）与板块热度透视均已按活跃连涨标的自动去噪，确保全市场刷新后统计口径不失真。\n- **一键发现近期上涨趋势（3–5 日整体持续上涨）**：\n  - 顶栏新增 **「趋势发现」** 按钮（带实时命中数），侧栏同步提供 **「近期上涨趋势」** 与 **「仅含回调」** 快捷开关。\n  - 点击一键开启后自动清掉冲突默认条件并按 **「近期趋势涨幅」** 排序，再次点击自动恢复开启前的筛选状态；若本地仍为旧版仅上涨缓存，页面将提示一键刷新全市场。\n  - 趋势引擎基于连续不断档逐日涨幅按 `5日 > 4日 > 3日` 识别：要求窗口复利涨幅 `≥ 2.0%`、多数交易日收涨、单日不深跌（`> -4%`）、无连续 2 日下跌、较窗口高点回撤 `≤ 3.0%`、收盘高于首日且整体回归斜率为正，在捕捉震荡爬坡与当日回踩趋势股的同时过滤冲高阴跌与单日反抽。\n  - 趋势模式下卡片按 `5 日趋势 / 4 日趋势 / 3 日趋势` 分组，直接呈现趋势涨幅、`5日 4阳1阴` 形态标签、`连涨N天 / 今日回调` 状态与近 3–5 日逐日涨跌轨迹；详情抽屉标头同步展示趋势标识并高亮对应窗口。\n\n## 安装包\n\n- macOS Apple Silicon：`gp-ladder_1.0.2_aarch64.dmg`\n- macOS Intel：`gp-ladder_1.0.2_x64.dmg`\n- Windows 64 位：`gp-ladder_1.0.2_x64-setup.exe`\n- Android ARM64：`gp-ladder_1.0.2_aarch64.apk`\n\n项目主页：https://uasier.github.io/gp-ladder/\n\n应用内「设置 → 关于」可检查更新并下载当前系统的安装包。\n\nmacOS 安装包已做临时签名，尚未 Apple 公证。如系统提示「文件已损坏」，将 App 拖到「应用程序」后，在终端执行：\n\n```bash\nxattr -cr /Applications/连涨天梯.app\ncodesign --force --deep --sign - /Applications/连涨天梯.app\nopen /Applications/连涨天梯.app\n```\n\nWindows 如遇 SmartScreen，选择「仍要运行」。Android 安装包使用固定发布证书签名，已安装 v0.2.7 及以上版本可直接覆盖升级（保留本机数据与自选）。\n\n完整变更：https://github.com/uasier/gp-ladder/compare/v1.0.1...v1.0.2\n",
+      "published_at": "2026-12-30T01:57:35Z",
+      "prerelease": false,
+      "html_url": "https://github.com/uasier/gp-ladder/releases/tag/v1.0.2",
+      "assets": [
+        {
+          "name": "gp-ladder_1.0.2_aarch64.apk",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.0.2/gp-ladder_1.0.2_aarch64.apk",
+          "size": 15775081,
+          "digest": "sha256:e27714fe05e889d99025dc6c56ad9af5190d2f4eefda39cc64c557a95a3b1076"
+        },
+        {
+          "name": "gp-ladder_1.0.2_aarch64.app.tar.gz",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.0.2/gp-ladder_1.0.2_aarch64.app.tar.gz",
+          "size": 6603881,
+          "digest": "sha256:86dcfaec74039602b8ef192a7c323ddef845abe16d2fbd1c3de04728ccb1fbef"
+        },
+        {
+          "name": "gp-ladder_1.0.2_aarch64.dmg",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.0.2/gp-ladder_1.0.2_aarch64.dmg",
+          "size": 7043265,
+          "digest": "sha256:b7709d0d7c800683c8bf42340bb3b3939fc885812fdf0f037bd94a386608ccc6"
+        },
+        {
+          "name": "gp-ladder_1.0.2_x64-setup.exe",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.0.2/gp-ladder_1.0.2_x64-setup.exe",
+          "size": 5473616,
+          "digest": "sha256:77fe4c2e02432598759d7ba7da15b6a4f31520c818876960c0f4ec869f1b2eb3"
+        },
+        {
+          "name": "gp-ladder_1.0.2_x64.app.tar.gz",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.0.2/gp-ladder_1.0.2_x64.app.tar.gz",
+          "size": 7136149,
+          "digest": "sha256:4bf7802866128caff14abbffd2d524060defe4cd29f1c7e20dc0f7bf00977520"
+        },
+        {
+          "name": "gp-ladder_1.0.2_x64.dmg",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.0.2/gp-ladder_1.0.2_x64.dmg",
+          "size": 7567669,
+          "digest": "sha256:e920217db1195eaebe0dd81833b7bcec6e0155deddf3d0db2ff7898d3e8f9107"
+        }
+      ]
+    },
+    {
+      "tag_name": "v1.0.1",
+      "name": "连涨天梯 v1.0.1",
+      "body": "# 连涨天梯 v1.0.1\n\n本版本新增「连续每日涨幅」快捷区间筛选，并围绕 A 股行情精度、SQLite 并发稳定性、安全边界、移动端与桌面端体验进行了系统性加固。\n\n## 新增功能\n\n- **连续每日涨幅快速筛选（连涨天梯默认连续 3 天、每日涨幅 0%–2%）**：\n  - 后端为连涨榜、涨停连板、昨日涨停及历史回溯生成近 15 个连续不断档交易日的逐日涨幅（遇停牌缺日自动中断），并随实时行情同步更新末日涨幅、自动回填升级前的旧缓存快照。\n  - 左侧策略栏提供一键组合（`3天 0~2%`、`3天 1~5%`、`2天 3~8%`、`5天 0~5%`）与行内自定义天数/区间输入（支持负数下限与单边区间），同步接入高级筛选弹窗、顶部快捷清除胶囊、自定义策略保存与 JSON 备份恢复。\n  - 股票卡片在开启该筛选时直接展示近 N 日逐日涨幅轨迹，详情抽屉常驻展示近 N 日逐日涨幅色块并高亮命中窗口。\n\n## 行情精度与后端加固\n\n- **A 股涨停与除权精度**：修正北交所 30% 涨停价按规则向分截断、排除 `N`/`C` 无涨跌幅新股、将 ST 识别收敛至风险警示前缀、改进无昨收时的精确分位涨停判定与小额现金分红除权识别。\n- **全市场日库防污染与 SQLite 稳定性**：盘前集合竞价与残缺历史 ETL 不再污染全市场行情库；禁止残缺源覆盖完整交易日，历史收盘升级时保留盘后 OHLC 与精确昨收；SQLite 改为先设 `busy_timeout` 与逐连接 `synchronous = NORMAL`，并支持运行时重建自愈与单连接批量读取。\n- **安全与跨平台加固**：封堵修改 `Base URL` 时复用已保存密钥的外泄路径；Web 模式 LLM 请求绑定防 DNS 重绑定解析器、禁用代理绕过并收紧 CSP（内联启动脚本迁至独立文件）；应用内升级强制要求有效 `sha256:` 摘要与官方仓库路径白名单；修复 Android 导出目录路径及 `FileProvider` 映射，Windows 文件替换消除删除窗口。\n- **AI 并发与取消**：Web 与桌面端流式分析/选股均支持真正中止与有界读取，修复 `zt`/`jjzt` 保存设置后丢失单次内联评分优化的问题。\n\n## 前端体验、移动端与 CI/CD 优化\n\n- **K 线、表格与移动端**：先基于完整 90 日序列计算 MA5/MA10/MA20 再截取 20/45/90 日周期（修复 20 日视图缺失 MA20），完善触屏拖动查价与键盘逐日巡检；修复高密度表格表头吸顶、刘海屏底部日志栏裁切、亮色主题徽章对比度及自选超过 50 只预警股刷新报错。\n- **状态竞态与无障碍**：修复历史回溯切榜锁死与跨榜闪烁、多层弹窗焦点栈抢焦点、SSE 流连接及时取消、桌面端原生保存对话框扩展名补全与备份清洗。\n- **官网与发版管线**：修复官网预渲染与自托管镜像零直连 GitHub 模式，补齐 PWA 192/512 与 Android 图标；合并 macOS 双架构打包并在上传前完成双架构签名校验，恢复发版前 Rust 后端测试与资产上传重试。\n\n## 安装包\n\n- macOS Apple Silicon：`gp-ladder_1.0.1_aarch64.dmg`\n- macOS Intel：`gp-ladder_1.0.1_x64.dmg`\n- Windows 64 位：`gp-ladder_1.0.1_x64-setup.exe`\n- Android ARM64：`gp-ladder_1.0.1_aarch64.apk`\n\n项目主页：https://uasier.github.io/gp-ladder/\n\n应用内「设置 → 关于」可检查更新并下载当前系统的安装包。\n\nmacOS 安装包已做临时签名，尚未 Apple 公证。如系统提示「文件已损坏」，将 App 拖到「应用程序」后，在终端执行：\n\n```bash\nxattr -cr /Applications/连涨天梯.app\ncodesign --force --deep --sign - /Applications/连涨天梯.app\nopen /Applications/连涨天梯.app\n```\n\nWindows 如遇 SmartScreen，选择「仍要运行」。Android 安装包使用固定发布证书签名，已安装 v0.2.7 及以上版本可直接覆盖升级（保留本机数据与自选）。\n\n完整变更：https://github.com/uasier/gp-ladder/compare/v1.0.0...v1.0.1\n",
+      "published_at": "2026-12-29T13:58:03Z",
+      "prerelease": false,
+      "html_url": "https://github.com/uasier/gp-ladder/releases/tag/v1.0.1",
+      "assets": [
+        {
+          "name": "gp-ladder_1.0.1_aarch64.apk",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.0.1/gp-ladder_1.0.1_aarch64.apk",
+          "size": 15769161,
+          "digest": "sha256:febb58131233fcb70f506516e5e82ff9d969b7214804c87a05c5b341c476d324"
+        },
+        {
+          "name": "gp-ladder_1.0.1_aarch64.app.tar.gz",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.0.1/gp-ladder_1.0.1_aarch64.app.tar.gz",
+          "size": 6557826,
+          "digest": "sha256:a78bb3534ec76432fff0bfe083eb4f04525d66f785980b311deb898363d03793"
+        },
+        {
+          "name": "gp-ladder_1.0.1_aarch64.dmg",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.0.1/gp-ladder_1.0.1_aarch64.dmg",
+          "size": 7155181,
+          "digest": "sha256:77bb71ff0d206d544f7ff23c91c845fda01b8dd3ded25adf9c4b3200ae788305"
+        },
+        {
+          "name": "gp-ladder_1.0.1_x64-setup.exe",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.0.1/gp-ladder_1.0.1_x64-setup.exe",
+          "size": 5468323,
+          "digest": "sha256:a5408903e1429215527832dece78cd9dadb9bfaac40fe06c8f5aca2249011f93"
+        },
+        {
+          "name": "gp-ladder_1.0.1_x64.app.tar.gz",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.0.1/gp-ladder_1.0.1_x64.app.tar.gz",
+          "size": 7135213,
+          "digest": "sha256:1154ceb178cca92fa23a2d60315553d2ae9cb38a2135ac653d7d1a2d5aab7f37"
+        },
+        {
+          "name": "gp-ladder_1.0.1_x64.dmg",
+          "browser_download_url": "https://github.com/uasier/gp-ladder/releases/download/v1.0.1/gp-ladder_1.0.1_x64.dmg",
+          "size": 7822495,
+          "digest": "sha256:b9ff29bec8d30d7dbd5cf8ebe6f4ed38efd062893cfd5caac132811c78d394ab"
+        }
+      ]
+    },
     {
       "tag_name": "v1.0.0",
       "name": "连涨天梯 v1.0.0",

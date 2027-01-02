@@ -103,4 +103,67 @@ describe("aiHistory", () => {
     appendPickHistory(added[0].result)
     expect(clearPickHistory()).toEqual([])
   })
+
+  it("sorts merged history by numeric timestamp across ISO-Z and bare Shanghai strings", async () => {
+    const { mergeAnalyzeHistory, mergePickHistory } = await import("./aiHistory")
+    const mergedAnalyze = mergeAnalyzeHistory([
+      {
+        id: "old-iso",
+        code: "000001",
+        name: "旧ISO",
+        scene: "lxsz",
+        score: 70,
+        scoreLabel: "良",
+        scoreReason: "",
+        analysis: "old",
+        model: "m",
+        createdAt: "2026-10-19T01:00:00.000Z", // 09:00 CST
+      },
+      {
+        id: "new-bare",
+        code: "000002",
+        name: "新上海时间",
+        scene: "lxsz",
+        score: 80,
+        scoreLabel: "优",
+        scoreReason: "",
+        analysis: "new",
+        model: "m",
+        createdAt: "2026-10-19 10:00:00", // 10:00 CST (newer despite ' ' < 'T')
+      },
+    ])
+    expect(mergedAnalyze.map((r) => r.id)).toEqual(["new-bare", "old-iso"])
+
+    const mergedPick = mergePickHistory([
+      {
+        id: "pick-old",
+        createdAt: "2026-10-19T01:00:00.000Z",
+        result: {
+          scene: "zt",
+          candidateCount: 5,
+          model: "m",
+          quoteAt: null,
+          updatedAt: null,
+          createdAt: "2026-10-19T01:00:00.000Z",
+          summary: "old",
+          picks: [{ code: "000001", name: "甲", score: 70, reason: "a", risk: "b", watch: "c" }],
+        },
+      },
+      {
+        id: "pick-new",
+        createdAt: "2026-10-19 10:00:00",
+        result: {
+          scene: "zt",
+          candidateCount: 5,
+          model: "m",
+          quoteAt: null,
+          updatedAt: null,
+          createdAt: "2026-10-19 10:00:00",
+          summary: "new",
+          picks: [{ code: "000002", name: "乙", score: 80, reason: "a", risk: "b", watch: "c" }],
+        },
+      },
+    ])
+    expect(mergedPick.map((r) => r.id)).toEqual(["pick-new", "pick-old"])
+  })
 })

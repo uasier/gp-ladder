@@ -283,25 +283,46 @@ fn github_get(url: &str) -> Result<(u16, Vec<u8>), String> {
         "gp-ladder/{ver} (+https://github.com/{repo})",
         ver = current_version()
     );
-    let client = http::client(true)?;
-    let mut request = client
-        .get(url)
-        .timeout(Duration::from_secs(20))
-        .header("User-Agent", ua)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28");
-    if let Ok(token) = std::env::var("GITHUB_TOKEN") {
-        let token = token.trim();
-        if !token.is_empty() {
-            request = request.header("Authorization", format!("Bearer {token}"));
+    let token = std::env::var("GITHUB_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let mut last_err = String::new();
+    for &trust_env in http::trust_env_candidates() {
+        let client = match http::client(trust_env) {
+            Ok(c) => c,
+            Err(err) => {
+                last_err = err;
+                continue;
+            }
+        };
+        let mut request = client
+            .get(url)
+            .timeout(Duration::from_secs(20))
+            .header("User-Agent", &ua)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if let Some(ref t) = token {
+            request = request.header("Authorization", format!("Bearer {t}"));
+        }
+        match request.send() {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                match http::read_bounded(response) {
+                    Ok(bytes) => return Ok((status, bytes)),
+                    Err(err) => last_err = err,
+                }
+            }
+            Err(e) => {
+                last_err = format!("请求 GitHub Releases 失败: {}", e.without_url());
+            }
         }
     }
-    let response = request
-        .send()
-        .map_err(|e| format!("请求 GitHub Releases 失败: {}", e.without_url()))?;
-    let status = response.status().as_u16();
-    let bytes = http::read_bounded(response)?;
-    Ok((status, bytes))
+    Err(if last_err.is_empty() {
+        "请求 GitHub Releases 失败".into()
+    } else {
+        last_err
+    })
 }
 
 fn encode_tag_segment(tag: &str) -> String {

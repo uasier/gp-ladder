@@ -12,6 +12,7 @@ html.is-mobile,
 html.is-mobile body {
   height: 100%;
   height: 100dvh;
+  overscroll-behavior-y: none;
 }
 html.is-mobile .shell {
   height: 100%;
@@ -111,7 +112,11 @@ html.is-mobile table.list td {
   align-items: center;
   justify-content: center;
   z-index: 80;
-  animation: fade-in 0.18s ease;
+  animation: fade-in 0.16s ease;
+}
+html[data-theme="light"] .modal-backdrop {
+  background: rgba(17, 17, 20, 0.34);
+  backdrop-filter: blur(2px);
 }
 @keyframes fade-in {
   from { opacity: 0; }
@@ -134,6 +139,39 @@ html.is-mobile table.list td {
 @keyframes modal-pop {
   from { opacity: 0; transform: scale(0.96) translateY(6px); }
   to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* 共享 GPU 骨架屏微光原语（统一用于榜单加载、K 线、筹码、股性、选股卡片，消除异步高度跳变） */
+.skeleton-block {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-xs, 4px);
+  background: var(--surface-subtle-hover);
+}
+.skeleton-block::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 50%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: skeleton-sweep 1.25s ease-in-out infinite;
+}
+html[data-theme="light"] .skeleton-block::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.72) 50%,
+    transparent 100%
+  );
+}
+@keyframes skeleton-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
 }
 
 .modal header {
@@ -311,6 +349,12 @@ html.is-mobile table.list td {
   font-size: 12px;
   font-family: var(--font-mono);
 }
+.log-bar-last.is-error {
+  color: var(--up-text, var(--up));
+}
+.log-bar-last.is-warn {
+  color: var(--gold);
+}
 .log-body {
   border-top: 1px solid var(--border);
   background: var(--surface-input);
@@ -333,25 +377,54 @@ html.is-mobile table.list td {
   font-family: var(--font-mono);
   color: var(--muted);
 }
+.log-filter-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
 .log-filter-input {
-  height: 26px;
-  width: 136px;
-  padding: 0 8px;
-  border-radius: var(--radius-xs);
+  height: 30px;
+  width: 152px;
+  padding: 0 24px 0 9px;
+  border-radius: var(--radius-sm, 6px);
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  font-size: 11.5px;
+  font-size: 12px;
   outline: none;
+  transition: border-color var(--transition-fast, 0.14s ease), box-shadow var(--transition-fast, 0.14s ease);
 }
 .log-filter-input:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-bg);
+}
+.log-filter-clear {
+  position: absolute;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.log-filter-clear:hover {
+  color: var(--text);
+  background: var(--surface-subtle-hover);
+}
+.log-count-meta {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  white-space: nowrap;
 }
 .log-scroll {
   max-height: 180px;
   overflow-y: auto;
   contain: layout style;
-  padding: 8px 16px 12px;
+  padding: 6px 12px 10px;
   font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 1.5;
@@ -374,17 +447,34 @@ html.is-mobile table.list td {
 }
 .log-line {
   display: flex;
+  align-items: baseline;
   gap: 8px;
-  padding: 2px 0;
+  padding: 3px 6px;
+  border-radius: 4px;
   content-visibility: auto;
-  contain-intrinsic-size: auto 22px;
+  contain-intrinsic-size: auto 24px;
+}
+.log-line:hover {
+  background: var(--surface-subtle-hover);
 }
 .log-line .t { color: var(--muted); font-size: 11px; flex-shrink: 0; }
-.log-line .lv { width: 42px; text-transform: uppercase; font-weight: 650; flex-shrink: 0; }
+.log-line .lv {
+  min-width: 44px;
+  text-align: center;
+  text-transform: uppercase;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--surface-subtle);
+  flex-shrink: 0;
+}
 .log-line .src { color: var(--muted); width: 64px; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log-line .msg { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.log-line.lv-error { color: var(--up); }
+.log-line.lv-error { color: var(--up-text, var(--up)); }
+.log-line.lv-error .lv { background: var(--up-bg); color: var(--up-text, var(--up)); }
 .log-line.lv-warn { color: var(--gold); }
+.log-line.lv-warn .lv { background: var(--gold-bg); color: var(--gold); }
 .empty-inline { color: var(--muted); padding: 8px 0; font-size: 12px; }
 
 /* =========================================================
@@ -393,11 +483,31 @@ html.is-mobile table.list td {
 html.is-mobile .modal-backdrop {
   align-items: flex-end;
   padding: 0;
+  transition: opacity 0.18s ease;
+}
+html.is-mobile .modal,
+html.is-mobile .analyze-float {
+  transition: transform 0.22s var(--ease-spring);
+  border-radius: 18px 18px 0 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+}
+html.is-mobile .modal-close {
+  width: 36px;
+  height: 36px;
+  font-size: 13px;
+}
+html.is-mobile .modal > header {
+  touch-action: none;
+}
+html.is-mobile .analyze-mobile-mask {
+  transition: opacity 0.18s ease;
 }
 html.is-mobile .error-boundary-modal {
   width: 100%;
   max-width: 100%;
-  border-radius: 16px 16px 0 0;
+  border-radius: 18px 18px 0 0;
   border-left: 0;
   border-right: 0;
   border-bottom: 0;
@@ -412,8 +522,26 @@ html.is-mobile .filters select,
 html.is-mobile .highlight-rule-box input,
 html.is-mobile .ai-history-search,
 html.is-mobile .sector-heat-search,
-html.is-mobile .log-filter-input {
+html.is-mobile .log-filter-input,
+html.is-mobile .top-search-wrap input,
+html.is-mobile .ws-daily-days input,
+html.is-mobile .ws-daily-range input,
+html.is-mobile .ws-preset-form input,
+html.is-mobile .history-date-select,
+html.is-mobile .watch-range-grid input,
+html.is-mobile .watch-batch-group-form input {
   font-size: 16px;
+}
+html.is-mobile .field input,
+html.is-mobile .field select,
+html.is-mobile .field textarea,
+html.is-mobile .prompt-box,
+html.is-mobile .filters input,
+html.is-mobile .filters select,
+html.is-mobile .highlight-rule-box input,
+html.is-mobile .ai-history-search,
+html.is-mobile .sector-heat-search,
+html.is-mobile .log-filter-input {
   min-height: 42px;
 }
 html.is-mobile .log-panel:not(.open) {
@@ -547,6 +675,21 @@ summary:focus-visible,
 [tabindex]:not([tabindex="-1"]):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* 已有自定义边框高亮或包裹容器的输入框不叠加双层焦点框 */
+.top-search-wrap input:focus-visible,
+.field input:focus-visible,
+.field select:focus-visible,
+.field textarea:focus-visible,
+.sector-heat-search:focus-visible,
+.ai-history-search:focus-visible,
+.log-filter-input:focus-visible,
+.watch-range-grid input:focus-visible,
+.watch-batch-group-form input:focus-visible,
+.ws-daily-days input:focus-visible,
+.ws-daily-range input:focus-visible {
+  outline: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

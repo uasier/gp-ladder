@@ -168,7 +168,28 @@ export function useAiWorkbench({
     analyzeReqId.current += 1
     analyzeAbortRef.current?.abort()
     analyzeAbortRef.current = null
-    analyzeTarget.current = null
+    // 尝试从目标榜单或全市场缓存回填最新行情行，使重开历史复盘后仍可直接点击「重新分析」。
+    const normCode = rec.code.replace(/\D/g, "").slice(-6)
+    const candidateLists: StockRow[][] = []
+    const sceneRows = rowsByBoard?.[rec.scene]
+    if (sceneRows && sceneRows.length > 0) candidateLists.push(sceneRows)
+    if (boardRef.current === rec.scene && activeSnapshot.rows.length > 0) {
+      candidateLists.push(activeSnapshot.rows)
+    }
+    if (rowsByBoard?.lxsz && rec.scene !== "lxsz") candidateLists.push(rowsByBoard.lxsz)
+    let matchedRow: StockRow | null = null
+    for (const list of candidateLists) {
+      matchedRow =
+        list.find((r) => {
+          const raw = (r["股票代码"] || "").trim()
+          return raw === rec.code.trim() || (normCode !== "" && raw.replace(/\D/g, "").slice(-6) === normCode)
+        }) ?? null
+      if (matchedRow) break
+    }
+    analyzeTarget.current = {
+      item: matchedRow ? { ...matchedRow } : { 股票代码: rec.code, 股票简称: rec.name },
+      scene: rec.scene,
+    }
     setAnalyzeBoard(rec.scene)
     setAnalyzeTitle(`${rec.name} ${rec.code}`.trim())
     setAnalyzeError(null)
@@ -184,7 +205,7 @@ export function useAiWorkbench({
       scoreReason: rec.scoreReason || null,
     })
     setAnalyzeOpen(true)
-  }, [])
+  }, [activeSnapshot.rows, boardRef, rowsByBoard])
 
   const handleReopenPickRecord = useCallback((rec: AiPickRecord) => {
     pickReqId.current += 1
@@ -230,15 +251,18 @@ export function useAiWorkbench({
     setPickOpen(true)
   }, [activeSnapshot.rows, boardRef, rowsByBoard])
 
+  const drawerWatchSourceRef = useRef(drawerWatch?.source)
+  drawerWatchSourceRef.current = drawerWatch?.source
+
   const resolveAnalyzeScene = useCallback(
     (explicitScene?: BoardKind): BoardKind => {
       if (explicitScene) return explicitScene
       if (pageRef.current !== "watch") return boardRef.current
-      const src = drawerWatch?.source
+      const src = drawerWatchSourceRef.current
       if (src === "zt" || src === "jjzt" || src === "lxsz") return src
       return "lxsz"
     },
-    [boardRef, drawerWatch?.source, pageRef],
+    [boardRef, pageRef],
   )
 
   const handleAnalyze = useCallback(
@@ -266,9 +290,12 @@ export function useAiWorkbench({
       setAnalyzeError(null)
       setAnalyzeResult(null)
       let accumulated = ""
-      let streamRaf: number | null = null
+      let streamTimer: number | null = null
+      let lastFlushAt = 0
+      const STREAM_FLUSH_MS = 90
       const flushStream = () => {
-        streamRaf = null
+        streamTimer = null
+        lastFlushAt = Date.now()
         if (reqId === analyzeReqId.current) {
           setAnalyzeStreamText(accumulated)
         }
@@ -282,8 +309,9 @@ export function useAiWorkbench({
               if (reqId !== analyzeReqId.current) return
               accumulated += delta
               analyzeStreamTextRef.current = accumulated
-              if (streamRaf == null) {
-                streamRaf = window.requestAnimationFrame(flushStream)
+              if (streamTimer == null) {
+                const delay = Math.max(0, STREAM_FLUSH_MS - (Date.now() - lastFlushAt))
+                streamTimer = window.setTimeout(flushStream, delay)
               }
             },
           },
@@ -299,7 +327,7 @@ export function useAiWorkbench({
         setAnalyzeError(message)
         safeLog("error", "ui", `DeepSeek 分析失败: ${message}`)
       } finally {
-        if (streamRaf != null) window.cancelAnimationFrame(streamRaf)
+        if (streamTimer != null) window.clearTimeout(streamTimer)
         if (reqId === analyzeReqId.current) {
           analyzeAbortRef.current = null
           setAnalyzeLoading(false)

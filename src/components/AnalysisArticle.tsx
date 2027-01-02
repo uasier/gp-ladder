@@ -1,6 +1,6 @@
 import { memo, useMemo } from "react"
 import "./AnalysisArticle.css"
-import { parseAnalysis, type AnalysisBlock, type InlineSpan } from "../analysisView"
+import { parseAnalysis, parseInline, type AnalysisBlock, type InlineSpan } from "../analysisView"
 
 function Inline({ spans }: { spans: InlineSpan[] }) {
   return (
@@ -54,7 +54,11 @@ function BlockView({ block }: { block: AnalysisBlock }) {
     )
   }
   if (block.type === "h") {
-    return <h3 className="an-h">{block.text}</h3>
+    return (
+      <h3 className="an-h">
+        <Inline spans={parseInline(block.text)} />
+      </h3>
+    )
   }
   if (block.type === "p") {
     return (

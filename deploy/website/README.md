@@ -112,7 +112,8 @@ Docker 创建容器时会解析 `current`，切换符号链接后必须重建 `w
 ## 验证
 
 ```bash
-curl https://mirror.example.com/healthz
+# /healthz 仅限宿主机回环查询，公网 TLS 入口会主动返回 404
+curl http://127.0.0.1:40500/healthz
 curl https://mirror.example.com/api/releases
 curl -I https://mirror.example.com/downloads/v0.3.1/gp-ladder_0.3.1_x64-setup.exe
 curl -H 'Range: bytes=0-31' -o /tmp/gp-download-head \

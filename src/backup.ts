@@ -9,7 +9,10 @@ import type { SettingsPatch, SettingsView } from "./types"
 import {
   isValidDate,
   isWatchCode,
+  localDateString,
+  shanghaiDateString,
   WATCH_BATCH_MAX,
+  WATCH_DATE_MIN,
   WATCH_GROUP_MAX,
   WATCH_NAME_MAX,
   WATCH_PRICE_MAX,
@@ -113,20 +116,34 @@ function sanitizeOptionalPrice(raw: unknown): number | null {
   return Math.round(raw * 10000) / 10000
 }
 
-function sanitizeWatchItem(raw: unknown): WatchInput | null {
+function cleanSingleLine(raw: unknown, maxChars: number): string {
+  if (typeof raw !== "string") return ""
+  const stripped = raw.replace(/[\u0000-\u001f\u007f]/g, " ").trim()
+  return [...stripped].slice(0, maxChars).join("")
+}
+
+function cleanMultiLine(raw: unknown, maxChars: number): string {
+  if (typeof raw !== "string") return ""
+  const normalized = raw
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .trim()
+  return [...normalized].slice(0, maxChars).join("")
+}
+
+function sanitizeWatchItem(raw: unknown, maxDate: string): WatchInput | null {
   if (!raw || typeof raw !== "object") return null
   const r = raw as Record<string, unknown>
   const code = typeof r.code === "string" ? r.code.trim() : ""
   if (!isWatchCode(code)) return null
   const addedPrice = sanitizeOptionalPrice(r.addedPrice)
   if (addedPrice == null) return null
-  const addedDate = typeof r.addedDate === "string" && isValidDate(r.addedDate.trim()) ? r.addedDate.trim() : ""
-  if (!addedDate) return null
-  const name = typeof r.name === "string" ? r.name.trim().slice(0, WATCH_NAME_MAX) : ""
-  const industry = typeof r.industry === "string" ? r.industry.trim().slice(0, 32) : ""
-  const rawReason = typeof r.reason === "string" ? r.reason.trim().slice(0, WATCH_REASON_MAX) : ""
-  const reason = rawReason || "备份恢复"
-  const group = typeof r.group === "string" ? r.group.trim().slice(0, WATCH_GROUP_MAX) : ""
+  const rawDate = typeof r.addedDate === "string" ? r.addedDate.trim() : ""
+  if (!isValidDate(rawDate) || rawDate < WATCH_DATE_MIN || rawDate > maxDate) return null
+  const name = cleanSingleLine(r.name, WATCH_NAME_MAX)
+  const industry = cleanSingleLine(r.industry, 40)
+  const reason = cleanMultiLine(r.reason, WATCH_REASON_MAX) || "备份恢复"
+  const group = cleanSingleLine(r.group, WATCH_GROUP_MAX)
   const targetPrice = sanitizeOptionalPrice(r.targetPrice)
   let stopPrice = sanitizeOptionalPrice(r.stopPrice)
   if (targetPrice != null && stopPrice != null && stopPrice >= targetPrice) {
@@ -136,7 +153,7 @@ function sanitizeWatchItem(raw: unknown): WatchInput | null {
     code,
     name: name || code,
     industry,
-    addedDate,
+    addedDate: rawDate,
     addedPrice,
     reason,
     source: normalizeWatchSource(r.source),
@@ -163,11 +180,12 @@ export function parseBackupPayload(rawText: string): GpLadderBackup {
   if (obj.version !== BACKUP_VERSION) {
     throw new Error(`不支持的备份版本（v${String(obj.version ?? "?")}）`)
   }
+  const maxDate = localDateString() >= shanghaiDateString() ? localDateString() : shanghaiDateString()
   const seenCodes = new Set<string>()
   const watchlist: WatchInput[] = []
   if (Array.isArray(obj.watchlist)) {
     for (const item of obj.watchlist) {
-      const clean = sanitizeWatchItem(item)
+      const clean = sanitizeWatchItem(item, maxDate)
       if (clean && !seenCodes.has(clean.code)) {
         seenCodes.add(clean.code)
         watchlist.push(clean)
@@ -246,20 +264,20 @@ export function promptsToSettingsPatch(prompts: BackupPrompts): SettingsPatch | 
     patch.scorePrompt = prompts.scorePrompt
     hasAny = true
   }
-  if (prompts.ztAnalysisPrompt !== undefined) {
-    patch.ztAnalysisPrompt = prompts.ztAnalysisPrompt ?? ""
+  if (prompts.ztAnalysisPrompt?.trim()) {
+    patch.ztAnalysisPrompt = prompts.ztAnalysisPrompt
     hasAny = true
   }
-  if (prompts.ztScorePrompt !== undefined) {
-    patch.ztScorePrompt = prompts.ztScorePrompt ?? ""
+  if (prompts.ztScorePrompt?.trim()) {
+    patch.ztScorePrompt = prompts.ztScorePrompt
     hasAny = true
   }
-  if (prompts.jjztAnalysisPrompt !== undefined) {
-    patch.jjztAnalysisPrompt = prompts.jjztAnalysisPrompt ?? ""
+  if (prompts.jjztAnalysisPrompt?.trim()) {
+    patch.jjztAnalysisPrompt = prompts.jjztAnalysisPrompt
     hasAny = true
   }
-  if (prompts.jjztScorePrompt !== undefined) {
-    patch.jjztScorePrompt = prompts.jjztScorePrompt ?? ""
+  if (prompts.jjztScorePrompt?.trim()) {
+    patch.jjztScorePrompt = prompts.jjztScorePrompt
     hasAny = true
   }
   if (prompts.stockPickPrompt?.trim()) {

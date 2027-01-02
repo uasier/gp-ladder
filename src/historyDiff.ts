@@ -93,6 +93,17 @@ export function computeHistoryDiff(
           changePct,
           price,
         })
+      } else {
+        // 非相邻交易日或连板校准后连涨天数回落/重置，仍归入新进/重启序列避免计数凭空丢失
+        entrants.push({
+          code,
+          name,
+          industry: ind,
+          prevDays,
+          currDays,
+          changePct,
+          price,
+        })
       }
     } else {
       entrants.push({

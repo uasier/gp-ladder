@@ -16,6 +16,10 @@ export function loadStockKline(code: string): Promise<StockKlineView> {
   return klineCache.load(code)
 }
 
+export function peekStockKline(code: string): StockKlineView | undefined {
+  return klineCache.peek(code)
+}
+
 export function clearStockKline(code?: string): void {
   klineCache.clear(code)
 }
@@ -24,10 +28,19 @@ export function computeMovingAverage(bars: KlineBar[], period: number): Array<nu
   if (period <= 0 || bars.length === 0) return []
   const out: Array<number | null> = new Array(bars.length).fill(null)
   let sum = 0
+  let invalidCount = 0
   for (let i = 0; i < bars.length; i += 1) {
-    sum += bars[i].close
-    if (i >= period) sum -= bars[i - period].close
-    if (i >= period - 1) out[i] = sum / period
+    const val = bars[i].close
+    if (Number.isFinite(val)) sum += val
+    else invalidCount += 1
+    if (i >= period) {
+      const prev = bars[i - period].close
+      if (Number.isFinite(prev)) sum -= prev
+      else invalidCount -= 1
+    }
+    if (i >= period - 1 && invalidCount === 0) {
+      out[i] = sum / period
+    }
   }
   return out
 }

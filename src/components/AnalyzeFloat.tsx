@@ -68,10 +68,12 @@ export function AnalyzeFloat({
   const panel = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x: 48, y: 72 })
+  const [wide, setWide] = useState(false)
   const [elapsedSec, setElapsedSec] = useState(0)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
   const [maskCloseHint, setMaskCloseHint] = useState(false)
   const stickToBottomRef = useRef(true)
+  const hadStreamRef = useRef(false)
   const lastScrollTopRef = useRef(0)
   const programmaticScrollRef = useRef(false)
   const wasOpenRef = useRef(false)
@@ -99,6 +101,7 @@ export function AnalyzeFloat({
   useEffect(() => {
     if (!open) {
       wasOpenRef.current = false
+      hadStreamRef.current = false
       setMaskCloseHint(false)
       setShowScrollBottom(false)
       stickToBottomRef.current = true
@@ -106,7 +109,8 @@ export function AnalyzeFloat({
     }
     if (wasOpenRef.current) return
     wasOpenRef.current = true
-    const width = Math.min(540, Math.max(280, window.innerWidth - 28))
+    const targetW = wide ? 740 : 540
+    const width = Math.min(targetW, Math.max(280, window.innerWidth - 28))
     // 宽屏分屏模式下优先错开右侧 404px 详情抽屉，避免遮挡 K 线与筹码卡
     const preferLeftOfInspector = window.innerWidth >= 1180 && window.innerWidth - width - 424 >= 16
     setPos({
@@ -115,11 +119,12 @@ export function AnalyzeFloat({
         : Math.max(8, window.innerWidth - width - 16),
       y: 64,
     })
-  }, [open])
+  }, [open, wide])
 
   useEffect(() => {
     if (!open) return
     if (loading) {
+      hadStreamRef.current = false
       stickToBottomRef.current = true
       setShowScrollBottom(false)
       if (bodyRef.current) {
@@ -139,6 +144,11 @@ export function AnalyzeFloat({
 
   useEffect(() => {
     if (!open || loading || !result) return
+    // 流式输出自然收尾时保留用户当前阅读位置，避免内容瞬间弹回顶部打断阅读
+    if (hadStreamRef.current) {
+      hadStreamRef.current = false
+      return
+    }
     if (bodyRef.current) {
       programmaticScrollRef.current = true
       bodyRef.current.scrollTop = 0
@@ -176,7 +186,25 @@ export function AnalyzeFloat({
 
   function handleCopy() {
     if (!result?.analysis) return
-    void copy(result.analysis)
+    const header = [
+      `# ${title}（${sceneInfo.name}）`,
+      result.score != null
+        ? `短线评分：${result.score} 分${result.scoreLabel ? ` · ${result.scoreLabel}` : ""}`
+        : result.scoreLabel || "",
+      result.scoreReason || "",
+    ]
+      .filter(Boolean)
+      .join("\n")
+    void copy(`${header}\n\n${result.analysis}`)
+  }
+
+  function toggleWide() {
+    setWide((prev) => {
+      const next = !prev
+      const nextW = Math.min(next ? 740 : 540, Math.max(280, window.innerWidth - 28))
+      setPos((cur) => clampPos(cur.x, cur.y, nextW))
+      return next
+    })
   }
 
   const visibleStreamText = loading ? stripStreamingScoreTail(streamText) : ""
@@ -192,6 +220,7 @@ export function AnalyzeFloat({
 
   useEffect(() => {
     if (!loading || !visibleStreamText) return
+    hadStreamRef.current = true
     const el = bodyRef.current
     if (!el) return
     if (stickToBottomRef.current) {
@@ -218,6 +247,7 @@ export function AnalyzeFloat({
       {isMobile ? (
         <div
           className="analyze-mobile-mask"
+          style={sheetSwipe.maskStyle}
           onClick={() => {
             if (loading) {
               setMaskCloseHint(true)
@@ -229,7 +259,7 @@ export function AnalyzeFloat({
       ) : null}
       <div
         ref={panel}
-        className="analyze-float"
+        className={`analyze-float${wide ? " is-wide" : ""}`}
         style={
           isMobile
             ? sheetSwipe.sheetStyle
@@ -240,7 +270,7 @@ export function AnalyzeFloat({
               }
         }
         role="dialog"
-        aria-modal={isMobile || undefined}
+        aria-modal={effectiveTrapFocus || undefined}
         aria-label="DeepSeek 分析"
         tabIndex={-1}
       >
@@ -314,7 +344,24 @@ export function AnalyzeFloat({
         }}
       >
         <div className="analyze-float-title">
-          <div className="analyze-float-kicker" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div className="analyze-float-kicker">
+            {!isMobile ? (
+              <svg
+                className="analyze-drag-grip"
+                width="10"
+                height="12"
+                viewBox="0 0 10 14"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <circle cx="2.5" cy="2.5" r="1.2" />
+                <circle cx="7.5" cy="2.5" r="1.2" />
+                <circle cx="2.5" cy="7" r="1.2" />
+                <circle cx="7.5" cy="7" r="1.2" />
+                <circle cx="2.5" cy="11.5" r="1.2" />
+                <circle cx="7.5" cy="11.5" r="1.2" />
+              </svg>
+            ) : null}
             <span>DeepSeek · {sceneInfo.name}</span>
             <span className="badge" style={{ fontSize: 9.5, padding: "0 5px", textTransform: "none" }}>
               {sceneInfo.tag}
@@ -326,8 +373,7 @@ export function AnalyzeFloat({
           {result?.analysis && !loading ? (
             <button
               type="button"
-              className="btn"
-              style={{ padding: "4px 8px", fontSize: 12 }}
+              className="btn analyze-act-btn"
               onClick={handleCopy}
               title="复制分析报告内容"
             >
@@ -346,35 +392,50 @@ export function AnalyzeFloat({
                     <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
                     <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
                   </svg>
-                  复制分析
+                  {isMobile ? "复制" : "复制分析"}
                 </>
               )}
             </button>
           ) : null}
-          {isPartialStop ? (
+          {!loading && result && !error ? (
             <button
               type="button"
-              className="btn primary"
-              style={{ padding: "4px 8px", fontSize: 12 }}
+              className={`${isPartialStop ? "btn primary" : "btn"} analyze-act-btn`}
               onClick={onRetry}
-              title="重新生成完整 AI 短线研判"
+              title={isPartialStop ? "重新生成完整 AI 短线研判" : "基于当前行情重新运行 AI 分析"}
             >
-              重新生成
+              {isPartialStop ? "重新生成" : isMobile ? "重跑" : "重新分析"}
             </button>
           ) : null}
           {loading && onCancel ? (
             <button
               type="button"
-              className="btn"
-              style={{ padding: "4px 8px", fontSize: 12 }}
+              className="btn analyze-act-btn"
               onClick={onCancel}
               title="停止生成并保留已输出内容"
             >
               停止生成
             </button>
           ) : null}
-          <button type="button" className="btn" style={{ padding: "4px 8px", fontSize: 12 }} onClick={onClose} title="关闭 (Esc)">
-            关闭
+          {!isMobile ? (
+            <button
+              type="button"
+              className={`btn analyze-act-btn${wide ? " is-wide-on" : ""}`}
+              aria-pressed={wide}
+              onClick={toggleWide}
+              title={wide ? "切回标准浮窗宽度 (540px)" : "切换宽屏阅读宽度 (740px)"}
+            >
+              {wide ? "标准" : "宽屏"}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="modal-close"
+            onClick={onClose}
+            aria-label="关闭"
+            title="关闭 (Esc)"
+          >
+            ✕
           </button>
         </div>
       </header>

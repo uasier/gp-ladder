@@ -134,11 +134,11 @@ describe("index.html", () => {
 describe("product landing", () => {
   const html = read("site/index.html")
 
-  it("is a static page with the three boards and FAQ", () => {
+  it("is a static page with the workspaces, strategies, and FAQ", () => {
     expect(html).toContain(`<title>${TITLE}</title>`)
     expect(html).toContain('<h1 id="hero-title">')
     expect(html).toContain("连涨天梯")
-    expect(html).toContain("三个榜单")
+    expect(html).toContain("四大工作区")
     expect(html).toContain("更新历史")
     expect(html).toContain('data-releases-api="./releases.json"')
     expect(html).toContain("安装包直连 GitHub Releases 提供")
@@ -198,7 +198,8 @@ describe("README", () => {
   it("leads with searchable names and the product URL", () => {
     const readme = read("README.md")
     expect(readme.startsWith("# 连涨天梯（gp-ladder）")).toBe(true)
-    expect(readme).toContain("连涨榜 / 涨停天梯 / 昨日涨停")
+    expect(readme).toContain("全市场连涨 / 涨停天梯 / 7 大内置量化策略 / 自选池")
+    expect(readme).toContain("昨日涨停")
     expect(readme).toContain("East Money")
     expect(readme).toContain(SITE_URL)
     expect(readme).toContain(RELEASES_URL)

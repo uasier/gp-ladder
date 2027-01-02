@@ -575,6 +575,19 @@ describe("recent 3-5 day sustained uptrend discovery", () => {
     ).toEqual(["000002", "000001", "000003"])
     // 仅填写天数但上下限皆空时不应被视作生效筛选
     expect(hasActiveFilters({ ...ZT_FILTERS, dailyPctDays: 3, dailyPctMin: null, dailyPctMax: null }, ZT_FILTERS)).toBe(false)
+
+    // 缺失平均涨幅/天与平均换手/天的行在降序排序中应垫底，不可排在负涨幅标的之前
+    const avgRows: StockRow[] = [
+      { 股票代码: "000001", 连涨天数: "0", 连续涨跌幅: "", "平均涨幅/天": "", "平均换手/天": "" },
+      { 股票代码: "000002", 连涨天数: "0", 连续涨跌幅: "-1.50%", "平均涨幅/天": "-1.50%", "平均换手/天": "2.00%" },
+      { 股票代码: "000003", 连涨天数: "2", 连续涨跌幅: "6.00%", "平均涨幅/天": "3.00%", "平均换手/天": "5.00%" },
+    ]
+    expect(
+      filterAndSort(avgRows, { ...ZT_FILTERS, sort: "avgPct" }, DEFAULT_HIGHLIGHT).map((r) => r["股票代码"]),
+    ).toEqual(["000003", "000002", "000001"])
+    expect(
+      filterAndSort(avgRows, { ...ZT_FILTERS, sort: "avgTurnover" }, DEFAULT_HIGHLIGHT).map((r) => r["股票代码"]),
+    ).toEqual(["000003", "000002", "000001"])
   })
 })
 

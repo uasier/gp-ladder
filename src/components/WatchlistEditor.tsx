@@ -214,6 +214,7 @@ export function WatchlistEditor({
   return (
     <div
       className="modal-backdrop watch-editor-backdrop"
+      style={sheetSwipe.maskStyle}
       onMouseDown={(event) => {
         backdropDownRef.current = event.target === event.currentTarget
       }}
@@ -247,9 +248,18 @@ export function WatchlistEditor({
             ✕
           </button>
         </header>
+        <div className="watch-form-body">
         <div className="watch-form-grid">
           <label className="field">
-            股票代码
+            <span className="watch-label-row">
+              <span>股票代码</span>
+              {lookupBusy ? (
+                <span className="watch-lookup-inline">
+                  <span className="refresh-banner-spinner" aria-hidden="true" />
+                  查询中…
+                </span>
+              ) : null}
+            </span>
             <input
               ref={codeRef}
               value={draft.code}
@@ -303,9 +313,17 @@ export function WatchlistEditor({
             <span className="watch-label-row">
               <span>自选价格</span>
               {liveQuote?.price != null ? (
-                <span className={`font-mono ${pctClass(liveQuote.changePct)}`}>
-                  现价 {formatWatchPrice(liveQuote.price)}
-                </span>
+                <button
+                  type="button"
+                  className={`watch-fill-price-btn font-mono ${pctClass(liveQuote.changePct)}`}
+                  title="点击将当前现价填入自选价格"
+                  onClick={() => {
+                    autoFilledRef.current.addedPrice = false
+                    updateDraft((current) => ({ ...current, addedPrice: liveQuote.price!.toFixed(2) }))
+                  }}
+                >
+                  填入现价 {formatWatchPrice(liveQuote.price)}
+                </button>
               ) : null}
             </span>
             <input
@@ -429,6 +447,7 @@ export function WatchlistEditor({
           {lookupBusy ? "正在查询最新名称与现价…" : lookupHint || `来源：${sourceLabel(draft.source)}`}
         </p>
         {message ? <p className="watch-form-error" role="alert">{message}</p> : null}
+        </div>
         <div className="watch-editor-actions">
           <button type="button" className="btn" onClick={onClose} disabled={saving}>取消</button>
           <button type="submit" className="btn primary" disabled={saving}>

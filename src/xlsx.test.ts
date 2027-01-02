@@ -84,5 +84,15 @@ describe("xlsx workbook", () => {
     expect(text).toContain('xml:space="preserve">hiworld\r\nline2</t>')
     expect(text).toContain('xml:space="preserve"> leading</t>')
     expect(text).not.toContain("\uD800")
+
+    expect(excelSerial("1899-12-31")).toBeNull()
+    expect(excelSerial("1850-05-01")).toBeNull()
+    const slicedQuote = buildXlsx({
+      name: `${"A".repeat(30)}'EXTRA`,
+      headers: ["列"],
+      rows: [],
+    })
+    const slicedText = new TextDecoder().decode(slicedQuote)
+    expect(slicedText).toContain(`name="${"A".repeat(30)}"`)
   })
 })

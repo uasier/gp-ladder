@@ -9,9 +9,9 @@ use crate::http::{self, USER_AGENT};
 use crate::types::StockRow;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
 const EASTMONEY_ULIST_URLS: &[&str] = &[
@@ -125,7 +125,7 @@ fn fetch_eastmoney_ulist_cancelable(
         if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
             return Err("已取消".into());
         }
-        match http::get_json(url, query, &headers, timeout, trust_env) {
+        match http::get_json_cancelable(url, query, &headers, timeout, trust_env, cancel) {
             Ok(payload) => {
                 let rows: Vec<Value> = parse_diff_owned(payload)
                     .into_iter()
@@ -145,6 +145,7 @@ fn fetch_eastmoney_ulist_cancelable(
                 }
                 return Ok(rows);
             }
+            Err(err) if err == "已取消" => return Err(err),
             Err(err) => {
                 last_error = err;
                 if let Ok(mut g) = WORKING.lock() {
@@ -352,7 +353,7 @@ pub fn fetch_eastmoney_snapshots(
     Ok(metrics)
 }
 
-/// 叠加实时行情与散户指标；若 `cached` 已覆盖全部标的则零外网请求，仅对缺失代码做增量补齐。
+/// 叠加实时行情与散户指标；若 `cached` 已覆盖全部标的则零外网请求，仅对缺失代码做增量补齐（零克隆 5400 条主映射）。
 pub fn annotate_with_cached_live_quotes(
     rows: &mut [StockRow],
     cached: Option<&HashMap<String, QuoteMetrics>>,
@@ -362,7 +363,7 @@ pub fn annotate_with_cached_live_quotes(
 ) -> Result<(), String> {
     let Some(cached_map) = cached.filter(|m| !m.is_empty()) else {
         let snapshots = fetch_eastmoney_snapshots(rows, cancel, on_progress)?;
-        apply_quote_metrics(rows, &snapshots, base_date);
+        apply_quote_metrics(rows, &snapshots, None, base_date);
         return Ok(());
     };
     let missing_rows: Vec<StockRow> = rows
@@ -376,16 +377,11 @@ pub fn annotate_with_cached_live_quotes(
         .cloned()
         .collect();
     if missing_rows.is_empty() {
-        apply_quote_metrics(rows, cached_map, base_date);
+        apply_quote_metrics(rows, cached_map, None, base_date);
         return Ok(());
     }
-    let mut merged = cached_map.clone();
-    match fetch_eastmoney_snapshots(&missing_rows, cancel, on_progress) {
-        Ok(extra) => {
-            for (code, item) in extra {
-                merged.insert(code, item);
-            }
-        }
+    let extra_map = match fetch_eastmoney_snapshots(&missing_rows, cancel, on_progress) {
+        Ok(extra) => Some(extra),
         Err(err) if err == "已取消" => return Err(err),
         Err(err) => {
             applog::warn(
@@ -396,9 +392,10 @@ pub fn annotate_with_cached_live_quotes(
                     cached_map.len()
                 ),
             );
+            None
         }
-    }
-    apply_quote_metrics(rows, &merged, base_date);
+    };
+    apply_quote_metrics(rows, cached_map, extra_map.as_ref(), base_date);
     Ok(())
 }
 
@@ -410,14 +407,18 @@ fn set_or_preserve(row: &mut StockRow, key: &'static str, value: String) {
 
 fn apply_quote_metrics(
     rows: &mut [StockRow],
-    snapshots: &HashMap<String, QuoteMetrics>,
+    primary: &HashMap<String, QuoteMetrics>,
+    secondary: Option<&HashMap<String, QuoteMetrics>>,
     base_date: Option<&str>,
 ) {
     let empty = QuoteMetrics::default();
     for row in rows.iter_mut() {
-        let snapshot_hit = row
-            .get("股票代码")
-            .and_then(|s| snapshots.get(s.trim()));
+        let snapshot_hit = row.get("股票代码").and_then(|s| {
+            let code = s.trim();
+            primary
+                .get(code)
+                .or_else(|| secondary.and_then(|m| m.get(code)))
+        });
         let item = snapshot_hit.unwrap_or(&empty);
         match snapshot_hit {
             None => {
@@ -693,9 +694,11 @@ pub fn fetch_code_quotes(codes: &[String]) -> Result<Vec<CodeQuote>, String> {
     Ok(quotes)
 }
 
+const WATCH_ULIST_BATCH: usize = 200;
+
 fn fetch_eastmoney_code_quotes(pairs: &[(String, String)]) -> (Vec<CodeQuote>, Option<String>) {
     let chunks: Vec<String> = pairs
-        .chunks(50)
+        .chunks(WATCH_ULIST_BATCH)
         .map(|chunk| {
             chunk
                 .iter()
@@ -727,7 +730,7 @@ fn fetch_eastmoney_code_quotes(pairs: &[(String, String)]) -> (Vec<CodeQuote>, O
         let queue = Mutex::new(chunks.into_iter().rev().collect::<Vec<_>>());
         let results = Mutex::new(Vec::<Vec<CodeQuote>>::new());
         let first_err = Mutex::new(None::<String>);
-        let workers = 4.min(pairs.len().div_ceil(50));
+        let workers = 4.min(pairs.len().div_ceil(WATCH_ULIST_BATCH));
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| loop {
@@ -925,30 +928,83 @@ fn fetch_tencent_raw(
     if symbols.is_empty() {
         return Ok(Vec::new());
     }
+    let is_cancelled = || cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false);
+    if is_cancelled() {
+        return Err("已取消".into());
+    }
     let headers = [
         ("User-Agent", USER_AGENT),
         ("Referer", "https://gu.qq.com/"),
     ];
+    let chunks: Vec<String> = symbols.chunks(60).map(|c| c.join(",")).collect();
+    let workers = chunks.len().clamp(1, 5);
+    let queue = Mutex::new(VecDeque::from(chunks));
+    let consecutive_failures = AtomicUsize::new(0);
+    let succeeded_batches = AtomicUsize::new(0);
+    let breaker_limit = workers.max(2);
+
     let mut out = Vec::with_capacity(symbols.len());
     let mut last_err: Option<String> = None;
-    for chunk in symbols.chunks(60) {
-        if cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
-            return Err("已取消".into());
-        }
-        let url = format!("https://qt.gtimg.cn/q={}", chunk.join(","));
-        match http::get_text(&url, &headers, Duration::from_secs(10)) {
-            Ok(text) => {
-                for line in text.lines() {
-                    if let Some(parsed) = parse_tencent_quote_line(line) {
-                        out.push(parsed);
+
+    std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel::<Result<Vec<(CodeQuote, QuoteMetrics)>, String>>();
+        for _ in 0..workers {
+            let tx = tx.clone();
+            let queue = &queue;
+            let consecutive_failures = &consecutive_failures;
+            let succeeded_batches = &succeeded_batches;
+            scope.spawn(move || loop {
+                if is_cancelled() {
+                    break;
+                }
+                let next_chunk = {
+                    let Ok(mut q) = queue.lock() else {
+                        break;
+                    };
+                    q.pop_front()
+                };
+                let Some(joined) = next_chunk else {
+                    break;
+                };
+                let url = format!("https://qt.gtimg.cn/q={joined}");
+                let res = http::get_text_cancelable(&url, &headers, Duration::from_secs(10), cancel)
+                    .map(|text| {
+                        text.lines()
+                            .filter_map(parse_tencent_quote_line)
+                            .collect::<Vec<_>>()
+                    });
+                if res.is_ok() {
+                    succeeded_batches.fetch_add(1, Ordering::Relaxed);
+                    consecutive_failures.store(0, Ordering::Relaxed);
+                } else {
+                    let streak = consecutive_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                    if succeeded_batches.load(Ordering::Relaxed) == 0 && streak >= breaker_limit {
+                        if let Ok(mut q) = queue.lock() {
+                            q.clear();
+                        }
                     }
                 }
-            }
-            Err(err) => {
-                crate::applog::warn("quotes", format!("腾讯行情分片失败，跳过本批: {err}"));
-                last_err = Some(err);
+                if tx.send(res).is_err() {
+                    break;
+                }
+            });
+        }
+        drop(tx);
+        for outcome in rx {
+            match outcome {
+                Ok(batch) => out.extend(batch),
+                Err(err) => {
+                    if err != "已取消" {
+                        crate::applog::warn("quotes", format!("腾讯行情分片失败，跳过本批: {err}"));
+                    }
+                    last_err = Some(err);
+                }
             }
         }
+    });
+
+    if is_cancelled() {
+        return Err("已取消".into());
     }
     if out.is_empty() {
         if let Some(err) = last_err {
@@ -1013,7 +1069,7 @@ mod tests {
             ("600519".into(), QuoteMetrics::from_eastmoney(&serde_json::json!({"f10": 1.25, "f2": 15.5, "f8": 3.2}))),
             ("000002".into(), QuoteMetrics::from_eastmoney(&serde_json::json!({"f10": 0}))),
         ]);
-        apply_quote_metrics(&mut rows, &metrics, None);
+        apply_quote_metrics(&mut rows, &metrics, None, None);
         assert_eq!(rows[0]["量比"], "1.25");
         assert_eq!(rows[0]["现价"], "15.50");
         assert_eq!(rows[0]["今日换手率"], "3.20%");
@@ -1029,7 +1085,7 @@ mod tests {
             ("成交额".into(), "3.45亿".into()),
             ("近日涨幅".into(), "2.10,3.40".into()),
         ])];
-        apply_quote_metrics(&mut fallback_rows, &HashMap::new(), Some("2026-12-28"));
+        apply_quote_metrics(&mut fallback_rows, &HashMap::new(), None, Some("2026-12-28"));
         assert_eq!(fallback_rows[0]["现价"], "12.50");
         assert_eq!(fallback_rows[0]["今日涨跌幅"], "+10.00%");
         assert_eq!(fallback_rows[0]["今日换手率"], "5.20%");
@@ -1041,7 +1097,7 @@ mod tests {
             "000001".into(),
             QuoteMetrics::from_eastmoney(&serde_json::json!({"f2": 13.00, "f3": 4.0})),
         )]);
-        apply_quote_metrics(&mut fallback_rows, &live_only_price, Some("2026-12-28"));
+        apply_quote_metrics(&mut fallback_rows, &live_only_price, None, Some("2026-12-28"));
         assert_eq!(fallback_rows[0]["现价"], "13.00");
         assert_eq!(fallback_rows[0]["今日涨跌幅"], "4.00%");
         assert_eq!(fallback_rows[0]["今日换手率"], "");

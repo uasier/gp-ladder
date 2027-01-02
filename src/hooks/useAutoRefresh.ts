@@ -63,6 +63,10 @@ export function useAutoRefresh({
     let wasPaused = false
     const onVisibility = () => {
       if (typeof document !== "undefined" && !document.hidden) {
+        if (refreshingRef.current || quoteRefreshingRef.current) {
+          wasPaused = true
+          return
+        }
         // 切回前台时重计完整周期，避免切回瞬间突兀触发一次刷新
         renewDue()
       }
@@ -104,11 +108,13 @@ export function useAutoRefresh({
         renewDue()
         if (pageRef.current === "watch" && watchlistRef.current.length === 0) return
         void handleRefreshRef.current()
-        if (
-          pageRef.current !== "watch" &&
-          watchlistRef.current.some((item) => item.targetPrice != null || item.stopPrice != null)
-        ) {
-          void refreshWatchQuotes(false)
+        if (pageRef.current !== "watch") {
+          const alertedCodes = watchlistRef.current
+            .filter((item) => item.targetPrice != null || item.stopPrice != null)
+            .map((item) => item.code)
+          if (alertedCodes.length > 0) {
+            void refreshWatchQuotes(false, alertedCodes)
+          }
         }
       }
     }, 1000)
@@ -135,17 +141,16 @@ export function useAutoRefresh({
   }, [])
 
   const handleToggleAutoRefreshAnytime = useCallback(() => {
-    setAutoRefreshAnytime((prev) => {
-      const next = !prev
-      saveAutoRefreshAnytime(next)
-      if (next && autoRefreshSec > 0) {
-        const renewed = Date.now() + autoRefreshSec * 1000
-        autoRefreshDueAtRef.current = renewed
-        setAutoRefreshDueAt(renewed)
-      }
-      return next
-    })
-  }, [autoRefreshSec])
+    const next = !autoRefreshAnytimeRef.current
+    autoRefreshAnytimeRef.current = next
+    setAutoRefreshAnytime(next)
+    saveAutoRefreshAnytime(next)
+    if (next && autoRefreshSec > 0 && !refreshingRef.current && !quoteRefreshingRef.current) {
+      const renewed = Date.now() + autoRefreshSec * 1000
+      autoRefreshDueAtRef.current = renewed
+      setAutoRefreshDueAt(renewed)
+    }
+  }, [autoRefreshSec, quoteRefreshingRef, refreshingRef])
 
   const autoRefreshState = useMemo(() => {
     if (autoRefreshSec === 0) {

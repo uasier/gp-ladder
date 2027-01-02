@@ -48,6 +48,20 @@ pub(crate) fn is_fresh_post_close_snapshot(
     if time_part < "15:00" {
         return false;
     }
+    // 若快照本身是在当日 15:05 之前写入的（尾盘集合竞价/结算尚未落定），拒绝视作盘后定稿。
+    if let Some(updated) = snap.updated_at.as_deref().map(str::trim) {
+        if let Some(upd_date) = updated.get(..10) {
+            if upd_date < target_date {
+                return false;
+            }
+            if upd_date == target_date {
+                let upd_time = updated.get(11..16).unwrap_or("");
+                if upd_time < "15:05" {
+                    return false;
+                }
+            }
+        }
+    }
     let has_retail = snap
         .rows
         .iter()
@@ -64,15 +78,27 @@ pub(crate) fn is_fresh_post_close_snapshot(
                 .take(50)
                 .any(|r| r.get("近日涨幅").is_some_and(|v| !v.trim().is_empty()));
             let has_chip = snap.rows.iter().take(50).any(|r| {
-                r.get("筹码获利盘").is_some_and(|v| !v.trim().is_empty())
-                    && r.get("筹码算法版本").map(String::as_str)
-                        == Some(market_db::CHIP_METRICS_VERSION)
+                let version_ok = r.get("筹码算法版本").map(String::as_str)
+                    == Some(market_db::CHIP_METRICS_VERSION);
+                let has_profit = r.get("筹码获利盘").is_some_and(|v| !v.trim().is_empty());
+                let short_history_ok = r
+                    .get("筹码样本日")
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .is_some_and(|d| (5..10).contains(&d));
+                version_ok && (has_profit || short_history_ok)
             });
             has_recent && has_chip
         }
         BoardKind::Zt => true,
         BoardKind::Jjzt => false,
     }
+}
+
+fn zt_snapshot_has_recent_history(snap: &Snapshot) -> bool {
+    snap.rows
+        .iter()
+        .take(50)
+        .any(|r| r.get("近日涨幅").is_some_and(|v| !v.trim().is_empty()))
 }
 
 #[allow(dead_code)]
@@ -126,7 +152,10 @@ pub fn run_refresh_with_meta(
             };
             if can_reuse {
                 let existing = snapshot::load_cache(&cache);
-                if is_fresh_post_close_snapshot(&existing, board, &clk.date) {
+                let zt_history_ready = board != BoardKind::Zt
+                    || zt_snapshot_has_recent_history(&existing)
+                    || crate::market_sqlite::stored_dates(&db_dir).len() < 2;
+                if zt_history_ready && is_fresh_post_close_snapshot(&existing, board, &clk.date) {
                     on_progress(&format!("已是 {} 最新收盘数据，跳过重复拉取", clk.date));
                     applog::info(
                         "refresh",
@@ -238,7 +267,12 @@ pub fn run_refresh_with_meta(
         BoardKind::Jjzt => {
             let (rows, date) = jjzt::crawl_yesterday_red(Some(cancel), &on_progress)?;
             on_progress(&format!("昨日涨停池 {date}，共 {} 只，正在看今日竞价", rows.len()));
-            (rows, None, None)
+            let iso_pool_date = if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) {
+                Some(format!("{}-{}-{}", &date[..4], &date[4..6], &date[6..8]))
+            } else {
+                None
+            };
+            (rows, iso_pool_date, None)
         }
     };
     if rows.is_empty() {
@@ -255,6 +289,21 @@ pub fn run_refresh_with_meta(
         &on_progress,
     )?;
     if board == BoardKind::Jjzt {
+        // 若东方财富当日昨日涨停池尚未发布而回退了前一日池子，且实时行情已是新交易日，拒绝混拼两日数据。
+        if let Some(ref pool_iso) = base_date {
+            let live_date = rows.iter().find_map(|r| {
+                r.get("行情时间")
+                    .and_then(|s| s.trim().get(..10))
+                    .filter(|d| market_db::is_iso_date(d))
+            });
+            if let Some(ld) = live_date {
+                if ld > pool_iso.as_str() {
+                    return Err(format!(
+                        "今日（{ld}）昨日涨停池尚未发布（当前最新仅到 {pool_iso}），请稍候再试"
+                    ));
+                }
+            }
+        }
         on_progress("筛选竞价后红盘且涨幅 2%–8%");
         rows = jjzt::keep_open_gain_2_to_8(rows);
         if rows.is_empty() {
@@ -292,15 +341,21 @@ pub fn load_snapshot(settings: &AppSettings, board: BoardKind) -> Snapshot {
     let needs_chip = board == BoardKind::Lxsz
         && !snap.rows.is_empty()
         && !snap.rows.iter().take(50).any(|r| {
-            r.get("筹码获利盘").is_some_and(|v| !v.is_empty())
-                && r.get("筹码算法版本").map(String::as_str)
-                    == Some(market_db::CHIP_METRICS_VERSION)
+            let version_ok = r.get("筹码算法版本").map(String::as_str)
+                == Some(market_db::CHIP_METRICS_VERSION);
+            let has_profit = r.get("筹码获利盘").is_some_and(|v| !v.is_empty());
+            let short_history_ok = r
+                .get("筹码样本日")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .is_some_and(|d| (5..10).contains(&d));
+            version_ok && (has_profit || short_history_ok)
         });
     if needs_recent || needs_chip {
         let db_dir = market_db::db_dir_near(&cache);
         let ref_time = snap.quote_at.clone().or_else(|| snap.updated_at.clone());
+        let mut changed = false;
         if needs_recent {
-            market_db::backfill_recent_daily_pcts(
+            changed |= market_db::backfill_recent_daily_pcts(
                 &db_dir,
                 &mut snap.rows,
                 ref_time.as_deref(),
@@ -308,11 +363,15 @@ pub fn load_snapshot(settings: &AppSettings, board: BoardKind) -> Snapshot {
             );
         }
         if needs_chip {
-            market_db::backfill_chip_strategy_metrics(
+            changed |= market_db::backfill_chip_strategy_metrics(
                 &db_dir,
                 &mut snap.rows,
                 ref_time.as_deref(),
             );
+        }
+        if changed {
+            let stamp = snap.updated_at.clone().unwrap_or_else(now_stamp);
+            let _ = snapshot::save_cache(&cache, &snap.rows, &stamp);
         }
     }
     snap
@@ -365,5 +424,22 @@ mod tests {
             Some("2026-12-31 15:06:00".into()),
         );
         assert!(!is_fresh_post_close_snapshot(&lxsz_no_chip, BoardKind::Lxsz, "2026-12-31"));
+
+        // 15:05 之前落盘的尾盘竞价快照不可视作盘后定稿
+        let lxsz_early_write = snapshot::build_snapshot(
+            vec![make_row("2026-12-31 15:00:00", true, true); 3_100],
+            Some("2026-12-31 15:02:00".into()),
+        );
+        assert!(!is_fresh_post_close_snapshot(&lxsz_early_write, BoardKind::Lxsz, "2026-12-31"));
+
+        // 本地库仅 5~9 天历史时虽无筹码获利盘，但已写入筹码算法版本与样本日，仍可视为有效盘后快照
+        let mut short_row = make_row("2026-12-31 15:05:00", false, true);
+        short_row.insert("筹码算法版本".into(), market_db::CHIP_METRICS_VERSION.into());
+        short_row.insert("筹码样本日".into(), "7".into());
+        let lxsz_short_hist = snapshot::build_snapshot(
+            vec![short_row; 3_100],
+            Some("2026-12-31 15:06:00".into()),
+        );
+        assert!(is_fresh_post_close_snapshot(&lxsz_short_hist, BoardKind::Lxsz, "2026-12-31"));
     }
 }

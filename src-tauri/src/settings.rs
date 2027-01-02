@@ -124,12 +124,15 @@ pub struct SettingsPatch {
 
 pub struct SettingsState {
     inner: Mutex<std::sync::Arc<AppSettings>>,
+    /// 串行化设置落盘与密钥链写入，使 `get()` 读路径永不被磁盘/Keychain I/O 阻塞。
+    write_lock: Mutex<()>,
 }
 
 impl SettingsState {
     pub fn new(settings: AppSettings) -> Self {
         Self {
             inner: Mutex::new(std::sync::Arc::new(settings)),
+            write_lock: Mutex::new(()),
         }
     }
 
@@ -146,11 +149,12 @@ impl SettingsState {
     ) -> Result<std::sync::Arc<AppSettings>, String> {
         validate_patch(&patch)?;
         let key_changed = patch.deepseek_api_key.is_some();
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = apply_patch(&guard, patch);
+        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let current = std::sync::Arc::clone(&self.inner.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut next = apply_patch(&current, patch);
         let base_changed = normalize_base_url(&next.deepseek_base_url)
-            != normalize_base_url(&guard.deepseek_base_url);
-        if base_changed && !key_changed && !guard.deepseek_api_key.trim().is_empty() {
+            != normalize_base_url(&current.deepseek_base_url);
+        if base_changed && !key_changed && !current.deepseek_api_key.trim().is_empty() {
             return Err(
                 "修改 API 接口地址（Base URL）时，为防止已保存的 API Key 泄露，请同时填写新地址对应的 API Key（本机服务请勾选清除已保存 Key）"
                     .into(),
@@ -158,7 +162,7 @@ impl SettingsState {
         }
         save_to_file_inner(path, &mut next, key_changed)?;
         let arc = std::sync::Arc::new(next);
-        *guard = std::sync::Arc::clone(&arc);
+        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = std::sync::Arc::clone(&arc);
         Ok(arc)
     }
 }

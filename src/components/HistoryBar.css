@@ -42,6 +42,12 @@ html[data-theme="light"] .history-bar-tag {
   flex-wrap: wrap;
 }
 
+.history-bar-btn {
+  padding: 4px 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .history-date-select {
   height: 26px;
   padding: 0 8px;
@@ -178,4 +184,40 @@ button.history-stock-chip.is-promoted:hover {
 
 .history-stock-chip.is-dropped {
   color: var(--muted);
+}
+
+@media (max-width: 720px) {
+  .history-bar {
+    padding: 7px 10px;
+    gap: 6px;
+  }
+  .history-bar-controls {
+    width: 100%;
+    gap: 5px;
+  }
+  .history-bar-btn {
+    min-height: 30px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+  }
+  .history-date-select {
+    height: 30px;
+    flex: 1 1 108px;
+  }
+  .history-diff-strip {
+    padding: 7px 10px 9px;
+  }
+  .history-diff-list {
+    max-height: 116px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+html.is-mobile .history-bar-btn {
+  min-height: 34px;
+}
+
+html.is-mobile .history-date-select {
+  height: 34px;
 }

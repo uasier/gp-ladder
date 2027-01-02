@@ -44,6 +44,8 @@ describe("filterPresets", () => {
     expect(applied.onlyHighlight).toBe(true)
     expect(applied.retailRange).toBe("out")
     expect(matchesPreset(preset, applied, DEFAULT_HIGHLIGHT)).toBe(true)
+    // 在预设基础上再叠加上额外行业条件时，预设芯片应自动取消高亮
+    expect(matchesPreset(preset, { ...applied, industry: "银行" }, DEFAULT_HIGHLIGHT)).toBe(false)
   })
 
   it("saves, reloads and sanitizes custom presets", () => {

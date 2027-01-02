@@ -168,9 +168,68 @@ describe("backup payload build & parse", () => {
     const chunks = chunkWatchInputs(items)
     expect(chunks.map((c) => c.length)).toEqual([50, 50, 20])
   })
+
+  it("does not emit empty patches for null optional zt/jjzt prompts and enforces date/industry bounds", () => {
+    const emptyOptionalPatch = promptsToSettingsPatch({
+      ztAnalysisPrompt: null,
+      ztScorePrompt: null,
+      jjztAnalysisPrompt: null,
+      jjztScorePrompt: null,
+    })
+    expect(emptyOptionalPatch).toBeNull()
+
+    const longInd = "A".repeat(38)
+    const raw = JSON.stringify({
+      format: "gp-ladder-backup",
+      version: 1,
+      exportedAt: "2026-12-29T00:00:00Z",
+      watchlist: [
+        {
+          code: "600519",
+          name: "贵州茅台",
+          industry: longInd,
+          addedDate: "2026-12-01",
+          addedPrice: 1500,
+          reason: "第一行\r\n第二行",
+        },
+        {
+          code: "000001",
+          name: "未来日期",
+          addedDate: "2099-12-31",
+          addedPrice: 10,
+          reason: "非法",
+        },
+        {
+          code: "000002",
+          name: "过早日期",
+          addedDate: "1985-01-01",
+          addedPrice: 10,
+          reason: "非法",
+        },
+      ],
+      customPresets: [],
+      prompts: {},
+    })
+    const parsed = parseBackupPayload(raw)
+    expect(parsed.watchlist).toHaveLength(1)
+    expect(parsed.watchlist[0].industry).toBe(longInd)
+    expect(parsed.watchlist[0].reason).toBe("第一行\n第二行")
+  })
 })
 
 describe("detectNewWatchAlerts", () => {
+  it("ignores non-positive target/stop prices instead of firing false alerts", () => {
+    const zeroAlertEntry: WatchEntry = {
+      ...sampleEntry,
+      targetPrice: 0,
+      stopPrice: 0,
+    }
+    const notified = new Set<string>()
+    const q: Record<string, WatchQuote> = {
+      "600519": { code: "600519", name: "贵州茅台", price: 1500, changePct: 1, quoteAt: "2026-12-28 10:00:00" },
+    }
+    expect(detectNewWatchAlerts([zeroAlertEntry], q, notified)).toHaveLength(0)
+  })
   it("alerts once on first breach, deduplicates repeats, and resets when price pulls back", () => {
     const notified = new Set<string>()
     const hitQuote: Record<string, WatchQuote> = {

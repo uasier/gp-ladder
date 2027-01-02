@@ -3,6 +3,7 @@ import {
   batchAddWatchlist,
   cancelRefresh,
   checkUpdate,
+  downloadExportedFile,
   exportSnapshot,
   getRefreshSnapshot,
   getSettings,
@@ -41,6 +42,7 @@ import { useIsMobile } from "./hooks/useIsMobile"
 import { usePullToRefresh, useWorkspaceSwipe } from "./hooks/useMobileGestures"
 import { useWatchlistState } from "./hooks/useWatchlistState"
 import { isMobileApp } from "./platform"
+import { loadStockKline, peekStockKline } from "./kline"
 import type { PromptEditorScene } from "./prompt"
 import { applyDocumentSeo } from "./seo"
 import {
@@ -52,6 +54,7 @@ import {
   groupByUptrendDays,
   hasActiveFilters,
   isDailyPctFilterActive,
+  isStStock,
   normalizeStockCode,
   sortRows,
   topIndustriesFromCounts,
@@ -60,12 +63,12 @@ import { errorMessage, readStorage, writeStorage } from "./storage"
 import {
   DEFAULT_STRATEGY_ID,
   STRATEGIES,
-  compareByStrategyScore,
   countStrategiesMatchesByBoard,
   detectChipDataCoverage,
   evaluateStrategyRow,
   getStrategy,
   groupByStrategyTier,
+  sortByStrategyScore,
   type StrategyId,
 } from "./strategies"
 import {
@@ -172,19 +175,34 @@ function safeLog(level: string, source: string, message: string): void {
 
 function isSameSnapshot(a: Snapshot | undefined, b: Snapshot): boolean {
   if (!a) return false
-  if (a.updatedAt !== b.updatedAt || a.quoteAt !== b.quoteAt || a.count !== b.count) return false
+  if (a === b) return true
+  if (a.updatedAt !== b.updatedAt || a.quoteAt !== b.quoteAt || a.count !== b.count || a.maxDays !== b.maxDays) {
+    return false
+  }
   if (a.rows.length !== b.rows.length) return false
   if (a.rows.length === 0) return true
-  const aFirst = a.rows[0]
-  const bFirst = b.rows[0]
-  const aLast = a.rows[a.rows.length - 1]
-  const bLast = b.rows[b.rows.length - 1]
-  return (
-    aFirst["股票代码"] === bFirst["股票代码"] &&
-    aFirst["现价"] === bFirst["现价"] &&
-    aLast["股票代码"] === bLast["股票代码"] &&
-    aLast["现价"] === bLast["现价"]
-  )
+  const mid = a.rows.length >> 1
+  for (const idx of [0, mid, a.rows.length - 1]) {
+    const ar = a.rows[idx]
+    const br = b.rows[idx]
+    if (
+      ar["股票代码"] !== br["股票代码"] ||
+      ar["现价"] !== br["现价"] ||
+      ar["今日涨跌幅"] !== br["今日涨跌幅"] ||
+      ar["筹码获利盘"] !== br["筹码获利盘"] ||
+      ar["筹码算法版本"] !== br["筹码算法版本"] ||
+      ar["散户指数"] !== br["散户指数"]
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException
+    ? err.name === "AbortError"
+    : err instanceof Error && err.name === "AbortError"
 }
 
 export default function App() {
@@ -195,6 +213,8 @@ export default function App() {
   const [snapshotBoard, setSnapshotBoard] = useState<BoardKind>("lxsz")
   const [snapshotLoading, setSnapshotLoading] = useState<boolean>(true)
   const snapshotCacheRef = useRef<Partial<Record<BoardKind, Snapshot>>>({})
+  const snapshotInflightBoardsRef = useRef<Set<BoardKind>>(new Set())
+  const snapshotAbortRef = useRef<AbortController | null>(null)
   const [cacheVersion, setCacheVersion] = useState(0)
   const snapshotLoadId = useRef(0)
   const [lxszFilters, setLxszFilters] = useState<FilterState>(DEFAULT_FILTERS)
@@ -220,7 +240,8 @@ export default function App() {
   const workspaceBodyRef = useRef<HTMLDivElement>(null)
   const workspaceMainRef = useRef<HTMLDivElement>(null)
   const watchScrollRef = useRef<HTMLElement>(null)
-  const pendingInspectRef = useRef<{ board: BoardKind; code: string } | null>(null)
+  const pendingInspectRef = useRef<{ board: BoardKind; code: string; fallbackItem?: StockRow } | null>(null)
+  const [inspectedFallbackRow, setInspectedFallbackRow] = useState<StockRow | null>(null)
   const strategyIdRef = useRef(strategyId)
   strategyIdRef.current = strategyId
 
@@ -314,6 +335,7 @@ export default function App() {
   const [settingsSaving, setSettingsSaving] = useState(false)
   const [update, setUpdate] = useState<UpdateCheck | null>(null)
   const [updateNotice, setUpdateNotice] = useState(false)
+  const [skippedVersion, setSkippedVersion] = useState<string | null>(() => readStorage(SKIP_VERSION_KEY))
   const [updateChecking, setUpdateChecking] = useState(false)
   const [updateInstalling, setUpdateInstalling] = useState(false)
   const [updateError, setUpdateError] = useState<string | null>(null)
@@ -328,6 +350,7 @@ export default function App() {
   const [menu, setMenu] = useState<{ x: number; y: number; item: StockRow } | null>(null)
   const keywordRef = useRef<HTMLInputElement>(null)
   const activeSession = useRef(0)
+  const settledSessionRef = useRef(0)
   const refreshingBoardRef = useRef<BoardKind>("lxsz")
   const unmountedRef = useRef(false)
   const bannerTimer = useRef<number | null>(null)
@@ -552,13 +575,34 @@ export default function App() {
     }),
     [rowsByBoard],
   )
-  const strategyCounts = useMemo(
-    () => countStrategiesMatchesByBoard(rowsByBoard, strategyFilters.excludeSt, strategyEvalOpts),
-    [rowsByBoard, strategyFilters.excludeSt, strategyEvalOpts],
-  )
+  const strategyCounts = useMemo(() => {
+    if (isStrategyPage) {
+      return countStrategiesMatchesByBoard(rowsByBoard, strategyFilters.excludeSt, strategyEvalOpts)
+    }
+    const def = getStrategy(strategyId)
+    const rows = rowsByBoard[def.source]
+    let hits = 0
+    if (rows && rows.length > 0) {
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i]
+        if (strategyFilters.excludeSt && isStStock(row["股票简称"])) continue
+        if (evaluateStrategyRow(strategyId, row, strategyEvalOpts).matched) hits += 1
+      }
+    }
+    return {
+      "chip-coiled-breakout": 0,
+      "vacuum-steady-climb": 0,
+      "recent-uptrend-pullback": 0,
+      "steady-small-yang": 0,
+      "jjzt-open-red": 0,
+      "zt-strong-first-board": 0,
+      "low-buy-accumulation": 0,
+      [strategyId]: hits,
+    } as Record<StrategyId, number>
+  }, [isStrategyPage, strategyId, rowsByBoard, strategyFilters.excludeSt, strategyEvalOpts])
   const chipCoverage = useMemo(
-    () => detectChipDataCoverage(rowsByBoard.lxsz),
-    [rowsByBoard.lxsz],
+    () => (isStrategyPage ? detectChipDataCoverage(rowsByBoard.lxsz) : { hasChipMetrics: false, maxSampleDays: 0, hasZeroDays: false }),
+    [isStrategyPage, rowsByBoard.lxsz],
   )
   const strategyMatchedRows = useMemo(
     () =>
@@ -569,16 +613,13 @@ export default function App() {
   )
 
   const faceted = useMemo(
-    () => filterAndCountFacets(strategyMatchedRows, filterCriteriaKey, rule, sidebarOpen),
-    [strategyMatchedRows, filterCriteriaKey, rule, sidebarOpen],
+    () => filterAndCountFacets(strategyMatchedRows, filterCriteriaKey, rule, true),
+    [strategyMatchedRows, filterCriteriaKey, rule],
   )
   const filtered = useMemo(
     () =>
       filters.sort === "strategyScore"
-        ? [...faceted.filtered].sort((a, b) => {
-            const cmp = compareByStrategyScore(strategyId, a, b, strategyEvalOpts)
-            return sortDir === "asc" ? -cmp : cmp
-          })
+        ? sortByStrategyScore(faceted.filtered, strategyId, sortDir, strategyEvalOpts)
         : sortRows(faceted.filtered, filters.sort, sortDir),
     [faceted.filtered, filters.sort, sortDir, strategyId, strategyEvalOpts],
   )
@@ -609,20 +650,31 @@ export default function App() {
     }
     return map
   }, [activeSnapshot.rows])
-  const orderedCodes = useMemo(() => {
-    if (page === "watch") return watchVisibleCodes
-    if (filters.viewMode === "list") return filtered.map((r) => r["股票代码"])
-    const groups = isStrategyPage
+  const cardGroups = useMemo(() => {
+    if (page === "watch" || filters.viewMode !== "cards") return []
+    return isStrategyPage
       ? groupByStrategyTier(filtered, strategyId, strategyEvalOpts)
       : filters.recentUptrend
         ? groupByUptrendDays(filtered)
         : groupByDays(filtered)
-    return groups.flatMap((g) => g.items.map((r) => r["股票代码"]))
-  }, [page, watchVisibleCodes, filters.viewMode, filtered, isStrategyPage, strategyId, strategyEvalOpts, filters.recentUptrend])
-  const selected = useMemo(
-    () => (selectedCode ? rowByCode.get(selectedCode) ?? rowByCode.get(normalizeStockCode(selectedCode)) ?? null : null),
-    [rowByCode, selectedCode],
-  )
+  }, [page, filters.viewMode, filtered, isStrategyPage, strategyId, strategyEvalOpts, filters.recentUptrend])
+  const orderedCodes = useMemo(() => {
+    if (page === "watch") return watchVisibleCodes
+    if (filters.viewMode === "list") return filtered.map((r) => r["股票代码"])
+    return cardGroups.flatMap((g) => g.items.map((r) => r["股票代码"]))
+  }, [page, watchVisibleCodes, filters.viewMode, filtered, cardGroups])
+  const selected = useMemo(() => {
+    if (!selectedCode) return null
+    const hit = rowByCode.get(selectedCode) ?? rowByCode.get(normalizeStockCode(selectedCode))
+    if (hit) return hit
+    if (
+      inspectedFallbackRow &&
+      normalizeStockCode(inspectedFallbackRow["股票代码"]) === normalizeStockCode(selectedCode)
+    ) {
+      return inspectedFallbackRow
+    }
+    return null
+  }, [rowByCode, selectedCode, inspectedFallbackRow])
   const drawerItem = page === "watch" ? watchSelected : selected
   const drawerCode = normalizeStockCode(drawerItem?.["股票代码"])
   const drawerWatch = useMemo(
@@ -662,17 +714,24 @@ export default function App() {
 
   const loadSnapshot = useCallback(async (kind: BoardKind) => {
     const requestId = ++snapshotLoadId.current
+    snapshotAbortRef.current?.abort()
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null
+    snapshotAbortRef.current = controller
+    snapshotInflightBoardsRef.current.add(kind)
     try {
-      const data = await getSnapshot(kind)
-      const normalized: Snapshot = {
-        rows: data.rows ?? [],
-        updatedAt: data.updatedAt ?? null,
-        count: data.count ?? data.rows?.length ?? 0,
-        maxDays: data.maxDays ?? 0,
-        quoteAt: data.quoteAt ?? null,
-        industries: data.industries ?? [],
-      }
+      const data = await getSnapshot(kind, { signal: controller?.signal })
       const prev = snapshotCacheRef.current[kind]
+      const normalized: Snapshot =
+        data === prev
+          ? prev
+          : {
+              rows: data.rows ?? [],
+              updatedAt: data.updatedAt ?? null,
+              count: data.count ?? data.rows?.length ?? 0,
+              maxDays: data.maxDays ?? 0,
+              quoteAt: data.quoteAt ?? null,
+              industries: data.industries ?? [],
+            }
       const effective = isSameSnapshot(prev, normalized) ? prev! : normalized
       const changed = snapshotCacheRef.current[kind] !== effective
       snapshotCacheRef.current[kind] = effective
@@ -690,7 +749,11 @@ export default function App() {
         pendingInspectRef.current = null
         const hit = effective.rows.find((r) => normalizeStockCode(r["股票代码"]) === pending.code)
         if (hit) {
+          setInspectedFallbackRow(null)
           setSelectedCode(hit["股票代码"])
+        } else if (pending.fallbackItem) {
+          setInspectedFallbackRow(pending.fallbackItem)
+          setSelectedCode(pending.fallbackItem["股票代码"] || pending.code)
         } else {
           setSelectedCode(null)
           showBanner(`该标的（${pending.code}）当前不在榜单中`, "error")
@@ -698,6 +761,9 @@ export default function App() {
       }
       return effective
     } catch (err) {
+      if (controller?.signal.aborted || isAbortError(err)) {
+        return snapshotCacheRef.current[kind] ?? EMPTY_SNAPSHOT
+      }
       if (!unmountedRef.current && requestId === snapshotLoadId.current && boardRef.current === kind) {
         setSnapshotLoading(false)
         if (pendingInspectRef.current?.board === kind) {
@@ -705,21 +771,26 @@ export default function App() {
         }
       }
       throw err
+    } finally {
+      snapshotInflightBoardsRef.current.delete(kind)
     }
   }, [showBanner])
 
   const refreshCachedSnapshot = useCallback(async (kind: BoardKind) => {
     try {
       const data = await getSnapshot(kind)
-      const normalized: Snapshot = {
-        rows: data.rows ?? [],
-        updatedAt: data.updatedAt ?? null,
-        count: data.count ?? data.rows?.length ?? 0,
-        maxDays: data.maxDays ?? 0,
-        quoteAt: data.quoteAt ?? null,
-        industries: data.industries ?? [],
-      }
       const prev = snapshotCacheRef.current[kind]
+      const normalized: Snapshot =
+        data === prev
+          ? prev
+          : {
+              rows: data.rows ?? [],
+              updatedAt: data.updatedAt ?? null,
+              count: data.count ?? data.rows?.length ?? 0,
+              maxDays: data.maxDays ?? 0,
+              quoteAt: data.quoteAt ?? null,
+              industries: data.industries ?? [],
+            }
       const effective = isSameSnapshot(prev, normalized) ? prev! : normalized
       const changed = snapshotCacheRef.current[kind] !== effective
       snapshotCacheRef.current[kind] = effective
@@ -741,7 +812,8 @@ export default function App() {
     if (!isStrategyPage) return
     const kinds: BoardKind[] = ["lxsz", "zt", "jjzt"]
     for (const kind of kinds) {
-      if (snapshotCacheRef.current[kind]) continue
+      if (snapshotCacheRef.current[kind] || snapshotInflightBoardsRef.current.has(kind)) continue
+      snapshotInflightBoardsRef.current.add(kind)
       void getSnapshot(kind)
         .then((data) => {
           if (unmountedRef.current || snapshotCacheRef.current[kind]) return
@@ -757,6 +829,9 @@ export default function App() {
           setCacheVersion((v) => v + 1)
         })
         .catch(() => undefined)
+        .finally(() => {
+          snapshotInflightBoardsRef.current.delete(kind)
+        })
     }
   }, [isStrategyPage])
 
@@ -775,6 +850,7 @@ export default function App() {
       setUpdate(info)
       writeStorage(UPDATE_CHECKED_KEY, String(Date.now()))
       const skipped = readStorage(SKIP_VERSION_KEY)
+      setSkippedVersion(skipped)
       if (info.available && info.latestVersion !== skipped) {
         setUpdateNotice(true)
       } else if (!info.available) {
@@ -843,15 +919,21 @@ export default function App() {
     let disposed = false
     const unlisten = onRefreshEvent(async (event) => {
       if (disposed || unmountedRef.current) return
-      if (event.sessionId) {
-        if (event.sessionId < activeSession.current) return
-        activeSession.current = event.sessionId
+      const sid = event.sessionId || 0
+      if (sid > 0) {
+        if (sid < activeSession.current) return
+        activeSession.current = sid
       }
       const targetBoard = event.board ?? refreshingBoardRef.current
       if (event.phase === "running") {
+        if (sid > 0 && sid <= settledSessionRef.current) return
         setRefreshing(true)
         showBanner(event.progress || "正在刷新…", "busy")
       } else if (event.phase === "done") {
+        // 同步抢占终态结算权，避免 onRefreshEvent 与 reconcileTauriRefreshState 对同一会话并发拉取快照。
+        if (sid > 0 && sid <= settledSessionRef.current) return
+        if (sid > 0) settledSessionRef.current = sid
+        refreshingRef.current = false
         try {
           if (boardRef.current === targetBoard) {
             const data = await loadSnapshot(targetBoard)
@@ -870,9 +952,15 @@ export default function App() {
           if (!disposed && !unmountedRef.current) setRefreshing(false)
         }
       } else if (event.phase === "error") {
+        if (sid > 0 && sid <= settledSessionRef.current) return
+        if (sid > 0) settledSessionRef.current = sid
+        refreshingRef.current = false
         setRefreshing(false)
         showBanner(event.error || "刷新失败", "error")
       } else if (event.phase === "cancelled") {
+        if (sid > 0 && sid <= settledSessionRef.current) return
+        if (sid > 0) settledSessionRef.current = sid
+        refreshingRef.current = false
         setRefreshing(false)
         showBanner("已取消", "error")
       }
@@ -885,9 +973,7 @@ export default function App() {
 
   const pollUntilSettled = useCallback(async (targetBoard: BoardKind) => {
     try {
-      const started = await getRefreshSnapshot()
-      let trackedSession = started.sessionId
-      activeSession.current = trackedSession
+      let trackedSession: number | null = null
       const deadline = Date.now() + 180000
       let transientErrors = 0
       while (Date.now() < deadline && !unmountedRef.current) {
@@ -902,7 +988,10 @@ export default function App() {
           continue
         }
         if (unmountedRef.current) return
-        if (status.sessionId > trackedSession) {
+        if (trackedSession == null) {
+          trackedSession = status.sessionId
+          activeSession.current = Math.max(activeSession.current, trackedSession)
+        } else if (status.sessionId > trackedSession) {
           trackedSession = status.sessionId
           activeSession.current = trackedSession
         } else if (status.sessionId < trackedSession) {
@@ -943,7 +1032,69 @@ export default function App() {
         showBanner("刷新超时，请稍后重试", "error")
       }
     } finally {
+      refreshingRef.current = false
       if (!unmountedRef.current) setRefreshing(false)
+    }
+  }, [loadSnapshot, refreshCachedSnapshot, showBanner])
+
+  // 页面刷新或 WebView 重载后同步后端可能仍在执行的刷新任务，避免前后端状态脱节
+  useEffect(() => {
+    let alive = true
+    void getRefreshSnapshot()
+      .then((status) => {
+        if (!alive || unmountedRef.current || status.phase !== "running") return
+        const target = status.board ?? boardRef.current
+        activeSession.current = Math.max(activeSession.current, status.sessionId)
+        refreshingBoardRef.current = target
+        refreshingRef.current = true
+        setRefreshing(true)
+        if (status.progress) showBanner(status.progress, "busy")
+        if (!isTauri()) {
+          void pollUntilSettled(target).catch(() => undefined)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [pollUntilSettled, showBanner])
+
+  const reconcileTauriRefreshState = useCallback(async (fallbackBoard: BoardKind) => {
+    if (!isTauri() || !refreshingRef.current) return
+    try {
+      const status = await getRefreshSnapshot()
+      if (unmountedRef.current || !refreshingRef.current) return
+      const sid = status.sessionId || 0
+      if (status.phase === "running") {
+        if (sid > activeSession.current) activeSession.current = sid
+        if (status.progress) showBanner(status.progress, "busy")
+        return
+      }
+      if (sid > activeSession.current) activeSession.current = sid
+      if (sid > 0 && sid <= settledSessionRef.current) {
+        refreshingRef.current = false
+        setRefreshing(false)
+        return
+      }
+      if (sid > 0) settledSessionRef.current = sid
+      const resolvedBoard = status.board ?? fallbackBoard
+      refreshingRef.current = false
+      setRefreshing(false)
+      if (status.phase === "done") {
+        if (boardRef.current === resolvedBoard) {
+          const data = await loadSnapshot(resolvedBoard)
+          if (!unmountedRef.current) showBanner(status.progress || `已更新 ${data.count} 只`, "success")
+        } else {
+          await refreshCachedSnapshot(resolvedBoard)
+          if (!unmountedRef.current) showBanner(status.progress || "后台刷新已完成", "success")
+        }
+      } else if (status.phase === "error") {
+        showBanner(status.error || "刷新失败", "error")
+      } else if (status.phase === "cancelled") {
+        showBanner("已取消", "error")
+      }
+    } catch {
+      // 状态对齐失败时保留事件监听通道
     }
   }, [loadSnapshot, refreshCachedSnapshot, showBanner])
 
@@ -970,7 +1121,12 @@ export default function App() {
     )
     try {
       await startRefresh(currentBoard)
-      if (!isTauri()) await pollUntilSettled(currentBoard)
+      if (!isTauri()) {
+        await pollUntilSettled(currentBoard)
+      } else {
+        // 兜底对齐：若事件监听尚未就绪或后端任务已瞬间收敛，立即同步终态防止 UI 永久卡死在「同步中」。
+        await reconcileTauriRefreshState(currentBoard)
+      }
     } catch (e) {
       const message = errorMessage(e, "刷新失败")
       refreshingRef.current = false
@@ -978,7 +1134,7 @@ export default function App() {
       showBanner(message, "error")
       safeLog("error", "ui", `刷新失败: ${message}`)
     }
-  }, [handleExitHistory, historyDateRef, refreshWatchQuotes, showBanner, pollUntilSettled])
+  }, [handleExitHistory, historyDateRef, refreshWatchQuotes, showBanner, pollUntilSettled, reconcileTauriRefreshState])
 
   const handleRefreshRef = useRef(handleRefresh)
   handleRefreshRef.current = handleRefresh
@@ -1103,6 +1259,9 @@ export default function App() {
       setSettingsTab("crawl")
       setSettingsOpen(true)
     },
+    onWatchSelected: () => {
+      if (selected) openWatchFromStock(selected)
+    },
   })
 
   const switchBoardData = useCallback(
@@ -1131,6 +1290,7 @@ export default function App() {
 
   const openPage = useCallback((next: AppPage) => {
     pendingInspectRef.current = null
+    setInspectedFallbackRow(null)
     setSelectedCode(null)
     setWatchSelectedCode(null)
     setMenu(null)
@@ -1215,16 +1375,21 @@ export default function App() {
     [setFilters, showBanner],
   )
 
+  const filtersRef = useRef(filters)
+  filtersRef.current = filters
+  const ruleRef = useRef(rule)
+  ruleRef.current = rule
+
   const handleSavePreset = useCallback(
     (name: string) => {
-      const preset = buildPresetFromState(name, filters, rule)
+      const preset = buildPresetFromState(name, filtersRef.current, ruleRef.current)
       setCustomPresets((prev) => {
         const next = [preset, ...prev.filter((item) => item.name !== preset.name)]
         return saveCustomPresets(next)
       })
       showBanner(`已保存模板「${preset.name}」`, "success")
     },
-    [filters, rule, showBanner],
+    [showBanner],
   )
 
   const handleDeletePreset = useCallback(
@@ -1243,10 +1408,12 @@ export default function App() {
   }, [])
 
   const handleCancel = useCallback(() => {
-    void cancelRefresh().catch((e) => {
-      safeLog("error", "ui", `取消失败: ${errorMessage(e, "取消失败")}`)
-    })
-  }, [])
+    void cancelRefresh()
+      .then(() => reconcileTauriRefreshState(refreshingBoardRef.current))
+      .catch((e) => {
+        safeLog("error", "ui", `取消失败: ${errorMessage(e, "取消失败")}`)
+      })
+  }, [reconcileTauriRefreshState])
 
   function ensureTextExportExt(rawPath: string, ext: "csv" | "json" | "html"): string {
     const trimmed = rawPath.trim()
@@ -1267,7 +1434,7 @@ export default function App() {
       const { downloadText, rowsToCsv, rowsToJson, timestampName } = await import("./files")
       const currentBoard = boardRef.current
       const mobile = isMobileApp(isTauri())
-      if (!mobile && (format === "csv" || format === "json")) {
+      if (format === "csv" || format === "json") {
         if (filtered.length === 0) {
           showBanner("当前筛选结果为空，暂无可导出数据", "error")
           return
@@ -1276,15 +1443,22 @@ export default function App() {
         const filename = timestampName(format, currentBoard)
         const text = format === "csv" ? rowsToCsv(exportRows) : rowsToJson(exportRows)
         if (isTauri()) {
-          const { save } = await import("@tauri-apps/plugin-dialog")
-          const selectedPath = await save({
-            defaultPath: filename,
-            filters: [{ name: format.toUpperCase(), extensions: [format] }],
-          })
-          if (typeof selectedPath !== "string" || !selectedPath) return
-          const savedPath = await saveTextExport(ensureTextExportExt(selectedPath, format), text)
+          let targetPath = filename
+          if (!mobile) {
+            const { save } = await import("@tauri-apps/plugin-dialog")
+            const selectedPath = await save({
+              defaultPath: filename,
+              filters: [{ name: format.toUpperCase(), extensions: [format] }],
+            })
+            if (typeof selectedPath !== "string" || !selectedPath) return
+            targetPath = ensureTextExportExt(selectedPath, format)
+          }
+          const savedPath = await saveTextExport(targetPath, text)
           safeLog("info", "ui", `已导出 ${format.toUpperCase()} ${exportRows.length} 只 → ${savedPath}`)
-          showBanner(`已导出当前筛选 ${exportRows.length} 只`, "success")
+          showBanner(
+            mobile ? `已导出当前筛选 ${exportRows.length} 只 → ${savedPath}` : `已导出当前筛选 ${exportRows.length} 只`,
+            "success",
+          )
           return
         }
         downloadText(
@@ -1307,6 +1481,9 @@ export default function App() {
       }
       if (!path) return
       const result = await exportSnapshot(format, path, currentBoard, historyDateRef.current)
+      if (!isTauri()) {
+        await downloadExportedFile(result.path)
+      }
       safeLog("info", "ui", `已导出 ${format.toUpperCase()} ${result.count} 只 → ${result.path}`)
       showBanner(
         mobile && isTauri() ? `已导出 ${result.count} 只 → ${result.path}` : `已导出 ${result.count} 只`,
@@ -1344,6 +1521,7 @@ export default function App() {
   }, [])
 
   const handleCloseDrawer = useCallback(() => {
+    setInspectedFallbackRow(null)
     setSelectedCode(null)
     setWatchSelectedCode(null)
   }, [setWatchSelectedCode])
@@ -1351,6 +1529,7 @@ export default function App() {
   function dismissUpdate() {
     if (update?.latestVersion) {
       writeStorage(SKIP_VERSION_KEY, update.latestVersion)
+      setSkippedVersion(update.latestVersion)
     }
     setUpdateNotice(false)
   }
@@ -1582,14 +1761,37 @@ export default function App() {
     handleExport,
     handleStockPick,
     handleInstallUpdate,
+    handleOpenRelease,
     dismissUpdate,
   })
   latestHandlersRef.current = {
     handleExport,
     handleStockPick,
     handleInstallUpdate,
+    handleOpenRelease,
     dismissUpdate,
   }
+
+  const handleCopyError = useCallback(
+    () => showBanner("复制失败，请检查剪贴板权限", "error"),
+    [showBanner],
+  )
+  const handleToggleAllIndustries = useCallback(() => setShowAllIndustries((v) => !v), [])
+  const handleTogglePullback = useCallback(() => setStrategyPullbackOnly((v) => !v), [])
+  const handleToggleAccel = useCallback(() => setStrategyIncludeAccel((v) => !v), [])
+  const watchQuotesRef = useRef(watchQuotes)
+  watchQuotesRef.current = watchQuotes
+  const handleAnalyzeWatch = useCallback(
+    (entry: Parameters<typeof watchEntryToRow>[0]) => {
+      const row = watchEntryToRow(entry, watchQuotesRef.current[entry.code])
+      const scene =
+        entry.source === "zt" || entry.source === "jjzt" || entry.source === "lxsz"
+          ? entry.source
+          : "lxsz"
+      void handleAnalyze(row, scene)
+    },
+    [handleAnalyze],
+  )
 
   const handleExportStable = useCallback((fmt: "html" | "csv" | "json") => {
     void latestHandlersRef.current.handleExport(fmt)
@@ -1603,9 +1805,65 @@ export default function App() {
     void latestHandlersRef.current.handleInstallUpdate()
   }, [])
 
+  const handleOpenReleaseStable = useCallback((url?: string) => {
+    void latestHandlersRef.current.handleOpenRelease(url)
+  }, [])
+
+  const handleLaterUpdate = useCallback(() => {
+    setUpdateNotice(false)
+  }, [])
+
   const dismissUpdateStable = useCallback(() => {
     latestHandlersRef.current.dismissUpdate()
   }, [])
+
+  const bannerActionRef = useRef(banner.action)
+  bannerActionRef.current = banner.action
+  const handleBannerAction = useCallback(() => {
+    const fn = bannerActionRef.current?.onClick
+    handleDismissBanner()
+    fn?.()
+  }, [handleDismissBanner])
+
+  // 排除 keyword / sort / viewMode，避免搜索键入、排序或切换卡片/表格视图穿透 memo(WorkspaceSidebar)。
+  const sidebarFilters = useMemo<FilterState>(
+    () => ({
+      ...filters,
+      keyword: "",
+      sort: "days",
+      viewMode: "cards",
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      filters.onlyHighlight,
+      filters.industry,
+      filters.exactDay,
+      filters.minDays,
+      filters.priceRange,
+      filters.pctRange,
+      filters.turnoverRange,
+      filters.retailRange,
+      filters.priceMin,
+      filters.priceMax,
+      filters.todayPctMin,
+      filters.todayPctMax,
+      filters.pctTotalMin,
+      filters.pctTotalMax,
+      filters.turnTotalMin,
+      filters.turnTotalMax,
+      filters.volumeRatioMin,
+      filters.volumeRatioMax,
+      filters.retailMin,
+      filters.retailMax,
+      filters.nearDayHigh,
+      filters.excludeSt,
+      filters.dailyPctDays,
+      filters.dailyPctMin,
+      filters.dailyPctMax,
+      filters.recentUptrend,
+      filters.uptrendWithPullback,
+    ],
+  )
 
   const useInlineInspector = isWideSplit && !isMobile
   const hasBlockingOverlay = Boolean(
@@ -1645,24 +1903,60 @@ export default function App() {
     currentSelectedInOrder && orderedCodes.length > 0
       ? orderedCodes.indexOf(currentSelectedInOrder)
       : -1
+  // 停留 180ms 后静默预取相邻 ±1 只日 K 缓存，使 ↑↓ 切股与移动端左右滑切零骨架闪烁
+  useEffect(() => {
+    if (!drawerCode || currentOrderIdx < 0 || orderedCodes.length < 2) return
+    const neighbors = [orderedCodes[currentOrderIdx + 1], orderedCodes[currentOrderIdx - 1]].filter(
+      (c): c is string => Boolean(c) && !peekStockKline(c),
+    )
+    if (neighbors.length === 0) return
+    const timer = window.setTimeout(() => {
+      for (const code of neighbors) {
+        void loadStockKline(code).catch(() => undefined)
+      }
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [drawerCode, currentOrderIdx, orderedCodes])
   const drawerPositionLabel =
     currentOrderIdx >= 0 ? `${currentOrderIdx + 1}/${orderedCodes.length}` : undefined
-  const handleDrawerPrev =
-    currentOrderIdx > 0
-      ? () => {
-          const prevCode = orderedCodes[currentOrderIdx - 1]
-          if (page === "watch") setWatchSelectedCode(prevCode)
-          else setSelectedCode(prevCode)
-        }
-      : undefined
-  const handleDrawerNext =
-    currentOrderIdx >= 0 && currentOrderIdx < orderedCodes.length - 1
-      ? () => {
-          const nextCode = orderedCodes[currentOrderIdx + 1]
-          if (page === "watch") setWatchSelectedCode(nextCode)
-          else setSelectedCode(nextCode)
-        }
-      : undefined
+  const orderedCodesRef = useRef(orderedCodes)
+  orderedCodesRef.current = orderedCodes
+  const currentOrderIdxRef = useRef(currentOrderIdx)
+  currentOrderIdxRef.current = currentOrderIdx
+  const hasDrawerPrev = currentOrderIdx > 0
+  const hasDrawerNext = currentOrderIdx >= 0 && currentOrderIdx < orderedCodes.length - 1
+  const handleDrawerPrev = useCallback(() => {
+    const idx = currentOrderIdxRef.current
+    const prevCode = orderedCodesRef.current[idx - 1]
+    if (!prevCode) return
+    if (pageRef.current === "watch") setWatchSelectedCode(prevCode)
+    else setSelectedCode(prevCode)
+  }, [setWatchSelectedCode])
+  const handleDrawerNext = useCallback(() => {
+    const idx = currentOrderIdxRef.current
+    const nextCode = orderedCodesRef.current[idx + 1]
+    if (!nextCode) return
+    if (pageRef.current === "watch") setWatchSelectedCode(nextCode)
+    else setSelectedCode(nextCode)
+  }, [setWatchSelectedCode])
+  const handleDrawerAnalyze = useCallback(
+    (stock: StockRow) => {
+      void handleAnalyze(stock)
+    },
+    [handleAnalyze],
+  )
+  const drawerItemRef = useRef(drawerItem)
+  drawerItemRef.current = drawerItem
+  const drawerWatchRef = useRef(drawerWatch)
+  drawerWatchRef.current = drawerWatch
+  const handleDrawerWatch = useCallback(() => {
+    if (drawerItemRef.current) openWatchFromStock(drawerItemRef.current)
+    else if (drawerWatchRef.current) handleEditWatch(drawerWatchRef.current)
+  }, [handleEditWatch, openWatchFromStock])
+  const handleDrawerRemoveWatch = useCallback(() => {
+    const code = drawerWatchRef.current?.code
+    if (code) void removeWatch(code).catch(() => undefined)
+  }, [removeWatch])
 
   const inspectorNode = drawerItem ? (
     <FeatureErrorBoundary
@@ -1682,29 +1976,23 @@ export default function App() {
             (filters.recentUptrend || (isStrategyPage && strategyId === "recent-uptrend-pullback"))
           }
           onClose={handleCloseDrawer}
-          onPrev={handleDrawerPrev}
-          onNext={handleDrawerNext}
+          onPrev={hasDrawerPrev ? handleDrawerPrev : undefined}
+          onNext={hasDrawerNext ? handleDrawerNext : undefined}
           positionLabel={drawerPositionLabel}
-          onAnalyze={(stock) => void handleAnalyze(stock)}
+          onAnalyze={handleDrawerAnalyze}
           analyzeLabel={page !== "watch" && board === "jjzt" ? "昨涨今红分析" : "AI 短线复盘"}
           watchEntry={drawerWatch}
           lastAiRecord={drawerCode ? latestAiByCode.get(drawerCode) ?? null : null}
-          onOpenAiHistory={(code) => handleOpenAiHistory(code)}
-          onWatch={() => {
-            if (drawerItem) openWatchFromStock(drawerItem)
-            else if (drawerWatch) handleEditWatch(drawerWatch)
-          }}
-          onRemoveWatch={
-            drawerWatch
-              ? () => {
-                  void removeWatch(drawerWatch.code).catch(() => undefined)
-                }
-              : undefined
-          }
+          onOpenAiHistory={handleOpenAiHistory}
+          onWatch={handleDrawerWatch}
+          onRemoveWatch={drawerWatch ? handleDrawerRemoveWatch : undefined}
         />
       </Suspense>
     </FeatureErrorBoundary>
   ) : null
+
+  const toolbarUpdate =
+    update?.available && update.latestVersion !== skippedVersion ? update : null
 
   return (
     <div className="shell">
@@ -1743,7 +2031,7 @@ export default function App() {
         onOpenAbout={openAbout}
         theme={theme}
         onToggleTheme={handleToggleTheme}
-        update={updateNotice ? update : null}
+        update={toolbarUpdate}
       />
 
       {bootError ? (
@@ -1765,7 +2053,8 @@ export default function App() {
           installing={updateInstalling}
           onView={openAbout}
           onInstall={handleInstallUpdateStable}
-          onLater={() => setUpdateNotice(false)}
+          onOpenRelease={handleOpenReleaseStable}
+          onLater={handleLaterUpdate}
           onSkipVersion={dismissUpdateStable}
         />
       ) : null}
@@ -1773,15 +2062,7 @@ export default function App() {
         text={banner.text}
         tone={banner.tone}
         actionLabel={banner.action?.label}
-        onAction={
-          banner.action
-            ? () => {
-                const fn = banner.action!.onClick
-                handleDismissBanner()
-                fn()
-              }
-            : undefined
-        }
+        onAction={banner.action ? handleBannerAction : undefined}
         onDismiss={handleDismissBanner}
       />
       {watchAlertToast ? (
@@ -1821,14 +2102,18 @@ export default function App() {
         ) : null}
         {page === "watch" ? (
           <main ref={watchScrollRef} className="workspace-watch-scroll">
-            {watchPull.pullY > 0 ? (
+            {isMobile ? (
               <div
                 className={`ptr-indicator${watchPull.pulling ? " is-pulling" : ""}${watchPull.ready ? " is-ready" : ""}`}
                 style={{ height: watchPull.pullY, opacity: Math.min(1, watchPull.pullY / 32) }}
                 aria-hidden="true"
               >
-                <span className="ptr-arrow">↓</span>
-                <span>{watchPull.ready ? "松手立即刷新现价" : "下拉刷新自选现价"}</span>
+                {watchPull.pullY > 0 ? (
+                  <>
+                    <span className="ptr-arrow">↓</span>
+                    <span>{watchPull.ready ? "松手立即刷新现价" : "下拉刷新自选现价"}</span>
+                  </>
+                ) : null}
               </div>
             ) : null}
             <FeatureErrorBoundary label="自选池" onReset={() => openPage("lxsz")}>
@@ -1851,14 +2136,7 @@ export default function App() {
                   onBatchRemove={handleBatchRemoveWatch}
                   onBatchGroup={handleBatchGroupWatch}
                   onOpen={handleOpenWatch}
-                  onAnalyze={(entry) => {
-                    const row = watchEntryToRow(entry, watchQuotes[entry.code])
-                    const scene =
-                      entry.source === "zt" || entry.source === "jjzt" || entry.source === "lxsz"
-                        ? entry.source
-                        : "lxsz"
-                    void handleAnalyze(row, scene)
-                  }}
+                  onAnalyze={handleAnalyzeWatch}
                   onRefresh={handleRefreshWatch}
                   onRetry={handleRetryWatch}
                   onOpenPage={openPage}
@@ -1873,7 +2151,7 @@ export default function App() {
               open={sidebarOpen}
               board={board}
               snapshot={activeSnapshot}
-              filters={filters}
+              filters={sidebarFilters}
               rule={rule}
               customPresets={customPresets}
               days={days}
@@ -1884,7 +2162,7 @@ export default function App() {
               industries={industries}
               totalIndustryCount={totalIndustryCount}
               showAllIndustries={showAllIndustries}
-              onToggleAllIndustries={() => setShowAllIndustries((v) => !v)}
+              onToggleAllIndustries={handleToggleAllIndustries}
               activeMoreCount={activeMoreCount}
               hasActiveFilters={sidebarHasClearableFilters}
               autoRefreshSec={autoRefreshSec}
@@ -1914,14 +2192,18 @@ export default function App() {
                 setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow))
               }}
             >
-              {boardPull.pullY > 0 ? (
+              {isMobile ? (
                 <div
                   className={`ptr-indicator${boardPull.pulling ? " is-pulling" : ""}${boardPull.ready ? " is-ready" : ""}`}
                   style={{ height: boardPull.pullY, opacity: Math.min(1, boardPull.pullY / 32) }}
                   aria-hidden="true"
                 >
-                  <span className="ptr-arrow">↓</span>
-                  <span>{boardPull.ready ? "松手立即同步行情" : "下拉刷新最新行情"}</span>
+                  {boardPull.pullY > 0 ? (
+                    <>
+                      <span className="ptr-arrow">↓</span>
+                      <span>{boardPull.ready ? "松手立即同步行情" : "下拉刷新最新行情"}</span>
+                    </>
+                  ) : null}
                 </div>
               ) : null}
               {isStrategyPage ? (
@@ -1937,8 +2219,8 @@ export default function App() {
                   historyDate={historyDate}
                   refreshing={refreshing || historyLoading || snapshotLoading}
                   onSelect={handleSelectStrategy}
-                  onTogglePullback={() => setStrategyPullbackOnly((v) => !v)}
-                  onToggleAccel={() => setStrategyIncludeAccel((v) => !v)}
+                  onTogglePullback={handleTogglePullback}
+                  onToggleAccel={handleToggleAccel}
                   onRefresh={handleLadderRefresh}
                 />
               ) : null}
@@ -1957,9 +2239,19 @@ export default function App() {
                       <line x1="9" y1="3" x2="9" y2="21" />
                     </svg>
                     <span>筛选</span>
-                    {!sidebarOpen && filtersActive ? (
+                    {!sidebarOpen && sidebarHasClearableFilters ? (
                       <span className="sidebar-filter-badge" aria-label="已有筛选生效">
-                        {Math.max(1, activeMoreCount + (filters.onlyHighlight ? 1 : 0) + (filters.industry !== "all" ? 1 : 0) + (filters.exactDay !== null ? 1 : 0) + (filters.recentUptrend ? 1 : 0) + (filters.nearDayHigh ? 1 : 0) + (!filters.excludeSt ? 1 : 0))}
+                        {Math.max(
+                          1,
+                          activeMoreCount +
+                            (filters.onlyHighlight ? 1 : 0) +
+                            (filters.industry !== "all" ? 1 : 0) +
+                            (filters.exactDay !== null ? 1 : 0) +
+                            (filters.minDays > 0 ? 1 : 0) +
+                            (filters.recentUptrend ? 1 : 0) +
+                            (filters.nearDayHigh ? 1 : 0) +
+                            (!filters.excludeSt ? 1 : 0),
+                        )}
                       </span>
                     ) : null}
                   </button>
@@ -2173,49 +2465,60 @@ export default function App() {
                         {formatRangeChip("累计换", filters.turnTotalMin, filters.turnTotalMax, "%")} ✕
                       </button>
                     ) : null}
-                    {filtersActive ? (
-                      <button type="button" className="reset-link-btn" onClick={handleResetFilters}>
-                        重置
-                      </button>
-                    ) : null}
                   </div>
                 </div>
 
                 <div className="stage-subbar-right">
-                  <span className="kbd-nav-hint" title="使用方向键上下快速切换标的详情">
-                    ↑↓ 切股
+                  {filtersActive ? (
+                    <button type="button" className="reset-link-btn" onClick={handleResetFilters}>
+                      重置
+                    </button>
+                  ) : null}
+                  <span className="kbd-nav-hint" title="方向键 ↑↓ 切股 · W 加入自选">
+                    ↑↓ 切股 · W 自选
                   </span>
 
-                  <select
-                    className="terminal-select"
-                    aria-label="选择排序方式"
-                    value={filters.sort}
-                    onChange={(e) => {
-                      setSortDir("desc")
-                      handleChangeFilters({ sort: e.target.value as SortKey })
-                    }}
-                  >
-                    {isStrategyPage ? <option value="strategyScore">按策略契合度</option> : null}
-                    {isStrategyPage ? <option value="profitRatio">按筹码获利盘</option> : null}
-                    {board === "zt" || (isStrategyPage && strategyId === "zt-strong-first-board") ? (
-                      <option value="firstSeal">按首次封板</option>
-                    ) : null}
-                    {board === "jjzt" || (isStrategyPage && strategyId === "jjzt-open-red") ? (
-                      <option value="openGainPct">按今开涨幅</option>
-                    ) : null}
-                    <option value="days">按梯队天数</option>
-                    <option value="trendPct">按近期趋势涨幅</option>
-                    <option value="pct">按累计涨幅</option>
-                    <option value="todayPct">按今日涨幅</option>
-                    <option value="bodyPct">按实体涨幅</option>
-                    <option value="avgPct">按日均涨幅</option>
-                    <option value="todayTurnover">按今日换手</option>
-                    <option value="avgTurnover">按日均换手</option>
-                    <option value="volumeRatio">按量比</option>
-                    <option value="retail">按散户指数</option>
-                    <option value="price">按现价</option>
-                    <option value="close">按收盘价</option>
-                  </select>
+                  <div className="sort-cluster">
+                    <select
+                      className="terminal-select"
+                      aria-label="选择排序方式"
+                      value={filters.sort}
+                      onChange={(e) => {
+                        setSortDir("desc")
+                        handleChangeFilters({ sort: e.target.value as SortKey })
+                      }}
+                    >
+                      {isStrategyPage ? <option value="strategyScore">按策略契合度</option> : null}
+                      {isStrategyPage ? <option value="profitRatio">按筹码获利盘</option> : null}
+                      {board === "zt" || (isStrategyPage && strategyId === "zt-strong-first-board") ? (
+                        <option value="firstSeal">按首次封板</option>
+                      ) : null}
+                      {board === "jjzt" || (isStrategyPage && strategyId === "jjzt-open-red") ? (
+                        <option value="openGainPct">按今开涨幅</option>
+                      ) : null}
+                      <option value="days">按梯队天数</option>
+                      <option value="trendPct">按近期趋势涨幅</option>
+                      <option value="pct">按累计涨幅</option>
+                      <option value="todayPct">按今日涨幅</option>
+                      <option value="bodyPct">按实体涨幅</option>
+                      <option value="avgPct">按日均涨幅</option>
+                      <option value="todayTurnover">按今日换手</option>
+                      <option value="avgTurnover">按日均换手</option>
+                      <option value="volumeRatio">按量比</option>
+                      <option value="retail">按散户指数</option>
+                      <option value="price">按现价</option>
+                      <option value="close">按收盘价</option>
+                    </select>
+                    <button
+                      type="button"
+                      className={`sort-dir-btn${sortDir === "asc" ? " is-asc" : ""}`}
+                      onClick={() => setSortDir((dir) => (dir === "desc" ? "asc" : "desc"))}
+                      aria-label={sortDir === "desc" ? "当前降序，点击切换升序" : "当前升序，点击切换降序"}
+                      title={sortDir === "desc" ? "降序（点击切换升序）" : "升序（点击切换降序）"}
+                    >
+                      {sortDir === "desc" ? "↓" : "↑"}
+                    </button>
+                  </div>
 
                   <div className="view-mode-toggle" role="group" aria-label="视图模式">
                     <button
@@ -2241,6 +2544,7 @@ export default function App() {
               {board !== "jjzt" && historyDate ? (
                 <Suspense fallback={null}>
                   <HistoryBar
+                    board={board}
                     dates={historyDates}
                     selectedDate={historyDate}
                     loading={historyLoading}
@@ -2274,7 +2578,7 @@ export default function App() {
                   sortKey={filters.sort}
                   sortDir={sortDir}
                   onSortColumn={handleSortColumn}
-                  onCopyError={() => showBanner("复制失败，请检查剪贴板权限", "error")}
+                  onCopyError={handleCopyError}
                   onRefresh={handleLadderRefresh}
                   onReset={handleClearAllFilters}
                   onSelect={setSelectedCode}
@@ -2285,6 +2589,7 @@ export default function App() {
                   strategyId={isStrategyPage ? strategyId : null}
                   strategyPullbackOnly={strategyPullbackOnly}
                   strategyIncludeAccel={strategyIncludeAccel}
+                  precomputedGroups={cardGroups}
                   watchedCodes={watchedCodes}
                   onWatch={openWatchFromStock}
                 />
@@ -2419,15 +2724,24 @@ export default function App() {
               onSettings={openPickSettings}
               isWatched={(code) => watchedCodes.has(code)}
               onAddWatch={openWatchFromPick}
-              onInspectStock={(code, _item, scene) => {
+              onInspectStock={(code, item, scene) => {
                 setPickOpen(false)
                 const normalized = normalizeStockCode(code) || code.trim()
+                const fallbackRow: StockRow | null = item
+                  ? {
+                      ...item,
+                      股票代码: item["股票代码"] || normalized,
+                    }
+                  : normalized
+                    ? { 股票代码: normalized, 股票简称: normalized }
+                    : null
                 if (historyDateRef.current) {
                   if (boardRef.current === scene) {
                     const hit = activeSnapshot.rows.find(
                       (r) => normalizeStockCode(r["股票代码"]) === normalized,
                     )
                     if (hit) {
+                      setInspectedFallbackRow(null)
                       setSelectedCode(hit["股票代码"])
                       return
                     }
@@ -2440,22 +2754,34 @@ export default function App() {
                   const cached = snapshotCacheRef.current[scene]
                   if (cached) {
                     const hit = cached.rows.find((r) => normalizeStockCode(r["股票代码"]) === normalized)
-                    if (!hit) {
+                    if (hit) {
+                      setInspectedFallbackRow(null)
+                      setSelectedCode(hit["股票代码"])
+                    } else if (fallbackRow) {
+                      setInspectedFallbackRow(fallbackRow)
+                      setSelectedCode(fallbackRow["股票代码"])
+                    } else {
                       showBanner(`该标的（${normalized}）当前不在榜单中`, "error")
-                      return
                     }
-                    setSelectedCode(hit["股票代码"])
                     return
                   }
-                  pendingInspectRef.current = { board: scene, code: normalized }
+                  pendingInspectRef.current = {
+                    board: scene,
+                    code: normalized,
+                    fallbackItem: fallbackRow ?? undefined,
+                  }
                   return
                 }
                 const hit = snapshot.rows.find((r) => normalizeStockCode(r["股票代码"]) === normalized)
-                if (!hit) {
+                if (hit) {
+                  setInspectedFallbackRow(null)
+                  setSelectedCode(hit["股票代码"])
+                } else if (fallbackRow) {
+                  setInspectedFallbackRow(fallbackRow)
+                  setSelectedCode(fallbackRow["股票代码"])
+                } else {
                   showBanner(`该标的（${normalized}）当前不在榜单中`, "error")
-                  return
                 }
-                setSelectedCode(hit["股票代码"])
               }}
               onAnalyzeStock={(item, scene) => {
                 setPickOpen(false)

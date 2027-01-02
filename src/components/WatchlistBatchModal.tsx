@@ -13,13 +13,14 @@ import {
   parseBatchWatchCodes,
   type BatchWatchAddResult,
   type WatchInput,
+  type WatchQuote,
 } from "../watchlist"
 
 type Props = {
   open: boolean
   existingCodes: Set<string>
   onClose: () => void
-  onSubmitBatch: (items: WatchInput[]) => Promise<BatchWatchAddResult>
+  onSubmitBatch: (items: WatchInput[], prefetchedQuotes?: WatchQuote[]) => Promise<BatchWatchAddResult>
 }
 
 export function WatchlistBatchModal({
@@ -37,6 +38,15 @@ export function WatchlistBatchModal({
   const panelRef = useRef<HTMLFormElement>(null)
   const backdropDownRef = useRef(false)
   const textRef = useRef<HTMLTextAreaElement>(null)
+  const busyRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useDialogFocus(open, panelRef, textRef)
   const sheetSwipe = useSheetSwipeClose({
@@ -86,16 +96,18 @@ export function WatchlistBatchModal({
 
   async function handleImport(e: React.FormEvent) {
     e.preventDefault()
-    if (busy || newCodes.length === 0) return
+    if (busyRef.current || newCodes.length === 0) return
     const cleanReason = reason.trim()
     if (!cleanReason) {
       setStatus({ tone: "error", text: "请填写批量自选原因" })
       return
     }
+    busyRef.current = true
     setBusy(true)
     setStatus(null)
     try {
       const quotes = await refreshWatchlistQuotes(newCodes)
+      if (!mountedRef.current) return
       const byCode = new Map(quotes.map((q) => [q.code, q]))
       const today = localDateString()
       const cleanGroup = group.trim()
@@ -125,7 +137,8 @@ export function WatchlistBatchModal({
         })
         return
       }
-      const res = await onSubmitBatch(inputs)
+      const res = await onSubmitBatch(inputs, quotes)
+      if (!mountedRef.current) return
       const skippedAll = [...missingQuote, ...res.skipped]
       // 保留未取到现价与超出单批上限的剩余代码，方便直接续传或核对，绝不静默丢弃
       const retained = [...missingQuote, ...remainingCodes]
@@ -142,18 +155,21 @@ export function WatchlistBatchModal({
         }${retainHints.length > 0 ? `；${retainHints.join("，")}` : ""}`,
       })
     } catch (err) {
+      if (!mountedRef.current) return
       setStatus({
         tone: "error",
         text: err instanceof Error ? err.message : String(err),
       })
     } finally {
-      setBusy(false)
+      busyRef.current = false
+      if (mountedRef.current) setBusy(false)
     }
   }
 
   return (
     <div
       className="modal-backdrop watch-editor-backdrop"
+      style={sheetSwipe.maskStyle}
       onMouseDown={(e) => {
         backdropDownRef.current = e.target === e.currentTarget
       }}
@@ -186,6 +202,7 @@ export function WatchlistBatchModal({
           </button>
         </header>
 
+        <div className="watch-form-body">
         <label className="field">
           <span className="watch-label-row">
             <span>股票代码列表</span>
@@ -269,6 +286,7 @@ export function WatchlistBatchModal({
             {status.text}
           </p>
         ) : null}
+        </div>
 
         <div className="watch-editor-actions">
           <button type="button" className="btn" onClick={onClose} disabled={busy}>

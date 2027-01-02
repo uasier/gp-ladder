@@ -40,33 +40,86 @@ impl Default for RefreshSnapshot {
     }
 }
 
+/// 预序列化后的 UTF-8 JSON 共享句柄：Web 侧经 `Bytes::from_owner` 零拷贝响应，桌面端经 `Response::new(String)` 免除重复序列化 5400 行 `BTreeMap`。
+#[derive(Clone)]
+pub struct SharedJson(Arc<str>);
+
+impl SharedJson {
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub fn to_owned_string(&self) -> String {
+        self.0.as_ref().to_owned()
+    }
+}
+
+impl AsRef<[u8]> for SharedJson {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
 struct CachedSnap {
     path: PathBuf,
     mtime: Option<SystemTime>,
     len: u64,
     snapshot: Arc<Snapshot>,
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
-    json_bytes: OnceLock<Arc<[u8]>>,
+    etag: String,
+    json_str: OnceLock<SharedJson>,
 }
 
 impl CachedSnap {
-    fn new(path: PathBuf, mtime: Option<SystemTime>, len: u64, snapshot: Arc<Snapshot>) -> Self {
+    fn make_etag(board: BoardKind, mtime: Option<SystemTime>, len: u64, snap: &Snapshot) -> String {
+        let nanos = mtime
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mut mix = |bytes: &[u8]| {
+            for &b in bytes {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            h ^= 0xff;
+            h = h.wrapping_mul(0x100000001b3);
+        };
+        if let Some(ts) = snap.updated_at.as_deref() {
+            mix(ts.as_bytes());
+        }
+        if let Some(qa) = snap.quote_at.as_deref() {
+            mix(qa.as_bytes());
+        }
+        format!(
+            "W/\"{}-{}-{}-{}-{:016x}\"",
+            board.as_str(),
+            len,
+            nanos,
+            snap.count,
+            h
+        )
+    }
+
+    fn new(board: BoardKind, path: PathBuf, mtime: Option<SystemTime>, len: u64, snapshot: Arc<Snapshot>) -> Self {
+        let etag = Self::make_etag(board, mtime, len, snapshot.as_ref());
         Self {
             path,
             mtime,
             len,
             snapshot,
-            json_bytes: OnceLock::new(),
+            etag,
+            json_str: OnceLock::new(),
         }
     }
 
-    #[cfg(feature = "web")]
-    fn serialized_json(&self) -> Arc<[u8]> {
-        Arc::clone(self.json_bytes.get_or_init(|| {
-            let mut buf = Vec::with_capacity(self.snapshot.rows.len().saturating_mul(512).max(256));
-            let _ = serde_json::to_writer(&mut buf, self.snapshot.as_ref());
-            Arc::from(buf)
-        }))
+    fn serialized_json(&self) -> SharedJson {
+        self.json_str
+            .get_or_init(|| {
+                let mut buf =
+                    Vec::with_capacity(self.snapshot.rows.len().saturating_mul(1150).max(256));
+                let _ = serde_json::to_writer(&mut buf, self.snapshot.as_ref());
+                let text = String::from_utf8(buf).unwrap_or_else(|_| "{}".into());
+                SharedJson(Arc::from(text))
+            })
+            .clone()
     }
 }
 
@@ -79,7 +132,7 @@ struct RefreshInner {
 
 pub struct RefreshState {
     inner: Mutex<RefreshInner>,
-    snap_cache: Mutex<HashMap<BoardKind, CachedSnap>>,
+    snap_cache: Mutex<HashMap<BoardKind, Arc<CachedSnap>>>,
 }
 
 impl RefreshState {
@@ -115,7 +168,7 @@ impl RefreshState {
         let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
         let mut cache = self.snap_cache.lock().unwrap_or_else(|e| e.into_inner());
         if meta.is_some() {
-            cache.insert(board, CachedSnap::new(path, mtime, len, snapshot));
+            cache.insert(board, Arc::new(CachedSnap::new(board, path, mtime, len, snapshot)));
         } else {
             cache.remove(&board);
         }
@@ -176,49 +229,58 @@ impl RefreshState {
     }
 }
 
-pub fn load_ladder(state: &RefreshState, settings: &AppSettings, board: BoardKind) -> Arc<Snapshot> {
+fn load_cached_snap(
+    state: &RefreshState,
+    settings: &AppSettings,
+    board: BoardKind,
+) -> Arc<CachedSnap> {
     let path = pipeline::cache_path(settings, board);
     let meta = fs::metadata(&path).ok();
     let mtime = meta.as_ref().and_then(|m| m.modified().ok());
     let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
     if meta.is_some() {
-        let cache = state.snap_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = cache.get(&board) {
-            if entry.path == path && entry.mtime == mtime && entry.len == len {
-                return Arc::clone(&entry.snapshot);
-            }
+        // 先克隆 Arc 后立即释放锁，绝不在持有 snap_cache 互斥锁期间序列化 5MB JSON。
+        let cached_hit = {
+            let cache = state.snap_cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache
+                .get(&board)
+                .filter(|entry| entry.path == path && entry.mtime == mtime && entry.len == len)
+                .cloned()
+        };
+        if let Some(entry) = cached_hit {
+            return entry;
         }
     }
     let snap = Arc::new(pipeline::load_snapshot(settings, board));
-    if meta.is_some() {
+    // load_snapshot 若触发了无感回填并原子重写快照文件，须重新 stat 以匹配最新 mtime/len，防止下一次必未命中缓存。
+    let after_meta = fs::metadata(&path).ok();
+    let final_mtime = after_meta.as_ref().and_then(|m| m.modified().ok()).or(mtime);
+    let final_len = after_meta.as_ref().map(|m| m.len()).unwrap_or(len);
+    let entry = Arc::new(CachedSnap::new(board, path, final_mtime, final_len, snap));
+    if after_meta.is_some() || meta.is_some() {
         let mut cache = state.snap_cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.insert(board, CachedSnap::new(path, mtime, len, Arc::clone(&snap)));
+        cache.insert(board, Arc::clone(&entry));
     }
-    snap
+    entry
+}
+
+pub fn load_ladder(state: &RefreshState, settings: &AppSettings, board: BoardKind) -> Arc<Snapshot> {
+    Arc::clone(&load_cached_snap(state, settings, board).snapshot)
+}
+
+#[cfg(feature = "desktop")]
+pub fn load_ladder_json(state: &RefreshState, settings: &AppSettings, board: BoardKind) -> SharedJson {
+    load_cached_snap(state, settings, board).serialized_json()
 }
 
 #[cfg(feature = "web")]
-pub fn load_ladder_json(state: &RefreshState, settings: &AppSettings, board: BoardKind) -> Arc<[u8]> {
-    let path = pipeline::cache_path(settings, board);
-    let meta = fs::metadata(&path).ok();
-    let mtime = meta.as_ref().and_then(|m| m.modified().ok());
-    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-    if meta.is_some() {
-        let cache = state.snap_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = cache.get(&board) {
-            if entry.path == path && entry.mtime == mtime && entry.len == len {
-                return entry.serialized_json();
-            }
-        }
-    }
-    let snap = Arc::new(pipeline::load_snapshot(settings, board));
-    let entry = CachedSnap::new(path, mtime, len, Arc::clone(&snap));
-    let bytes = entry.serialized_json();
-    if meta.is_some() {
-        let mut cache = state.snap_cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.insert(board, entry);
-    }
-    bytes
+pub fn load_ladder_json_with_etag(
+    state: &RefreshState,
+    settings: &AppSettings,
+    board: BoardKind,
+) -> (SharedJson, String) {
+    let entry = load_cached_snap(state, settings, board);
+    (entry.serialized_json(), entry.etag.clone())
 }
 
 pub fn start_refresh(
@@ -428,14 +490,23 @@ fn run_refresh(
                     None => format!("已更新 {} 只", snap.count),
                 }
             };
-            let cache_path = pipeline::cache_path(&settings, board);
-            state.store_snapshot_cache(board, cache_path, Arc::new(snap));
-            crate::market_db::trim_day_cache(36);
-            crate::daily_quotes::trim_caches();
-            crate::stock_character::trim_expired_caches();
-            crate::holders::trim_expired_caches();
-            emit_event("done", &progress, None);
-            applog::info("refresh", progress);
+            // 仅当本会话仍是活跃会话且未取消时才覆写缓存与裁剪共享日行情缓存，防止迟到的旧会话污染新会话。
+            let still_current = {
+                let g = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.snapshot.session_id == session_id
+                    && g.snapshot.phase == "running"
+                    && !cancel.load(Ordering::SeqCst)
+            };
+            if still_current {
+                let cache_path = pipeline::cache_path(&settings, board);
+                state.store_snapshot_cache(board, cache_path, Arc::new(snap));
+                crate::market_db::trim_day_cache(125);
+                crate::daily_quotes::trim_caches();
+                crate::stock_character::trim_expired_caches();
+                crate::holders::trim_expired_caches();
+                emit_event("done", &progress, None);
+                applog::info("refresh", progress);
+            }
         }
         Err(err) if err == "已取消" => {
             emit_event("cancelled", "已取消", None);
@@ -502,5 +573,17 @@ mod tests {
         let (second, _) = state.try_begin_session(BoardKind::Zt, "再次开始").unwrap();
         assert_eq!(second, 2);
         assert_eq!(state.job_snapshot().board, Some(BoardKind::Zt));
+    }
+
+    #[test]
+    fn cached_snap_etag_reflects_updated_at_and_quote_at_contents() {
+        let mut s1 = Snapshot::empty();
+        s1.updated_at = Some("2026-10-19 14:30:00".into());
+        s1.quote_at = Some("2026-10-19 14:29:50".into());
+        let mut s2 = s1.clone();
+        s2.updated_at = Some("2026-10-19 14:31:00".into());
+        let e1 = CachedSnap::make_etag(BoardKind::Lxsz, None, 1024, &s1);
+        let e2 = CachedSnap::make_etag(BoardKind::Lxsz, None, 1024, &s2);
+        assert_ne!(e1, e2);
     }
 }

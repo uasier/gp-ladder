@@ -24,6 +24,8 @@ fn intern_field_key(key: &str) -> Cow<'static, str> {
         "股票代码" => Cow::Borrowed("股票代码"),
         "股票简称" => Cow::Borrowed("股票简称"),
         "收盘价(元)" => Cow::Borrowed("收盘价(元)"),
+        "最高价(元)" => Cow::Borrowed("最高价(元)"),
+        "最低价(元)" => Cow::Borrowed("最低价(元)"),
         "连涨天数" => Cow::Borrowed("连涨天数"),
         "连续涨跌幅" => Cow::Borrowed("连续涨跌幅"),
         "累计换手率" => Cow::Borrowed("累计换手率"),
@@ -40,6 +42,7 @@ fn intern_field_key(key: &str) -> Cow<'static, str> {
         "成交额" => Cow::Borrowed("成交额"),
         "行情时间" => Cow::Borrowed("行情时间"),
         "市盈率" => Cow::Borrowed("市盈率"),
+        "总市值" => Cow::Borrowed("总市值"),
         "散户指数" => Cow::Borrowed("散户指数"),
         "散户净额" => Cow::Borrowed("散户净额"),
         "连板天数" => Cow::Borrowed("连板天数"),
@@ -53,6 +56,7 @@ fn intern_field_key(key: &str) -> Cow<'static, str> {
         "实体涨幅" => Cow::Borrowed("实体涨幅"),
         "昨日连板" => Cow::Borrowed("昨日连板"),
         "昨日封板" => Cow::Borrowed("昨日封板"),
+        "昨日涨停" => Cow::Borrowed("昨日涨停"),
         "近日涨幅" => Cow::Borrowed("近日涨幅"),
         "筹码获利盘" => Cow::Borrowed("筹码获利盘"),
         "筹码集中度" => Cow::Borrowed("筹码集中度"),
@@ -207,7 +211,7 @@ pub fn load_cache(path: &Path) -> Snapshot {
 
 pub fn save_cache(path: &Path, rows: &[StockRow], updated_at: &str) -> Result<(), String> {
     let payload = CachePayload { updated_at, rows };
-    let mut raw = Vec::with_capacity(rows.len().saturating_mul(512).max(256));
+    let mut raw = Vec::with_capacity(rows.len().saturating_mul(1150).max(256));
     serde_json::to_writer(&mut raw, &payload).map_err(|e| e.to_string())?;
     fsutil::write_atomic_fast(path, raw).map_err(|e| format!("保存快照失败: {e}"))
 }

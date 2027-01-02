@@ -2,6 +2,11 @@
   z-index: 120;
 }
 
+.watch-editor header .tip,
+.watch-batch-modal header .tip {
+  margin: 4px 0 0;
+}
+
 .watch-form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -29,11 +34,18 @@
 .watch-presets button {
   border: 1px solid var(--border);
   border-radius: 999px;
-  padding: 4px 8px;
+  padding: 4px 9px;
   color: var(--text-sub);
   background: var(--surface-input);
   font-size: 12px;
   cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.watch-presets button:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+  background: var(--surface-card-hover);
 }
 
 .watch-presets button.on {
@@ -44,14 +56,30 @@
 }
 
 .watch-form-error {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--up-border);
+  background: var(--up-bg);
   color: var(--up);
-  font-size: 13px;
+  font-size: 12.5px;
+}
+
+.watch-form-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 2px;
 }
 
 .watch-editor-actions {
+  flex: 0 0 auto;
   justify-content: flex-end;
-  margin-top: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 
 @media (max-width: 860px) {
